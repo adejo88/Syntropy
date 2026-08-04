@@ -1,0 +1,317 @@
+package agents
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
+	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+)
+
+// Handler serves agent admin + agent-auth routes.
+type Handler struct {
+	svc *Service
+}
+
+// NewHandler constructs agents Handler.
+func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
+
+// Login POST /v1/auth/agent/login
+func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Phone string  `json:"phone"`
+		PIN   string  `json:"pin"`
+		OrgID *string `json:"org_id"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil || req.Phone == "" || req.PIN == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "phone and pin required")
+		return
+	}
+	var org *uuid.UUID
+	if req.OrgID != nil && *req.OrgID != "" {
+		id, err := uuid.Parse(*req.OrgID)
+		if err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "invalid org_id")
+			return
+		}
+		org = &id
+	}
+	tok, exp, agent, err := h.svc.LoginAgent(r.Context(), req.Phone, req.PIN, org)
+	if err != nil {
+		if errors.Is(err, ErrAuth) {
+			httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Invalid credentials")
+			return
+		}
+		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"access_token": tok,
+		"token_type":   "Bearer",
+		"expires_in":   exp,
+		"agent": map[string]any{
+			"id": agent.ID, "org_id": agent.OrgID, "name": agent.Name, "phone": agent.Phone,
+			"wallet_balance_kobo": agent.WalletBalanceKobo,
+		},
+	})
+}
+
+// List GET /v1/agents
+func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	items, err := h.svc.ListAgents(r.Context(), c.OrgID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list agents failed")
+		return
+	}
+	if items == nil {
+		items = []Agent{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// Create POST /v1/agents
+func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	var req struct {
+		Name  string `json:"name"`
+		Phone string `json:"phone"`
+		PIN   string `json:"pin"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid json")
+		return
+	}
+	a, err := h.svc.CreateAgent(r.Context(), c.OrgID, c.Role, req.Name, req.Phone, req.PIN)
+	if err != nil {
+		writeAgentErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, a)
+}
+
+// TopUp POST /v1/agents/{agentId}/wallet/topup
+func (h *Handler) TopUp(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	agentID, err := uuid.Parse(chi.URLParam(r, "agentId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid agent id")
+		return
+	}
+	var req struct {
+		AmountKobo     int64  `json:"amount_kobo"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid json")
+		return
+	}
+	if req.IdempotencyKey == "" {
+		req.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	}
+	bal, err := h.svc.WalletTopUp(r.Context(), c.OrgID, agentID, c.UserID, c.Role, req.AmountKobo, req.IdempotencyKey)
+	if err != nil {
+		if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInsufficientFunds) {
+			writeAgentErr(w, err)
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"wallet_balance_kobo": bal})
+}
+
+// IssueVouchers POST /v1/agents/{agentId}/vouchers/batches
+func (h *Handler) IssueVouchers(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	// member admin OR agent self
+	agentID, err := uuid.Parse(chi.URLParam(r, "agentId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid agent id")
+		return
+	}
+	if c.Typ == "agent" && c.UserID != agentID {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "agent may only issue for self")
+		return
+	}
+	if c.Typ == "member" && !auth.CanWriteOrg(c.Role) {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+		return
+	}
+	var req struct {
+		PackageID      string `json:"package_id"`
+		Quantity       int    `json:"quantity"`
+		UnitPriceKobo  int64  `json:"unit_price_kobo"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid json")
+		return
+	}
+	pkgID, err := uuid.Parse(req.PackageID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "package_id required")
+		return
+	}
+	if req.IdempotencyKey == "" {
+		req.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	}
+	var by *uuid.UUID
+	if c.Typ == "member" {
+		by = &c.UserID
+	}
+	batchID, codes, err := h.svc.IssueBatch(r.Context(), c.OrgID, agentID, pkgID, req.Quantity, req.UnitPriceKobo, by, req.IdempotencyKey)
+	if err != nil {
+		if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInsufficientFunds) {
+			writeAgentErr(w, err)
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
+		"batch_id": batchID,
+		"vouchers": codes,
+		"print": map[string]any{
+			"format": "escpos_lines",
+			"lines":  printLines(codes),
+		},
+	})
+}
+
+// PrintBatch GET /v1/voucher-batches/{batchId}/print — hints only after first issue
+func (h *Handler) PrintBatch(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	batchID, err := uuid.Parse(chi.URLParam(r, "batchId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid batch id")
+		return
+	}
+	items, err := h.svc.ListBatchVouchers(r.Context(), c.OrgID, batchID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list batch failed")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"batch_id": batchID,
+		"items":    items,
+		"note":     "Full codes shown only once at issue time; reprints use code_hint only",
+		"pdf_grid": map[string]any{"cols": 3, "rows": (len(items) + 2) / 3},
+	})
+}
+
+// Redeem POST /v1/portal/redeem
+func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code       string `json:"code"`
+		RouterSlug string `json:"router_slug"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid json")
+		return
+	}
+	entID, err := h.svc.RedeemVoucher(r.Context(), req.Code, req.RouterSlug)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNotFound):
+			httpx.WriteError(w, http.StatusNotFound, "VOUCHER_NOT_FOUND", "Invalid code")
+		case errors.Is(err, ErrVoucherUsed):
+			httpx.WriteError(w, http.StatusConflict, "VOUCHER_USED", "Voucher already redeemed")
+		default:
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "VOUCHER_REDEEM_FAILED", err.Error())
+		}
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"entitlement_id": entID,
+		"status":         "pending_fulfillment",
+	})
+}
+
+func printLines(codes []VoucherIssued) []string {
+	lines := make([]string, 0, len(codes)+2)
+	lines = append(lines, "=== SYNTROPY VOUCHERS ===")
+	for _, c := range codes {
+		lines = append(lines, c.Code+"  "+formatKobo(c.PriceKobo))
+	}
+	lines = append(lines, "Order in the network.")
+	return lines
+}
+
+func formatKobo(k int64) string {
+	return "NGN " + formatInt(k/100)
+}
+
+func formatInt(n int64) string {
+	if n < 0 {
+		return "-" + formatInt(-n)
+	}
+	s := ""
+	for n >= 1000 {
+		s = "," + pad3(n%1000) + s
+		n /= 1000
+	}
+	return itoa(n) + s
+}
+
+func pad3(n int64) string {
+	s := itoa(n)
+	for len(s) < 3 {
+		s = "0" + s
+	}
+	return s
+}
+
+func itoa(n int64) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}
+
+func writeAgentErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrForbidden):
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+	case errors.Is(err, ErrNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "AGENT_NOT_FOUND", "Not found")
+	case errors.Is(err, ErrConflict):
+		httpx.WriteError(w, http.StatusConflict, "AGENT_CONFLICT", "Conflict")
+	case errors.Is(err, ErrInsufficientFunds):
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "WALLET_INSUFFICIENT", "Insufficient wallet balance")
+	case errors.Is(err, ErrInvalidInput):
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "Invalid input")
+	default:
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Agent operation failed")
+	}
+}

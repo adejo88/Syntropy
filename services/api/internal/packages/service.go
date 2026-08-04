@@ -32,6 +32,7 @@ type Package struct {
 	DataBytes   *int64    `json:"data_bytes"`
 	RateLimit   string    `json:"rate_limit"`
 	SharedUsers int       `json:"shared_users"`
+	FramedPool  *string   `json:"framed_pool,omitempty"`
 	Active      bool      `json:"active"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -52,6 +53,7 @@ type WriteInput struct {
 	DataBytes   *int64
 	RateLimit   string
 	SharedUsers int
+	FramedPool  *string
 	Active      *bool
 }
 
@@ -98,11 +100,11 @@ func (s *Service) Create(ctx context.Context, orgID uuid.UUID, role auth.Role, i
 	}
 	var p Package
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO packages (org_id, name, service_type, price_kobo, duration_sec, data_bytes, rate_limit, shared_users, active)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		RETURNING id, org_id, name, service_type, price_kobo, duration_sec, data_bytes, rate_limit, shared_users, active, created_at, updated_at
-	`, orgID, in.Name, in.ServiceType, in.PriceKobo, in.DurationSec, in.DataBytes, in.RateLimit, in.SharedUsers, active).
-		Scan(&p.ID, &p.OrgID, &p.Name, &p.ServiceType, &p.PriceKobo, &p.DurationSec, &p.DataBytes, &p.RateLimit, &p.SharedUsers, &p.Active, &p.CreatedAt, &p.UpdatedAt)
+		INSERT INTO packages (org_id, name, service_type, price_kobo, duration_sec, data_bytes, rate_limit, shared_users, framed_pool, active)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		RETURNING id, org_id, name, service_type, price_kobo, duration_sec, data_bytes, rate_limit, shared_users, framed_pool, active, created_at, updated_at
+	`, orgID, in.Name, in.ServiceType, in.PriceKobo, in.DurationSec, in.DataBytes, in.RateLimit, in.SharedUsers, in.FramedPool, active).
+		Scan(&p.ID, &p.OrgID, &p.Name, &p.ServiceType, &p.PriceKobo, &p.DurationSec, &p.DataBytes, &p.RateLimit, &p.SharedUsers, &p.FramedPool, &p.Active, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		if strings.Contains(err.Error(), "unique") {
 			return Package{}, ErrConflict
@@ -114,7 +116,7 @@ func (s *Service) Create(ctx context.Context, orgID uuid.UUID, role auth.Role, i
 
 // List lists packages for org.
 func (s *Service) List(ctx context.Context, orgID uuid.UUID, activeOnly bool, serviceType string) ([]Package, error) {
-	q := `SELECT id, org_id, name, service_type, price_kobo, duration_sec, data_bytes, rate_limit, shared_users, active, created_at, updated_at
+	q := `SELECT id, org_id, name, service_type, price_kobo, duration_sec, data_bytes, rate_limit, shared_users, framed_pool, active, created_at, updated_at
 	      FROM packages WHERE org_id = $1`
 	args := []any{orgID}
 	if activeOnly {
@@ -133,7 +135,7 @@ func (s *Service) List(ctx context.Context, orgID uuid.UUID, activeOnly bool, se
 	var out []Package
 	for rows.Next() {
 		var p Package
-		if err := rows.Scan(&p.ID, &p.OrgID, &p.Name, &p.ServiceType, &p.PriceKobo, &p.DurationSec, &p.DataBytes, &p.RateLimit, &p.SharedUsers, &p.Active, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.OrgID, &p.Name, &p.ServiceType, &p.PriceKobo, &p.DurationSec, &p.DataBytes, &p.RateLimit, &p.SharedUsers, &p.FramedPool, &p.Active, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -145,9 +147,9 @@ func (s *Service) List(ctx context.Context, orgID uuid.UUID, activeOnly bool, se
 func (s *Service) Get(ctx context.Context, orgID, id uuid.UUID) (Package, error) {
 	var p Package
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, org_id, name, service_type, price_kobo, duration_sec, data_bytes, rate_limit, shared_users, active, created_at, updated_at
+		SELECT id, org_id, name, service_type, price_kobo, duration_sec, data_bytes, rate_limit, shared_users, framed_pool, active, created_at, updated_at
 		FROM packages WHERE id = $1 AND org_id = $2
-	`, id, orgID).Scan(&p.ID, &p.OrgID, &p.Name, &p.ServiceType, &p.PriceKobo, &p.DurationSec, &p.DataBytes, &p.RateLimit, &p.SharedUsers, &p.Active, &p.CreatedAt, &p.UpdatedAt)
+	`, id, orgID).Scan(&p.ID, &p.OrgID, &p.Name, &p.ServiceType, &p.PriceKobo, &p.DurationSec, &p.DataBytes, &p.RateLimit, &p.SharedUsers, &p.FramedPool, &p.Active, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Package{}, ErrNotFound
 	}

@@ -70,3 +70,37 @@ jobs:
           npm ci || npm install
           npx tsc --noEmit
           npm run lint
+
+  openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate OpenAPI YAML present
+        run: |
+          test -f docs/api/openapi-v1.yaml
+          # basic structural checks without external tools
+          grep -q 'openapi: 3' docs/api/openapi-v1.yaml
+          grep -q '/v1/auth/login' docs/api/openapi-v1.yaml
+          grep -q '/v1/portal/intents' docs/api/openapi-v1.yaml
+          grep -q '/healthz' docs/api/openapi-v1.yaml
+          echo "openapi smoke ok"
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose build & smoke
+        run: |
+          cp deploy/compose/.env.example deploy/compose/.env
+          docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build
+          # wait for health
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:8080/readyz && break
+            sleep 2
+          done
+          chmod +x scripts/compose-smoke.sh
+          SYNTROPY_PUBLIC_API_BASE=http://localhost:8080 \
+          SYNTROPY_HUB_AGENT_BASE_URL=http://localhost:8090 \
+          SYNTROPY_PUBLIC_PORTAL_BASE=http://localhost:3000 \
+            ./scripts/compose-smoke.sh
+          docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down -v

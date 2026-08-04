@@ -13,9 +13,13 @@ import (
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/agents"
+	"github.com/salanium/syntropy/services/api/internal/audit"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
+	"github.com/salanium/syntropy/services/api/internal/docsapi"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
+	"github.com/salanium/syntropy/services/api/internal/grace"
 	"github.com/salanium/syntropy/services/api/internal/health"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
@@ -28,6 +32,10 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/portal"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+	"github.com/salanium/syntropy/services/api/internal/reports"
+	"github.com/salanium/syntropy/services/api/internal/restore"
+	"github.com/salanium/syntropy/services/api/internal/seed"
+	"github.com/salanium/syntropy/services/api/internal/socket"
 	"github.com/salanium/syntropy/services/api/internal/webhooks"
 	"github.com/salanium/syntropy/services/api/migrations"
 )
@@ -63,6 +71,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := seed.Admin(ctx, pool, kmsProvider, seed.AdminConfig{
+		Email:       cfg.SeedAdminEmail,
+		Password:    cfg.SeedAdminPassword,
+		OrgName:     cfg.SeedAdminOrgName,
+		DisplayName: cfg.SeedAdminDisplayName,
+	}); err != nil {
+		slog.Error("seed admin", "error", err)
+		os.Exit(1)
+	}
+
 	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
 	authSvc := auth.NewService(pool, tokenSvc)
 	orgSvc := orgs.NewService(pool, kmsProvider)
@@ -72,16 +90,25 @@ func main() {
 	pkgSvc := packages.NewService(pool)
 	psClient := paystack.NewClient(cfg.PaystackMock)
 	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase)
-	prov := radiuswriter.NewProvisioner(pool)
+	graceSvc := grace.NewService(pool)
+	restoreSvc := restore.NewService(pool)
+	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
+	agentSvc := agents.NewService(pool, tokenSvc)
+	reportSvc := reports.NewService(pool)
 
 	authH := auth.NewHandler(authSvc)
 	orgH := orgs.NewHandler(orgSvc)
 	credH := credentials.NewHandler(credSvc)
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
-	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc)
+	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc)
 	whH := webhooks.NewHandler(pool, paySvc, credSvc)
+	payAdminH := payments.NewAdminHandler(paySvc)
+	auditH := audit.NewHandler(pool)
+	agentH := agents.NewHandler(agentSvc)
+	reportH := reports.NewHandler(reportSvc)
 	healthH := health.NewHandler(pool)
+	docsH := docsapi.NewHandler()
 
 	r := chi.NewRouter()
 	r.Use(chimw.Recoverer)
@@ -98,42 +125,90 @@ func main() {
 
 	r.Get("/healthz", healthH.Live)
 	r.Get("/readyz", healthH.Ready)
+	// OpenAPI + Scalar API Reference (PR-29 surface)
+	r.Get("/openapi.yaml", docsH.OpenAPI)
+	r.Get("/openapi.json", docsH.OpenAPI) // same YAML payload; clients may request either path
+	r.Get("/docs", docsH.Scalar)
+	r.Get("/docs/", docsH.Scalar)
 
 	r.Route("/v1", func(r chi.Router) {
 		r.Post("/auth/login", authH.Login)
+		r.Post("/auth/agent/login", agentH.Login)
 		r.Post("/auth/refresh", authH.Refresh)
 		r.With(middleware.Authenticate(tokenSvc)).Post("/auth/logout", authH.Logout)
 
 		r.Post("/orgs", orgH.Create)
 
-		// Public portal + webhooks
 		r.Get("/portal/{routerSlug}/packages", portalH.ListPackages)
 		r.Post("/portal/intents", portalH.CreateIntent)
 		r.Get("/portal/intents/{intentId}", portalH.GetIntent)
+		r.Post("/portal/intents/{intentId}/grace", portalH.StartGrace)
+		r.Post("/portal/restore", portalH.Restore)
+		r.Post("/portal/redeem", agentH.Redeem)
 		r.Get("/portal/entitlements/{entitlementId}/hotspot_login", func(w http.ResponseWriter, req *http.Request) {
 			id, err := uuid.Parse(chi.URLParam(req, "entitlementId"))
 			if err != nil {
 				httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid id")
 				return
 			}
-			user, pass, already, err := prov.RevealHotspotLogin(req.Context(), id)
+			res, err := prov.RevealCredentials(req.Context(), id)
 			if err != nil {
 				httpx.WriteError(w, http.StatusNotFound, "ENT_NOT_FOUND", "entitlement or credentials not ready")
 				return
 			}
+			if res.ServiceType == "pppoe" {
+				httpx.WriteError(w, http.StatusConflict, "ENT_SERVICE_TYPE", "use /v1/portal/pppoe/credentials/{id} for PPPoE")
+				return
+			}
 			out := map[string]any{
 				"entitlement_id":         id,
-				"hotspot_login_revealed": already || pass == "",
+				"hotspot_login_revealed": res.Already || res.Password == "",
 			}
-			if !already && pass != "" {
-				out["hotspot_login"] = map[string]string{"username": user, "password": pass}
+			if !res.Already && res.Password != "" {
+				out["hotspot_login"] = map[string]string{"username": res.Username, "password": res.Password}
 				out["hotspot_login_revealed"] = false
+				if tok, err := restoreSvc.IssueToken(req.Context(), id); err == nil {
+					out["restore_token"] = tok
+				}
 			} else {
-				out["hotspot_login"] = map[string]string{"username": user, "password": ""}
+				out["hotspot_login"] = map[string]string{"username": res.Username, "password": ""}
+			}
+			httpx.WriteJSON(w, http.StatusOK, out)
+		})
+		// Phase 4 — once-only PPPoE credentials
+		r.Get("/portal/pppoe/credentials/{entitlementId}", func(w http.ResponseWriter, req *http.Request) {
+			id, err := uuid.Parse(chi.URLParam(req, "entitlementId"))
+			if err != nil {
+				httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid id")
+				return
+			}
+			res, err := prov.RevealCredentials(req.Context(), id)
+			if err != nil {
+				httpx.WriteError(w, http.StatusNotFound, "ENT_NOT_FOUND", "entitlement or credentials not ready")
+				return
+			}
+			if res.ServiceType != "pppoe" {
+				httpx.WriteError(w, http.StatusConflict, "ENT_SERVICE_TYPE", "entitlement is not PPPoE")
+				return
+			}
+			user := res.Username
+			if res.PPPoEUser != nil && *res.PPPoEUser != "" {
+				user = *res.PPPoEUser
+			}
+			out := map[string]any{
+				"entitlement_id":       id,
+				"username":             user,
+				"credentials_revealed": res.Already || res.Password == "",
+				"framed_pool":          res.FramedPool,
+			}
+			if !res.Already && res.Password != "" {
+				out["password"] = res.Password
+				out["credentials_revealed"] = false
 			}
 			httpx.WriteJSON(w, http.StatusOK, out)
 		})
 		r.Post("/webhooks/paystack/{pathToken}", whH.Paystack)
+		r.Post("/webhooks/telegram/{pathToken}", whH.Telegram)
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Authenticate(tokenSvc))
@@ -142,6 +217,7 @@ func main() {
 			r.Patch("/orgs/me", orgH.PatchMe)
 			r.Get("/orgs/me/members", orgH.ListMembers)
 			r.Post("/orgs/me/members", orgH.InviteMember)
+			r.Get("/orgs/me/audit-logs", auditH.List)
 
 			r.Put("/orgs/me/paystack", credH.PutPaystack)
 			r.Get("/orgs/me/paystack", credH.GetPaystack)
@@ -159,6 +235,20 @@ func main() {
 			r.Post("/packages", pkgH.Create)
 			r.Get("/packages/{packageId}", pkgH.Get)
 			r.Delete("/packages/{packageId}", pkgH.Delete)
+
+			r.Post("/payments/verify", payAdminH.VerifyPaystack)
+
+			r.Get("/agents", agentH.List)
+			r.Post("/agents", agentH.Create)
+			r.Post("/agents/{agentId}/wallet/topup", agentH.TopUp)
+			r.Post("/agents/{agentId}/vouchers/batches", agentH.IssueVouchers)
+			r.Get("/voucher-batches/{batchId}/print", agentH.PrintBatch)
+
+			r.Get("/expenses", reportH.ListExpenses)
+			r.Post("/expenses", reportH.CreateExpense)
+			r.Delete("/expenses/{expenseId}", reportH.VoidExpense)
+			r.Get("/reports/pnl", reportH.PnL)
+			r.Get("/reports/revenue", reportH.Revenue)
 		})
 	})
 

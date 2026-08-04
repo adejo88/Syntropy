@@ -7,10 +7,15 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/salanium/syntropy/services/api/internal/comms"
+	"github.com/salanium/syntropy/services/api/internal/fleet"
+	"github.com/salanium/syntropy/services/api/internal/grace"
+	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/outbox"
 	"github.com/salanium/syntropy/services/api/internal/platform/config"
 	"github.com/salanium/syntropy/services/api/internal/platform/db"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+	"github.com/salanium/syntropy/services/api/internal/socket"
 	"github.com/salanium/syntropy/services/api/migrations"
 )
 
@@ -39,8 +44,17 @@ func main() {
 	}
 	defer pool.Close()
 
-	prov := radiuswriter.NewProvisioner(pool)
-	runner := outbox.NewRunner(pool, prov)
+	kmsProvider, err := kms.NewLocalProvider(cfg.KMSMasterKey, cfg.KMSKeyID, cfg.KMSKeyVersion)
+	if err != nil {
+		slog.Error("kms", "error", err)
+		os.Exit(1)
+	}
+
+	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
+	hub := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
+	cm := comms.NewService(pool, kmsProvider, true) // mock SMS/WA/TG by default in lab
+	gr := grace.NewService(pool)
+	runner := outbox.NewRunner(pool, prov, hub, cm, gr)
 	slog.Info("syntropy worker started", "component", "worker")
 	runner.Run(ctx)
 	slog.Info("worker stopped")

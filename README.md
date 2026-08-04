@@ -13,7 +13,7 @@ A product of **[Salanium Technologies](./docs/brand/syntropy-brand-identity.md)*
 | **Stack** | Go (Chi) API · Next.js · PostgreSQL · FreeRADIUS · MikroTik · WireGuard · Paystack BYOK |
 | **Docs** | [`docs/README.md`](./docs/README.md) — full SDLC documentation index |
 | **Brand** | [`docs/brand/syntropy-brand-identity.md`](./docs/brand/syntropy-brand-identity.md) · [ADR-0001](./docs/adr/0001-brand-syntropy.md) |
-| **Status** | **Phase 0 + 0.5/1 implemented** (PR-01…14) — fleet, portal pay, RADIUS provision |
+| **Status** | **Phase 0–4 + hardening** (PR-01…30) · Docker Compose GA path |
 
 ## What it does
 
@@ -64,30 +64,28 @@ Syntropy lets WISP and WiFi operators:
   scripts/phase0-demo.sh # org + encrypted credentials exit criteria
 ```
 
-## Quick start (Phase 0)
+## Quick start (recommended: Docker Compose)
 
 ```bash
-# 1) Copy env and start Postgres
+cp deploy/compose/.env.example deploy/compose/.env
+make compose-up    # builds & starts postgres, api, worker, hub-agent, web
+
+# http://localhost:3000  — Gate / shell
+# http://localhost:8080  — Core API
+# http://localhost:8090  — Edge hub-agent
+
+make compose-logs
+make compose-down
+```
+
+### Local processes (without full compose)
+
+```bash
 cp .env.example .env
-make up
-
-# 2) Install / build / unit tests
+make up          # Postgres only
 make bootstrap
-
-# 3) Run Core API (migrations apply on boot)
-make api
-# optional second terminal:
-make web
-
-# 4) Run processes (separate terminals)
-make hub      # Edge hub-agent :8090
-make api      # Core :8080 (or set SYNTROPY_HTTP_ADDR)
-make worker   # outbox provision + radacct sync
-make web      # Gate portal :3000
-
-# 5) Demos
-make demo     # Phase 0
-make demo1    # Phase 0.5/1 CJ-1 backend path
+make hub && make api && make worker && make web
+make demo && make demo1
 ```
 
 | Make target | What it does |

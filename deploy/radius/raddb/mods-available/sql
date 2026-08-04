@@ -1,0 +1,47 @@
+# FreeRADIUS SQL — PostgreSQL (shared Syntropy Core database)
+# Placeholders @DB_*@ are replaced by docker-entrypoint.sh at container start.
+
+sql {
+	dialect = "postgresql"
+	driver = "rlm_sql_postgresql"
+
+	server = "@DB_HOST@"
+	port = @DB_PORT@
+	login = "@DB_USER@"
+	password = "@DB_PASS@"
+	radius_db = "@DB_NAME@"
+
+	acct_table1 = "radacct"
+	acct_table2 = "radacct"
+	postauth_table = "radpostauth"
+	authcheck_table = "radcheck"
+	groupcheck_table = "radgroupcheck"
+	authreply_table = "radreply"
+	groupreply_table = "radgroupreply"
+	usergroup_table = "radusergroup"
+	read_groups = yes
+	read_profiles = yes
+
+	# Load NAS clients from `nas` (written by Core fleet bootstrap)
+	read_clients = yes
+	client_table = "nas"
+
+	delete_stale_sessions = yes
+
+	pool {
+		start = 1
+		min = 1
+		max = 8
+		spare = 1
+		uses = 0
+		retry_delay = 30
+		lifetime = 0
+		idle_timeout = 60
+	}
+
+	# Attribute used for group membership lookups (required by default queries)
+	group_attribute = "User-Name"
+
+	# Use default PostgreSQL queries shipped with FreeRADIUS
+	$INCLUDE ${modconfdir}/${.:name}/main/${dialect}/queries.conf
+}

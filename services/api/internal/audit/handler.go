@@ -1,0 +1,78 @@
+package audit
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
+	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+)
+
+// Handler lists audit logs.
+type Handler struct {
+	pool *pgxpool.Pool
+}
+
+// NewHandler constructs audit Handler.
+func NewHandler(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }
+
+// List GET /v1/orgs/me/audit-logs
+func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	// viewers can read
+	if c.Role == auth.RoleCashier {
+		// cashiers may still read limited — allow all members
+	}
+	limit := 50
+	rows, err := h.pool.Query(r.Context(), `
+		SELECT id, actor_user_id, actor_type, action, entity_type, entity_id, metadata, created_at
+		FROM audit_logs WHERE org_id = $1
+		ORDER BY created_at DESC LIMIT $2
+	`, c.OrgID, limit)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list audit failed")
+		return
+	}
+	defer rows.Close()
+	type item struct {
+		ID          uuid.UUID  `json:"id"`
+		ActorUserID *uuid.UUID `json:"actor_user_id,omitempty"`
+		ActorType   string     `json:"actor_type"`
+		Action      string     `json:"action"`
+		EntityType  *string    `json:"entity_type,omitempty"`
+		EntityID    *uuid.UUID `json:"entity_id,omitempty"`
+		Metadata    jsonRaw    `json:"metadata"`
+		CreatedAt   time.Time  `json:"created_at"`
+	}
+	var items []item
+	for rows.Next() {
+		var it item
+		var meta []byte
+		if err := rows.Scan(&it.ID, &it.ActorUserID, &it.ActorType, &it.Action, &it.EntityType, &it.EntityID, &meta, &it.CreatedAt); err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "scan failed")
+			return
+		}
+		it.Metadata = meta
+		items = append(items, it)
+	}
+	if items == nil {
+		items = []item{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+type jsonRaw []byte
+
+func (j jsonRaw) MarshalJSON() ([]byte, error) {
+	if len(j) == 0 {
+		return []byte("{}"), nil
+	}
+	return j, nil
+}

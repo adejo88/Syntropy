@@ -36,6 +36,12 @@ type Config struct {
 	HubAgentBaseURL string
 	HubAgentToken   string
 	PaystackMock    bool
+
+	// Lab seed (optional; both email+password required to run)
+	SeedAdminEmail       string
+	SeedAdminPassword    string
+	SeedAdminOrgName     string
+	SeedAdminDisplayName string
 }
 
 // Load reads SYNTROPY_* environment variables.
@@ -110,6 +116,12 @@ func Load() (Config, error) {
 	cfg.HubAgentBaseURL = os.Getenv("SYNTROPY_HUB_AGENT_BASE_URL")
 	cfg.HubAgentToken = getenv("SYNTROPY_HUB_AGENT_TOKEN", "lab-hub-token-change-me")
 	cfg.PaystackMock = getenv("SYNTROPY_PAYSTACK_MOCK", "1") == "1"
+
+	// Optional lab admin seed — leave empty in production.
+	cfg.SeedAdminEmail = strings.TrimSpace(os.Getenv("SYNTROPY_SEED_ADMIN_EMAIL"))
+	cfg.SeedAdminPassword = os.Getenv("SYNTROPY_SEED_ADMIN_PASSWORD")
+	cfg.SeedAdminOrgName = getenv("SYNTROPY_SEED_ADMIN_ORG", "Lab WISP")
+	cfg.SeedAdminDisplayName = getenv("SYNTROPY_SEED_ADMIN_NAME", "Lab Admin")
 
 	return cfg, nil
 }

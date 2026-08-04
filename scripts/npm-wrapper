@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+args=()
+for arg in "$@"; do
+  if [ "$arg" != "--allow-scripts" ]; then
+    args+=("$arg")
+  fi
+done
+exec /usr/local/bin/npm "${args[@]}"

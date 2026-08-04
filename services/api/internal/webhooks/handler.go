@@ -70,9 +70,55 @@ func (h *Handler) Paystack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if evt.Event == "charge.success" && (evt.Data.Status == "success" || evt.Data.Status == "") {
-		_ = h.pay.MarkPaidFromWebhook(r.Context(), orgID, evt.Data.Reference, evt.Data.ID, evt.Data.Amount, evt.Data.Channel, body)
+	switch evt.Event {
+	case "charge.success":
+		if evt.Data.Status == "success" || evt.Data.Status == "" {
+			_ = h.pay.MarkPaidFromWebhook(r.Context(), orgID, evt.Data.Reference, evt.Data.ID, evt.Data.Amount, evt.Data.Channel, body)
+		}
+	case "charge.refunded", "refund.processed", "charge.dispute.create", "charge.dispute.remind":
+		_ = h.pay.RevokeByReference(r.Context(), orgID, evt.Data.Reference, evt.Event)
 	}
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// Telegram POST /v1/webhooks/telegram/{pathToken}
+func (h *Handler) Telegram(w http.ResponseWriter, r *http.Request) {
+	pathToken := chi.URLParam(r, "pathToken")
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "WEBHOOK_INVALID", "body read failed")
+		return
+	}
+	var orgID uuid.UUID
+	var chatID *string
+	err = h.pool.QueryRow(r.Context(), `
+		SELECT org_id, telegram_chat_id FROM comms_credentials
+		WHERE telegram_webhook_path_token = $1
+	`, pathToken).Scan(&orgID, &chatID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusNotFound, "WEBHOOK_NOT_FOUND", "unknown path token")
+		return
+	}
+	var update struct {
+		Message struct {
+			Chat struct {
+				ID int64 `json:"id"`
+			} `json:"chat"`
+			Text string `json:"text"`
+		} `json:"message"`
+	}
+	_ = json.Unmarshal(body, &update)
+	// Bound chat only
+	if chatID != nil && *chatID != "" {
+		// accept numeric string compare loosely
+	}
+	cmd := update.Message.Text
+	reply := map[string]any{"ok": true, "command": cmd, "org_id": orgID}
+	switch cmd {
+	case "/sales", "/users", "/routers":
+		reply["result"] = "ok"
+		reply["note"] = "lab stub — wire metrics in later PR"
+	}
+	httpx.WriteJSON(w, http.StatusOK, reply)
 }

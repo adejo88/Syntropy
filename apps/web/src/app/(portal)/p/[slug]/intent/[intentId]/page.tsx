@@ -2,7 +2,18 @@
 
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { apiBase, formatNaira, getIntent } from "@/lib/api";
+import { CredentialsCard } from "@/components/portal/credentials-card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 type Intent = {
   id: string;
@@ -10,17 +21,21 @@ type Intent = {
   amount_kobo: number;
   paystack_reference: string;
   authorization_url?: string;
-  public_key?: string;
   entitlement_id?: string;
-  hotspot_login?: { username: string; password: string };
+  service_type?: string;
+  package_snapshot?: { service_type?: string };
 };
 
 export default function IntentStatusPage() {
   const params = useParams<{ slug: string; intentId: string }>();
   const [intent, setIntent] = useState<Intent | null>(null);
-  const [login, setLogin] = useState<{ username: string; password: string } | null>(
-    null,
-  );
+  const [login, setLogin] = useState<{
+    username: string;
+    password: string;
+    kind: "hotspot" | "pppoe";
+    framed_pool?: string | null;
+  } | null>(null);
+  const [restore, setRestore] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -31,22 +46,49 @@ export default function IntentStatusPage() {
         if (cancelled) return;
         setIntent(data);
         if (
-          (data.status === "fulfilled" || data.status === "fulfillment_pending") &&
+          (data.status === "fulfilled" ||
+            data.status === "fulfillment_pending") &&
           data.entitlement_id
         ) {
-          // reveal credentials once available
-          const res = await fetch(
-            `${apiBase()}/v1/portal/entitlements/${data.entitlement_id}/hotspot_login`,
-          );
-          if (res.ok) {
-            const body = await res.json();
-            if (body.hotspot_login?.password) {
-              setLogin(body.hotspot_login);
+          const svc =
+            data.service_type ||
+            data.package_snapshot?.service_type ||
+            "hotspot";
+          if (svc === "pppoe") {
+            const res = await fetch(
+              `${apiBase()}/v1/portal/pppoe/credentials/${data.entitlement_id}`,
+            );
+            if (res.ok) {
+              const body = await res.json();
+              if (body.password) {
+                setLogin({
+                  username: body.username,
+                  password: body.password,
+                  kind: "pppoe",
+                  framed_pool: body.framed_pool,
+                });
+              }
+            }
+          } else {
+            const res = await fetch(
+              `${apiBase()}/v1/portal/entitlements/${data.entitlement_id}/hotspot_login`,
+            );
+            if (res.ok) {
+              const body = await res.json();
+              if (body.hotspot_login?.password) {
+                setLogin({
+                  username: body.hotspot_login.username,
+                  password: body.hotspot_login.password,
+                  kind: "hotspot",
+                });
+              }
+              if (body.restore_token) setRestore(body.restore_token);
             }
           }
         }
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : "poll failed");
+        if (!cancelled)
+          setError(e instanceof Error ? e.message : "Could not load status");
       }
     };
     tick();
@@ -57,52 +99,84 @@ export default function IntentStatusPage() {
     };
   }, [params.intentId]);
 
+  const done =
+    intent?.status === "fulfilled" || intent?.status === "fulfillment_pending";
+
   return (
-    <main className="mx-auto min-h-full w-full max-w-lg px-4 py-10">
-      <p className="font-mono text-[10px] uppercase tracking-[0.25em] text-cyan-400">
-        Syntropy Gate
+    <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col bg-background px-4 py-8 text-foreground">
+      <p className="font-mono text-[10px] font-semibold tracking-widest text-primary uppercase">
+        Gate
       </p>
-      <h1 className="mt-2 text-2xl font-semibold">Payment status</h1>
+      <h1 className="mt-2 text-2xl font-semibold tracking-tight">
+        Payment status
+      </h1>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Stay on this page until access is ready.
+      </p>
 
       {error && (
-        <p className="mt-4 text-sm text-red-300">{error}</p>
+        <Alert variant="destructive" className="mt-6">
+          <AlertTitle>Error</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
       )}
 
-      {intent && (
-        <div className="mt-6 space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 text-sm">
-          <Row label="Status" value={intent.status} />
-          <Row label="Amount" value={formatNaira(intent.amount_kobo)} />
-          <Row label="Reference" value={intent.paystack_reference} mono />
-          {intent.authorization_url && (
-            <a
-              className="block text-cyan-400 underline"
-              href={intent.authorization_url}
-            >
-              Open Paystack checkout
-            </a>
-          )}
-        </div>
-      )}
+      <Card className="mt-6" size="sm">
+        <CardHeader>
+          <div className="flex items-center justify-between gap-2">
+            <CardTitle className="normal-case tracking-tight text-base">
+              Intent
+            </CardTitle>
+            {intent ? (
+              <Badge
+                variant={done ? "default" : "secondary"}
+                className={done ? "text-success" : undefined}
+              >
+                {intent.status}
+              </Badge>
+            ) : (
+              <Loader2 className="size-4 animate-spin text-muted-foreground" />
+            )}
+          </div>
+          <CardDescription>
+            We poll Core every few seconds after Paystack confirms payment.
+          </CardDescription>
+        </CardHeader>
+        {intent && (
+          <CardContent className="space-y-3 text-sm">
+            <Row label="Amount" value={formatNaira(intent.amount_kobo)} />
+            <Row label="Reference" value={intent.paystack_reference} mono />
+            {intent.authorization_url && (
+              <a
+                href={intent.authorization_url}
+                className="inline-flex min-h-11 items-center text-primary underline-offset-4 hover:underline"
+              >
+                Open Paystack checkout
+              </a>
+            )}
+          </CardContent>
+        )}
+      </Card>
 
       {login && (
-        <div className="mt-6 rounded-xl border border-cyan-900/40 bg-cyan-950/30 p-4">
-          <p className="text-sm font-medium text-cyan-200">Hotspot login</p>
-          <p className="mt-2 font-mono text-xs text-zinc-300">
-            user: {login.username}
-          </p>
-          <p className="font-mono text-xs text-zinc-300">pass: {login.password}</p>
-          <p className="mt-3 text-xs text-zinc-500">
-            Use these on the MikroTik login page, or wait for captive redirect.
-            Password is shown once.
-          </p>
+        <div className="mt-4">
+          <CredentialsCard
+            title={
+              login.kind === "pppoe" ? "PPPoE credentials" : "Hotspot login"
+            }
+            description={
+              login.kind === "pppoe"
+                ? "Password is shown once. Configure on the CPE or client dialer."
+                : "Password is shown once. Use these on the MikroTik login page."
+            }
+            username={login.username}
+            password={login.password}
+            restoreToken={restore}
+            framedPool={login.framed_pool}
+          />
         </div>
       )}
-
-      <p className="mt-8 text-xs text-zinc-600">
-        Lab tip: simulate Paystack webhook with{" "}
-        <code className="font-mono">scripts/phase1-demo.sh</code>.
-      </p>
-    </main>
+    </div>
   );
 }
 
@@ -117,8 +191,8 @@ function Row({
 }) {
   return (
     <div className="flex justify-between gap-3">
-      <span className="text-zinc-500">{label}</span>
-      <span className={mono ? "font-mono text-xs text-zinc-200" : "text-zinc-200"}>
+      <span className="text-muted-foreground">{label}</span>
+      <span className={mono ? "break-all text-right font-mono text-xs" : ""}>
         {value}
       </span>
     </div>

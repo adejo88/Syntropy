@@ -1,10 +1,10 @@
 # Syntropy monorepo — Phase 0
-.PHONY: bootstrap up down migrate api web worker hub test test-api test-web lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1
+.PHONY: bootstrap up down migrate api web worker hub test test-api test-web lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke
 
 ROOT := $(abspath .)
 API  := $(ROOT)/services/api
 WEB  := $(ROOT)/apps/web
-COMPOSE := docker compose -f deploy/compose/docker-compose.yml
+COMPOSE := docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env
 
 export SYNTROPY_DATABASE_URL ?= postgres://syntropy_app:syntropy_app_dev@localhost:5433/syntropy?sslmode=disable
 export SYNTROPY_DATABASE_MIGRATE_URL ?= postgres://syntropy_migrate:syntropy_migrate_dev@localhost:5433/syntropy?sslmode=disable
@@ -29,6 +29,10 @@ export SYNTROPY_HUB_AGENT_BASE_URL ?= http://localhost:8090
 export SYNTROPY_HUB_AGENT_TOKEN ?= lab-hub-token-change-me
 export SYNTROPY_HUB_AGENT_ADDR ?= :8090
 export NEXT_PUBLIC_SYNTROPY_API_BASE ?= http://localhost:8080
+export SYNTROPY_SEED_ADMIN_EMAIL ?= admin@lab.syntropy.io
+export SYNTROPY_SEED_ADMIN_PASSWORD ?= ChangeMe-Lab-Admin-1!
+export SYNTROPY_SEED_ADMIN_ORG ?= Lab WISP
+export SYNTROPY_SEED_ADMIN_NAME ?= Lab Admin
 
 ## bootstrap: install deps, start Postgres, migrate (via API start path), verify builds
 bootstrap: up
@@ -45,16 +49,39 @@ bootstrap: up
 	@echo "==> Bootstrap complete. Run: make api  (and make web in another terminal)"
 
 up:
-	$(COMPOSE) up -d
+	@test -f deploy/compose/.env || cp deploy/compose/.env.example deploy/compose/.env
+	docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d postgres
 	@echo "Waiting for Postgres..."
 	@for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
-		$(COMPOSE) exec -T postgres pg_isready -U postgres -d syntropy >/dev/null 2>&1 && break; \
+		docker compose -f deploy/compose/docker-compose.yml exec -T postgres pg_isready -U postgres -d syntropy >/dev/null 2>&1 && break; \
 		sleep 1; \
 	done
-	@$(COMPOSE) exec -T postgres pg_isready -U postgres -d syntropy
+	@docker compose -f deploy/compose/docker-compose.yml exec -T postgres pg_isready -U postgres -d syntropy
 
 down:
+	docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down
+
+## Full stack (api, worker, hub-agent, web, postgres)
+compose-up:
+	@test -f deploy/compose/.env || cp deploy/compose/.env.example deploy/compose/.env
+	# free common host ports used by the stack
+	-@for p in 3000 8080 8090; do lsof -tiTCP:$$p -sTCP:LISTEN 2>/dev/null | xargs -r kill 2>/dev/null; done; true
+	$(COMPOSE) up -d --build
+	@echo "Stack starting…"; sleep 3; $(MAKE) compose-ps
+	@echo "API     http://localhost:8080/healthz"
+	@echo "Web     http://localhost:3000"
+	@echo "Hub     http://localhost:8090/healthz"
+	@echo "Radius  UDP :1812 auth / :1813 acct  (container syntropy-radius)"
+	@echo "Admin   http://localhost:3000/admin  (seed: admin@lab.syntropy.io)"
+
+compose-down:
 	$(COMPOSE) down
+
+compose-logs:
+	$(COMPOSE) logs -f --tail=100
+
+compose-ps:
+	$(COMPOSE) ps
 
 api:
 	cd $(API) && go run ./cmd/api
@@ -109,3 +136,10 @@ demo:
 ## demo1: Phase 0.5/1 — site/router/package/intent/webhook/provision
 demo1:
 	@./scripts/phase1-demo.sh
+
+## demo3: Phase 3 — agents, vouchers, expenses, P&L
+demo3:
+	@./scripts/phase3-demo.sh
+
+compose-smoke:
+	@./scripts/compose-smoke.sh

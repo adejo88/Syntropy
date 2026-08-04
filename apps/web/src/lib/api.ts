@@ -14,7 +14,24 @@ export type PortalPackage = {
   duration_sec: number;
   data_bytes: number | null;
   rate_limit: string;
+  framed_pool?: string | null;
 };
+
+export async function authFetch(
+  path: string,
+  token: string,
+  init?: RequestInit,
+) {
+  const res = await fetch(`${apiBase()}${path}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  return res;
+}
 
 export async function fetchPackages(slug: string): Promise<{
   router_slug: string;

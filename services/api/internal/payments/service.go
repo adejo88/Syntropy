@@ -121,7 +121,7 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 		return IntentView{}, ErrNoPaystack
 	}
 
-	snap, _ := json.Marshal(map[string]any{
+	snapMap := map[string]any{
 		"id":           pkg.ID,
 		"name":         pkg.Name,
 		"service_type": pkg.ServiceType,
@@ -130,7 +130,11 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 		"data_bytes":   pkg.DataBytes,
 		"rate_limit":   pkg.RateLimit,
 		"shared_users": pkg.SharedUsers,
-	})
+	}
+	if pkg.FramedPool != nil && *pkg.FramedPool != "" {
+		snapMap["framed_pool"] = *pkg.FramedPool
+	}
+	snap, _ := json.Marshal(snapMap)
 
 	ref := paystack.NewReference()
 	email := req.Email
@@ -259,6 +263,26 @@ func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, refe
 		return tx.Commit(ctx)
 	}
 
+	// Paid during grace: drop grace entitlements then continue fulfill
+	if status == "grace_active" {
+		rows, _ := tx.Query(ctx, `
+			SELECT id FROM entitlements WHERE payment_intent_id = $1 AND source = 'grace'
+		`, intentID)
+		for rows != nil && rows.Next() {
+			var ge uuid.UUID
+			_ = rows.Scan(&ge)
+			_, _ = tx.Exec(ctx, `UPDATE entitlements SET status = 'revoked', updated_at = NOW() WHERE id = $1`, ge)
+			payload, _ := json.Marshal(map[string]string{"entitlement_id": ge.String()})
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
+				VALUES ($1, 'entitlement', $2, 'coa_disconnect', $3)
+			`, orgID, ge, payload)
+		}
+		if rows != nil {
+			rows.Close()
+		}
+	}
+
 	if amountKobo > 0 && amountKobo != amount {
 		return fmt.Errorf("%w: amount mismatch", ErrInvalidInput)
 	}
@@ -336,7 +360,57 @@ func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, refe
 		return err
 	}
 
+	if phone != nil && *phone != "" {
+		smsPayload, _ := json.Marshal(map[string]string{
+			"phone":      *phone,
+			"event_type": "payment_receipt",
+			"body":       fmt.Sprintf("Syntropy: Payment received. Ref %s", reference),
+		})
+		_, _ = tx.Exec(ctx, `
+			INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload, status)
+			VALUES ($1, 'payment_intent', $2, 'send_sms', $3, 'pending')
+		`, orgID, intentID, smsPayload)
+	}
+
 	return tx.Commit(ctx)
+}
+
+// RevokeByReference handles refund/dispute → revoke + CoA outbox.
+func (s *Service) RevokeByReference(ctx context.Context, orgID uuid.UUID, reference, reason string) error {
+	var intentID uuid.UUID
+	err := s.pool.QueryRow(ctx, `
+		SELECT id FROM payment_intents WHERE org_id = $1 AND paystack_reference = $2
+	`, orgID, reference).Scan(&intentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	status := "refunded"
+	if reason == "charge.dispute.create" || reason == "charge.dispute.remind" {
+		status = "disputed"
+	}
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE payment_intents SET status = $2, updated_at = NOW() WHERE id = $1
+	`, intentID, status)
+	rows, err := s.pool.Query(ctx, `
+		SELECT id FROM entitlements WHERE payment_intent_id = $1 AND status IN ('active','pending_fulfillment','grace')
+	`, intentID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var entID uuid.UUID
+		_ = rows.Scan(&entID)
+		payload, _ := json.Marshal(map[string]string{"entitlement_id": entID.String(), "reason": reason})
+		_, _ = s.pool.Exec(ctx, `
+			INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
+			VALUES ($1, 'entitlement', $2, 'coa_disconnect', $3)
+		`, orgID, entID, payload)
+	}
+	return nil
 }
 
 func nullStr(s string) any {

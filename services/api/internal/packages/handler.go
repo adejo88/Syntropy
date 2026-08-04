@@ -41,14 +41,15 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name        string `json:"name"`
-		ServiceType string `json:"service_type"`
-		PriceKobo   int64  `json:"price_kobo"`
-		DurationSec int    `json:"duration_sec"`
-		DataBytes   *int64 `json:"data_bytes"`
-		RateLimit   string `json:"rate_limit"`
-		SharedUsers int    `json:"shared_users"`
-		Active      *bool  `json:"active"`
+		Name        string  `json:"name"`
+		ServiceType string  `json:"service_type"`
+		PriceKobo   int64   `json:"price_kobo"`
+		DurationSec int     `json:"duration_sec"`
+		DataBytes   *int64  `json:"data_bytes"`
+		RateLimit   string  `json:"rate_limit"`
+		SharedUsers int     `json:"shared_users"`
+		FramedPool  *string `json:"framed_pool"`
+		Active      *bool   `json:"active"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "PKG_INVALID_REQUEST", "invalid json")
@@ -57,7 +58,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	p, err := h.svc.Create(r.Context(), c.OrgID, c.Role, WriteInput{
 		Name: req.Name, ServiceType: req.ServiceType, PriceKobo: req.PriceKobo,
 		DurationSec: req.DurationSec, DataBytes: req.DataBytes, RateLimit: req.RateLimit,
-		SharedUsers: req.SharedUsers, Active: req.Active,
+		SharedUsers: req.SharedUsers, FramedPool: req.FramedPool, Active: req.Active,
 	})
 	if err != nil {
 		writePkgErr(w, err)

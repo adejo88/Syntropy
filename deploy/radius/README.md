@@ -1,28 +1,52 @@
 # Syntropy Radius (FreeRADIUS)
 
-Phase 0.5 / 1 lab configuration.
+Lab FreeRADIUS with SQL against the shared Syntropy Postgres database.
+
+## Service names
+
+| Compose service | Container name | Image |
+| :--- | :--- | :--- |
+| `radius` | `syntropy-radius` | `syntropy-radius:local` |
+
+Hostname on the compose network: **`radius`** (matches `SYNTROPY_RADIUS_HOST=radius`).
+
+## Ports
+
+| Port | Protocol | Role |
+| :--- | :--- | :--- |
+| 1812 | UDP | Authentication |
+| 1813 | UDP | Accounting |
 
 ## Schema
 
-Application migrations create FreeRADIUS SQL tables (`nas`, `radcheck`, `radreply`, `radacct`) in the same Postgres database as Syntropy Core.
+Application migrations create FreeRADIUS tables in the same DB:
 
-## Lab notes
+- `nas`, `radcheck`, `radreply`, `radusergroup`, `radacct`, …
 
-| Item | Value |
-| :--- | :--- |
-| Auth | UDP 1812 |
-| Acct | UDP 1813 |
-| Clients | Prefer `nas.shortname` = `routers.nas_identifier`; secret dual-stored at bootstrap |
-| Users | `e_<uuid>` Cleartext-Password in `radcheck` |
+Core workers write `e_<uuid>` rows into `radcheck` (Cleartext-Password).
 
-## Docker (optional)
+## Lab secret
+
+`clients.conf` uses **`testing123`** for the compose catch-all client. Production must use dual-store org secrets + SQL `nas` only — never a world-open client.
+
+## Run
 
 ```bash
-# Example: freeradius with SQL (operator-tuned). Official image requires custom mods.
-# For Phase 1 CI we verify SQL rows via worker + optional radtest in lab.
-docker run --rm -p 1812:1812/udp -p 1813:1813/udp freeradius/freeradius-server:latest
+# full stack (radius is always-on in compose)
+docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build
+
+# radius logs
+docker logs -f syntropy-radius
 ```
 
-Production deploy should use `clients.conf` catch-all **or** SQL `nas` table with `require_message_authenticator` per policy.
+## Env (radius container)
+
+| Variable | Default |
+| :--- | :--- |
+| `SYNTROPY_RADIUS_DB_HOST` | `postgres` |
+| `SYNTROPY_RADIUS_DB_PORT` | `5432` |
+| `SYNTROPY_RADIUS_DB_NAME` | `syntropy` |
+| `SYNTROPY_RADIUS_DB_USER` | `syntropy_app` |
+| `SYNTROPY_RADIUS_DB_PASSWORD` | `syntropy_app_dev` |
 
 Do not commit live secrets.

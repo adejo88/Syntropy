@@ -45,14 +45,22 @@ func (s *TokenService) AccessTTL() time.Duration { return s.accessTTL }
 // RefreshTTL returns configured refresh TTL.
 func (s *TokenService) RefreshTTL() time.Duration { return s.refreshTTL }
 
-// IssueAccess creates a signed access JWT.
+// IssueAccess creates a signed member access JWT.
 func (s *TokenService) IssueAccess(userID, orgID uuid.UUID, role Role, email string) (string, time.Time, error) {
+	return s.IssueAccessTyped(userID, orgID, role, email, "member")
+}
+
+// IssueAccessTyped creates a signed JWT with explicit typ (member|agent).
+func (s *TokenService) IssueAccessTyped(userID, orgID uuid.UUID, role Role, email, typ string) (string, time.Time, error) {
+	if typ == "" {
+		typ = "member"
+	}
 	exp := time.Now().UTC().Add(s.accessTTL)
 	claims := Claims{
 		UserID: userID,
 		OrgID:  orgID,
 		Role:   role,
-		Typ:    "member",
+		Typ:    typ,
 		Email:  email,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID.String(),
@@ -69,7 +77,7 @@ func (s *TokenService) IssueAccess(userID, orgID uuid.UUID, role Role, email str
 	return signed, exp, nil
 }
 
-// ParseAccess validates an access token.
+// ParseAccess validates a member or agent access token.
 func (s *TokenService) ParseAccess(raw string) (*Claims, error) {
 	tok, err := jwt.ParseWithClaims(raw, &Claims{}, func(t *jwt.Token) (any, error) {
 		if t.Method != jwt.SigningMethodHS256 {
@@ -84,7 +92,7 @@ func (s *TokenService) ParseAccess(raw string) (*Claims, error) {
 	if !ok || !tok.Valid {
 		return nil, fmt.Errorf("invalid token")
 	}
-	if claims.Typ != "member" {
+	if claims.Typ != "member" && claims.Typ != "agent" {
 		return nil, fmt.Errorf("wrong token type")
 	}
 	return claims, nil

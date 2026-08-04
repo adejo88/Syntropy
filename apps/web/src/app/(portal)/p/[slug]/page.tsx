@@ -2,12 +2,21 @@
 
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { Wifi } from "lucide-react";
 import {
   createIntent,
   fetchPackages,
-  formatNaira,
   type PortalPackage,
 } from "@/lib/api";
+import { PackageCard } from "@/components/portal/package-card";
+import {
+  Card,
+  CardContent,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Skeleton } from "@/components/ui/skeleton";
 
 export default function PortalPackagesPage() {
   const params = useParams<{ slug: string }>();
@@ -30,7 +39,8 @@ export default function PortalPackagesPage() {
           setItems(data.items);
         }
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load");
+        if (!cancelled)
+          setError(e instanceof Error ? e.message : "Failed to load packages");
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -49,7 +59,6 @@ export default function PortalPackagesPage() {
         router_slug: slug,
         phone: phone || undefined,
       });
-      // Mock/lab: open Paystack URL if present, then poll status page
       const authURL = String(intent.authorization_url ?? "");
       if (authURL && !authURL.includes("/mock/")) {
         window.location.assign(authURL);
@@ -64,58 +73,73 @@ export default function PortalPackagesPage() {
   }
 
   return (
-    <main className="mx-auto min-h-full w-full max-w-lg px-4 py-10">
-      <p className="font-mono text-[10px] uppercase tracking-[0.25em] text-cyan-400">
-        Syntropy Gate
-      </p>
-      <h1 className="mt-2 text-2xl font-semibold tracking-tight">
-        {site || "WiFi access"}
-      </h1>
-      <p className="mt-1 text-sm text-zinc-500">Choose a package to get online.</p>
+    <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col bg-background px-4 py-8 text-foreground">
+      <div className="mb-8 flex items-start gap-3">
+        <div className="flex size-11 shrink-0 items-center justify-center border border-primary/30 bg-primary/10">
+          <Wifi className="size-5 text-primary" aria-hidden />
+        </div>
+        <div>
+          <p className="font-mono text-[10px] font-semibold tracking-widest text-primary uppercase">
+            Gate
+          </p>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            {site || "WiFi access"}
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Choose a package to get online.
+          </p>
+        </div>
+      </div>
 
-      <label className="mt-6 block text-xs text-zinc-500">
-        Phone (optional)
-        <input
-          className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-cyan-500"
+      <div className="mb-6 space-y-2">
+        <Label htmlFor="phone">Phone (optional)</Label>
+        <Input
+          id="phone"
+          type="tel"
+          inputMode="tel"
+          autoComplete="tel"
           placeholder="23480…"
           value={phone}
           onChange={(e) => setPhone(e.target.value)}
         />
-      </label>
-
-      {loading && <p className="mt-8 text-sm text-zinc-500">Loading packages…</p>}
-      {error && (
-        <p className="mt-4 rounded-lg border border-red-900/50 bg-red-950/40 px-3 py-2 text-sm text-red-300">
-          {error}
+        <p className="text-xs text-muted-foreground">
+          Used for receipts and restore links when configured.
         </p>
+      </div>
+
+      {loading && (
+        <div className="space-y-3" aria-busy="true" aria-label="Loading packages">
+          <Skeleton className="h-32 w-full" />
+          <Skeleton className="h-32 w-full" />
+        </div>
       )}
 
-      <ul className="mt-6 space-y-3">
+      {error && (
+        <Alert variant="destructive" className="mb-4">
+          <AlertTitle>Could not continue</AlertTitle>
+          <AlertDescription className="break-words">{error}</AlertDescription>
+        </Alert>
+      )}
+
+      <ul className="flex flex-col gap-3">
         {items.map((pkg) => (
-          <li
-            key={pkg.id}
-            className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="font-medium text-zinc-100">{pkg.name}</p>
-                <p className="mt-1 font-mono text-xs text-zinc-500">
-                  {Math.round(pkg.duration_sec / 60)} min · {pkg.rate_limit}
-                </p>
-              </div>
-              <p className="text-cyan-300">{formatNaira(pkg.price_kobo)}</p>
-            </div>
-            <button
-              type="button"
-              disabled={buying === pkg.id}
-              onClick={() => buy(pkg)}
-              className="mt-4 w-full rounded-lg bg-cyan-500 px-4 py-2.5 text-sm font-medium text-zinc-950 transition hover:bg-cyan-400 disabled:opacity-50"
-            >
-              {buying === pkg.id ? "Starting…" : "Pay & connect"}
-            </button>
+          <li key={pkg.id}>
+            <PackageCard
+              pkg={pkg}
+              buying={buying === pkg.id}
+              onBuy={buy}
+            />
           </li>
         ))}
       </ul>
-    </main>
+
+      {!loading && items.length === 0 && !error && (
+        <Card>
+          <CardContent className="py-8 text-center text-sm text-muted-foreground">
+            No active packages for this site.
+          </CardContent>
+        </Card>
+      )}
+    </div>
   );
 }

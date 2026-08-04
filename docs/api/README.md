@@ -12,6 +12,19 @@
 
 ---
 
+## Interactive docs (Scalar)
+
+Syntropy Core serves **Scalar** API Reference at runtime:
+
+| URL | Content |
+| :--- | :--- |
+| `http://localhost:8080/docs` | Scalar UI (dark theme) |
+| `http://localhost:8080/openapi.yaml` | OpenAPI 3.1 YAML (embedded) |
+
+The YAML embedded in the API binary is `services/api/openapi/openapi-v1.yaml` (copy of this folder’s source). Keep them in sync when the contract changes.
+
+---
+
 ## What this is
 
 The OpenAPI 3.1 document is the **HTTP contract** between:
