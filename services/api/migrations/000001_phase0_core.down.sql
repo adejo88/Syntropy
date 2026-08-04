@@ -1,0 +1,10 @@
+DROP TABLE IF EXISTS refresh_tokens;
+DROP TABLE IF EXISTS outbox;
+DROP TABLE IF EXISTS routers;
+DROP TABLE IF EXISTS sites;
+DROP TABLE IF EXISTS comms_credentials;
+DROP TABLE IF EXISTS paystack_credentials;
+DROP TABLE IF EXISTS audit_logs;
+DROP TABLE IF EXISTS org_members;
+DROP TABLE IF EXISTS users;
+DROP TABLE IF EXISTS organizations;

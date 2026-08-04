@@ -1,0 +1,11 @@
+DROP TABLE IF EXISTS radacct;
+DROP TABLE IF EXISTS radusergroup;
+DROP TABLE IF EXISTS radreply;
+DROP TABLE IF EXISTS radcheck;
+DROP TABLE IF EXISTS nas;
+DROP TABLE IF EXISTS wg_peers;
+DROP TABLE IF EXISTS session_bindings;
+DROP TABLE IF EXISTS entitlements;
+DROP TABLE IF EXISTS payments;
+DROP TABLE IF EXISTS payment_intents;
+DROP TABLE IF EXISTS packages;

@@ -1,0 +1,78 @@
+package webhooks
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/credentials"
+	"github.com/salanium/syntropy/services/api/internal/payments"
+	"github.com/salanium/syntropy/services/api/internal/paystack"
+	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
+)
+
+// Handler processes Paystack webhooks (HMAC verified; idempotent paid path).
+type Handler struct {
+	pool  *pgxpool.Pool
+	pay   *payments.Service
+	creds *credentials.Service
+}
+
+// NewHandler constructs webhook Handler.
+func NewHandler(pool *pgxpool.Pool, pay *payments.Service, creds *credentials.Service) *Handler {
+	return &Handler{pool: pool, pay: pay, creds: creds}
+}
+
+// Paystack POST /v1/webhooks/paystack/{pathToken}
+func (h *Handler) Paystack(w http.ResponseWriter, r *http.Request) {
+	pathToken := chi.URLParam(r, "pathToken")
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "WEBHOOK_INVALID", "body read failed")
+		return
+	}
+
+	var orgID uuid.UUID
+	err = h.pool.QueryRow(r.Context(), `
+		SELECT org_id FROM paystack_credentials WHERE webhook_path_token = $1
+	`, pathToken).Scan(&orgID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusNotFound, "WEBHOOK_NOT_FOUND", "unknown path token")
+		return
+	}
+
+	secret, err := h.creds.DecryptPaystackSecret(r.Context(), orgID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "credential load failed")
+		return
+	}
+	sig := r.Header.Get("x-paystack-signature")
+	if !paystack.VerifyHMAC(secret, body, sig) {
+		httpx.WriteError(w, http.StatusUnauthorized, "WEBHOOK_HMAC_INVALID", "invalid signature")
+		return
+	}
+
+	var evt struct {
+		Event string `json:"event"`
+		Data  struct {
+			ID        int64  `json:"id"`
+			Reference string `json:"reference"`
+			Amount    int64  `json:"amount"`
+			Channel   string `json:"channel"`
+			Status    string `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &evt); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "WEBHOOK_INVALID", "invalid json")
+		return
+	}
+
+	if evt.Event == "charge.success" && (evt.Data.Status == "success" || evt.Data.Status == "") {
+		_ = h.pay.MarkPaidFromWebhook(r.Context(), orgID, evt.Data.Reference, evt.Data.ID, evt.Data.Amount, evt.Data.Channel, body)
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}

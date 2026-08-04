@@ -1,0 +1,306 @@
+package orgs
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/kms"
+)
+
+var (
+	ErrConflict     = errors.New("conflict")
+	ErrNotFound     = errors.New("not found")
+	ErrForbidden    = errors.New("forbidden")
+	ErrInvalidInput = errors.New("invalid input")
+	ErrLastOwner    = errors.New("cannot remove last owner")
+)
+
+// Organization is the API org profile.
+type Organization struct {
+	ID          uuid.UUID       `json:"id"`
+	Name        string          `json:"name"`
+	Status      string          `json:"status"`
+	GracePolicy json.RawMessage `json:"grace_policy"`
+	CreatedAt   time.Time       `json:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at"`
+}
+
+// Member is an org membership row.
+type Member struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+	Email  string    `json:"email"`
+	Role   auth.Role `json:"role"`
+	Status string    `json:"status"`
+}
+
+// Service implements org + membership operations.
+type Service struct {
+	pool *pgxpool.Pool
+	kms  kms.Provider
+}
+
+// NewService constructs an orgs Service.
+func NewService(pool *pgxpool.Pool, provider kms.Provider) *Service {
+	return &Service{pool: pool, kms: provider}
+}
+
+// CreateOrgRequest is onboarding payload.
+type CreateOrgRequest struct {
+	Name          string
+	OwnerEmail    string
+	OwnerPassword string
+	OwnerName     string
+}
+
+// Create creates org + owner user + membership; generates encrypted org RADIUS secret.
+func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organization, error) {
+	if req.Name == "" || req.OwnerEmail == "" || len(req.OwnerPassword) < 10 {
+		return Organization{}, ErrInvalidInput
+	}
+	hash, err := auth.HashPassword(req.OwnerPassword)
+	if err != nil {
+		return Organization{}, err
+	}
+
+	// Generate RADIUS secret for dual-store later; store envelope on org now.
+	radiusSecret := make([]byte, 32)
+	if _, err := rand.Read(radiusSecret); err != nil {
+		return Organization{}, err
+	}
+	env, err := s.kms.Encrypt(radiusSecret)
+	if err != nil {
+		return Organization{}, err
+	}
+	// zero plaintext
+	for i := range radiusSecret {
+		radiusSecret[i] = 0
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Organization{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var existing uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, req.OwnerEmail).Scan(&existing)
+	if err == nil {
+		return Organization{}, ErrConflict
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Organization{}, err
+	}
+
+	var userID uuid.UUID
+	err = tx.QueryRow(ctx, `
+		INSERT INTO users (email, password_hash, display_name)
+		VALUES ($1, $2, $3)
+		RETURNING id
+	`, req.OwnerEmail, hash, nullIfEmpty(req.OwnerName)).Scan(&userID)
+	if err != nil {
+		return Organization{}, err
+	}
+
+	var org Organization
+	err = tx.QueryRow(ctx, `
+		INSERT INTO organizations (
+			name,
+			radius_secret_ciphertext,
+			radius_secret_dek_wrapped,
+			radius_secret_kms_key_id,
+			radius_secret_key_version
+		) VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, name, status, grace_policy, created_at, updated_at
+	`, req.Name, env.Ciphertext, env.DEKWrapped, env.KeyID, env.KeyVersion).Scan(
+		&org.ID, &org.Name, &org.Status, &org.GracePolicy, &org.CreatedAt, &org.UpdatedAt,
+	)
+	if err != nil {
+		return Organization{}, err
+	}
+
+	now := time.Now().UTC()
+	_, err = tx.Exec(ctx, `
+		INSERT INTO org_members (org_id, user_id, role, status, joined_at)
+		VALUES ($1, $2, 'owner', 'active', $3)
+	`, org.ID, userID, now)
+	if err != nil {
+		return Organization{}, err
+	}
+
+	_, _ = tx.Exec(ctx, `
+		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+		VALUES ($1, $2, 'user', 'org.create', 'organization', $1, '{}'::jsonb)
+	`, org.ID, userID)
+
+	if err := tx.Commit(ctx); err != nil {
+		return Organization{}, err
+	}
+	return org, nil
+}
+
+// Get returns org by id.
+func (s *Service) Get(ctx context.Context, orgID uuid.UUID) (Organization, error) {
+	var org Organization
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, name, status, grace_policy, created_at, updated_at
+		FROM organizations WHERE id = $1 AND status <> 'deleted'
+	`, orgID).Scan(&org.ID, &org.Name, &org.Status, &org.GracePolicy, &org.CreatedAt, &org.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Organization{}, ErrNotFound
+	}
+	return org, err
+}
+
+// PatchRequest for org profile.
+type PatchRequest struct {
+	Name        *string
+	GracePolicy json.RawMessage
+}
+
+// Patch updates name and/or grace_policy.
+func (s *Service) Patch(ctx context.Context, orgID, actor uuid.UUID, role auth.Role, req PatchRequest) (Organization, error) {
+	if !auth.CanWriteOrg(role) {
+		return Organization{}, ErrForbidden
+	}
+	org, err := s.Get(ctx, orgID)
+	if err != nil {
+		return Organization{}, err
+	}
+	name := org.Name
+	if req.Name != nil && *req.Name != "" {
+		name = *req.Name
+	}
+	gp := org.GracePolicy
+	if len(req.GracePolicy) > 0 {
+		if !json.Valid(req.GracePolicy) {
+			return Organization{}, ErrInvalidInput
+		}
+		gp = req.GracePolicy
+	}
+	err = s.pool.QueryRow(ctx, `
+		UPDATE organizations SET name = $2, grace_policy = $3, updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, name, status, grace_policy, created_at, updated_at
+	`, orgID, name, gp).Scan(&org.ID, &org.Name, &org.Status, &org.GracePolicy, &org.CreatedAt, &org.UpdatedAt)
+	if err != nil {
+		return Organization{}, err
+	}
+	_, _ = s.pool.Exec(ctx, `
+		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id)
+		VALUES ($1, $2, 'user', 'org.update', 'organization', $1)
+	`, orgID, actor)
+	return org, nil
+}
+
+// ListMembers lists org members.
+func (s *Service) ListMembers(ctx context.Context, orgID uuid.UUID) ([]Member, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT m.id, m.user_id, u.email, m.role, m.status
+		FROM org_members m
+		JOIN users u ON u.id = m.user_id
+		WHERE m.org_id = $1
+		ORDER BY m.created_at
+	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Member
+	for rows.Next() {
+		var m Member
+		if err := rows.Scan(&m.ID, &m.UserID, &m.Email, &m.Role, &m.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// InviteMember adds a member (lab-friendly: optional password creates user).
+func (s *Service) InviteMember(ctx context.Context, orgID, actor uuid.UUID, role auth.Role, email string, memberRole auth.Role, password string) (Member, error) {
+	if !auth.CanManageMembers(role) {
+		return Member{}, ErrForbidden
+	}
+	if email == "" || memberRole == "" {
+		return Member{}, ErrInvalidInput
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Member{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var userID uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, email).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if password == "" || len(password) < 10 {
+			return Member{}, fmt.Errorf("%w: password required for new user (min 10)", ErrInvalidInput)
+		}
+		hash, herr := auth.HashPassword(password)
+		if herr != nil {
+			return Member{}, herr
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id
+		`, email, hash).Scan(&userID); err != nil {
+			return Member{}, err
+		}
+	} else if err != nil {
+		return Member{}, err
+	}
+
+	var m Member
+	err = tx.QueryRow(ctx, `
+		INSERT INTO org_members (org_id, user_id, role, status, joined_at)
+		VALUES ($1, $2, $3, 'active', NOW())
+		RETURNING id, user_id, role, status
+	`, orgID, userID, memberRole).Scan(&m.ID, &m.UserID, &m.Role, &m.Status)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return Member{}, ErrConflict
+		}
+		return Member{}, err
+	}
+	m.Email = email
+	_, _ = tx.Exec(ctx, `
+		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+		VALUES ($1, $2, 'user', 'member.invite', 'org_member', $3, jsonb_build_object('email', $4::text))
+	`, orgID, actor, m.ID, email)
+	if err := tx.Commit(ctx); err != nil {
+		return Member{}, err
+	}
+	return m, nil
+}
+
+func nullIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func isUniqueViolation(err error) bool {
+	// pgx/pgconn: SQLSTATE 23505
+	return err != nil && (contains(err.Error(), "23505") || contains(err.Error(), "unique"))
+}
+
+func contains(s, sub string) bool {
+	return len(s) >= len(sub) && (s == sub || len(sub) == 0 ||
+		(func() bool {
+			for i := 0; i+len(sub) <= len(s); i++ {
+				if s[i:i+len(sub)] == sub {
+					return true
+				}
+			}
+			return false
+		})())
+}

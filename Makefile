@@ -1,0 +1,111 @@
+# Syntropy monorepo — Phase 0
+.PHONY: bootstrap up down migrate api web worker hub test test-api test-web lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1
+
+ROOT := $(abspath .)
+API  := $(ROOT)/services/api
+WEB  := $(ROOT)/apps/web
+COMPOSE := docker compose -f deploy/compose/docker-compose.yml
+
+export SYNTROPY_DATABASE_URL ?= postgres://syntropy_app:syntropy_app_dev@localhost:5433/syntropy?sslmode=disable
+export SYNTROPY_DATABASE_MIGRATE_URL ?= postgres://syntropy_migrate:syntropy_migrate_dev@localhost:5433/syntropy?sslmode=disable
+export SYNTROPY_HTTP_ADDR ?= :8080
+export SYNTROPY_PUBLIC_API_BASE ?= http://localhost:8080
+export SYNTROPY_PUBLIC_PORTAL_BASE ?= http://localhost:3000
+export SYNTROPY_PUBLIC_APP_BASE ?= http://localhost:3000
+export SYNTROPY_CORS_ORIGINS ?= http://localhost:3000
+export SYNTROPY_JWT_ACCESS_SECRET ?= dev-access-secret-change-me-min-32-chars!!
+export SYNTROPY_JWT_REFRESH_SECRET ?= dev-refresh-secret-change-me-min-32-chars!
+export SYNTROPY_JWT_ACCESS_TTL ?= 1h
+export SYNTROPY_JWT_REFRESH_TTL ?= 168h
+export SYNTROPY_KMS_MASTER_KEY_B64 ?= 5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ=
+export SYNTROPY_KMS_KEY_ID ?= local/dev
+export SYNTROPY_KMS_KEY_VERSION ?= 1
+export SYNTROPY_LOG_LEVEL ?= info
+export SYNTROPY_PAYSTACK_MOCK ?= 1
+export SYNTROPY_RADIUS_HOST ?= localhost
+export SYNTROPY_WG_HUB_ENDPOINT ?= localhost:51820
+export SYNTROPY_WG_HUB_PUBLIC_KEY ?= LAB_HUB_PUBLIC_KEY
+export SYNTROPY_HUB_AGENT_BASE_URL ?= http://localhost:8090
+export SYNTROPY_HUB_AGENT_TOKEN ?= lab-hub-token-change-me
+export SYNTROPY_HUB_AGENT_ADDR ?= :8090
+export NEXT_PUBLIC_SYNTROPY_API_BASE ?= http://localhost:8080
+
+## bootstrap: install deps, start Postgres, migrate (via API start path), verify builds
+bootstrap: up
+	@echo "==> Go modules"
+	cd $(API) && go mod tidy
+	@echo "==> Web deps"
+	cd $(WEB) && npm install
+	@echo "==> Unit tests"
+	$(MAKE) test-api
+	@echo "==> Build API"
+	$(MAKE) build-api
+	@echo "==> Typecheck / lint web"
+	$(MAKE) typecheck-web
+	@echo "==> Bootstrap complete. Run: make api  (and make web in another terminal)"
+
+up:
+	$(COMPOSE) up -d
+	@echo "Waiting for Postgres..."
+	@for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
+		$(COMPOSE) exec -T postgres pg_isready -U postgres -d syntropy >/dev/null 2>&1 && break; \
+		sleep 1; \
+	done
+	@$(COMPOSE) exec -T postgres pg_isready -U postgres -d syntropy
+
+down:
+	$(COMPOSE) down
+
+api:
+	cd $(API) && go run ./cmd/api
+
+worker:
+	cd $(API) && go run ./cmd/worker
+
+hub:
+	cd $(ROOT)/services/hub-agent && go run ./cmd/hub-agent
+
+web:
+	cd $(WEB) && npm run dev
+
+test: test-api test-web
+
+test-api:
+	cd $(API) && go test ./...
+	cd $(ROOT)/services/hub-agent && go test ./...
+
+test-web:
+	cd $(WEB) && npm run lint
+
+lint: lint-api lint-web
+
+lint-api:
+	cd $(API) && go fmt ./... && go vet ./...
+	cd $(ROOT)/services/hub-agent && go fmt ./... && go vet ./...
+
+lint-web:
+	cd $(WEB) && npm run lint
+
+typecheck-web:
+	cd $(WEB) && npx tsc --noEmit
+
+build: build-api build-web build-hub
+
+build-api:
+	cd $(API) && go build -o bin/api ./cmd/api && go build -o bin/worker ./cmd/worker
+
+build-hub:
+	cd $(ROOT)/services/hub-agent && go build -o bin/hub-agent ./cmd/hub-agent
+
+build-web:
+	cd $(WEB) && npm run build
+
+ci: lint-api test-api typecheck-web lint-web build-api build-hub
+
+## demo: Phase 0 exit criteria — org create, login, encrypted paystack store
+demo:
+	@./scripts/phase0-demo.sh
+
+## demo1: Phase 0.5/1 — site/router/package/intent/webhook/provision
+demo1:
+	@./scripts/phase1-demo.sh

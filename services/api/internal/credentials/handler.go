@@ -1,0 +1,126 @@
+package credentials
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
+	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+)
+
+// Handler serves credential routes.
+type Handler struct {
+	svc *Service
+}
+
+// NewHandler constructs credentials Handler.
+func NewHandler(svc *Service) *Handler {
+	return &Handler{svc: svc}
+}
+
+// PutPaystack handles PUT /v1/orgs/me/paystack.
+func (h *Handler) PutPaystack(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	var req struct {
+		PublicKey string `json:"public_key"`
+		Secret    string `json:"secret"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "CRED_INVALID_REQUEST", "Invalid JSON body")
+		return
+	}
+	out, err := h.svc.PutPaystack(r.Context(), c.OrgID, c.UserID, c.Role, req.PublicKey, req.Secret)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrForbidden):
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+		case errors.Is(err, ErrInvalidInput):
+			httpx.WriteError(w, http.StatusBadRequest, "CRED_INVALID_REQUEST", "public_key and secret are required")
+		default:
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to store Paystack credentials")
+		}
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// GetPaystack handles GET /v1/orgs/me/paystack (masked).
+func (h *Handler) GetPaystack(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	out, err := h.svc.GetPaystack(r.Context(), c.OrgID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			httpx.WriteError(w, http.StatusNotFound, "CRED_NOT_FOUND", "Paystack credentials not configured")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load Paystack credentials")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// PutComms handles PUT /v1/orgs/me/comms.
+func (h *Handler) PutComms(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	var req struct {
+		TermiiAPIKey     *string `json:"termii_api_key"`
+		TermiiSenderID   *string `json:"termii_sender_id"`
+		WhatsAppAPIURL   *string `json:"whatsapp_api_url"`
+		WhatsAppToken    *string `json:"whatsapp_token"`
+		TelegramBotToken *string `json:"telegram_bot_token"`
+		TelegramChatID   *string `json:"telegram_chat_id"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "CRED_INVALID_REQUEST", "Invalid JSON body")
+		return
+	}
+	out, err := h.svc.PutComms(r.Context(), c.OrgID, c.UserID, c.Role, PutCommsRequest{
+		TermiiAPIKey:     req.TermiiAPIKey,
+		TermiiSenderID:   req.TermiiSenderID,
+		WhatsAppAPIURL:   req.WhatsAppAPIURL,
+		WhatsAppToken:    req.WhatsAppToken,
+		TelegramBotToken: req.TelegramBotToken,
+		TelegramChatID:   req.TelegramChatID,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrForbidden):
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+		default:
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to store comms credentials")
+		}
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// GetComms handles GET /v1/orgs/me/comms.
+func (h *Handler) GetComms(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	out, err := h.svc.GetComms(r.Context(), c.OrgID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			httpx.WriteError(w, http.StatusNotFound, "CRED_NOT_FOUND", "Comms credentials not configured")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to load comms credentials")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}

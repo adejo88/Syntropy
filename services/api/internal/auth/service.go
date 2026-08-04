@@ -1,0 +1,231 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
+)
+
+var (
+	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrUserDisabled       = errors.New("user disabled")
+	ErrMemberInactive     = errors.New("member inactive")
+	ErrInvalidRefresh     = errors.New("invalid refresh token")
+)
+
+// Service handles member authentication against Postgres.
+type Service struct {
+	pool   *pgxpool.Pool
+	tokens *TokenService
+}
+
+// NewService constructs an auth Service.
+func NewService(pool *pgxpool.Pool, tokens *TokenService) *Service {
+	return &Service{pool: pool, tokens: tokens}
+}
+
+// Tokens exposes the token service.
+func (s *Service) Tokens() *TokenService { return s.tokens }
+
+// MemberInfo is returned after login.
+type MemberInfo struct {
+	UserID uuid.UUID `json:"user_id"`
+	OrgID  uuid.UUID `json:"org_id"`
+	Role   Role      `json:"role"`
+	Email  string    `json:"email"`
+}
+
+// TokenPair is access + refresh response payload fields.
+type TokenPair struct {
+	AccessToken  string
+	RefreshToken string
+	ExpiresIn    int
+	Member       MemberInfo
+}
+
+// Login authenticates email/password and returns tokens for the user's primary active membership.
+// If multiple orgs, prefers the most recently joined; Phase 0 assumes single-org onboarding.
+func (s *Service) Login(ctx context.Context, email, password string) (TokenPair, error) {
+	var (
+		userID       uuid.UUID
+		passwordHash string
+		status       string
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, password_hash, status FROM users WHERE email = $1
+	`, email).Scan(&userID, &passwordHash, &status)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return TokenPair{}, ErrInvalidCredentials
+		}
+		return TokenPair{}, err
+	}
+	if status != "active" {
+		return TokenPair{}, ErrUserDisabled
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)); err != nil {
+		return TokenPair{}, ErrInvalidCredentials
+	}
+
+	var (
+		orgID uuid.UUID
+		role  Role
+	)
+	err = s.pool.QueryRow(ctx, `
+		SELECT org_id, role FROM org_members
+		WHERE user_id = $1 AND status = 'active'
+		ORDER BY COALESCE(joined_at, created_at) DESC
+		LIMIT 1
+	`, userID).Scan(&orgID, &role)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return TokenPair{}, ErrMemberInactive
+		}
+		return TokenPair{}, err
+	}
+
+	return s.issuePair(ctx, userID, orgID, role, email)
+}
+
+func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role Role, email string) (TokenPair, error) {
+	access, exp, err := s.tokens.IssueAccess(userID, orgID, role, email)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	raw, hash, err := NewRefreshToken()
+	if err != nil {
+		return TokenPair{}, err
+	}
+	expiresAt := time.Now().UTC().Add(s.tokens.RefreshTTL())
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO refresh_tokens (user_id, org_id, token_hash, expires_at)
+		VALUES ($1, $2, $3, $4)
+	`, userID, orgID, hash, expiresAt)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	return TokenPair{
+		AccessToken:  access,
+		RefreshToken: raw,
+		ExpiresIn:    int(time.Until(exp).Seconds()),
+		Member: MemberInfo{
+			UserID: userID,
+			OrgID:  orgID,
+			Role:   role,
+			Email:  email,
+		},
+	}, nil
+}
+
+// Refresh rotates refresh token and issues a new access token.
+func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, error) {
+	hash := HashRefreshToken(refreshRaw)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var (
+		id     uuid.UUID
+		userID uuid.UUID
+		orgID  uuid.UUID
+		exp    time.Time
+		rev    *time.Time
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT id, user_id, org_id, expires_at, revoked_at
+		FROM refresh_tokens WHERE token_hash = $1
+		FOR UPDATE
+	`, hash).Scan(&id, &userID, &orgID, &exp, &rev)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return TokenPair{}, ErrInvalidRefresh
+		}
+		return TokenPair{}, err
+	}
+	if rev != nil || time.Now().UTC().After(exp) {
+		return TokenPair{}, ErrInvalidRefresh
+	}
+
+	var (
+		email  string
+		role   Role
+		status string
+		uStat  string
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT u.email, u.status, m.role, m.status
+		FROM users u
+		JOIN org_members m ON m.user_id = u.id AND m.org_id = $2
+		WHERE u.id = $1
+	`, userID, orgID).Scan(&email, &uStat, &role, &status)
+	if err != nil {
+		return TokenPair{}, ErrInvalidRefresh
+	}
+	if uStat != "active" || status != "active" {
+		return TokenPair{}, ErrInvalidRefresh
+	}
+
+	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, id); err != nil {
+		return TokenPair{}, err
+	}
+
+	access, aexp, err := s.tokens.IssueAccess(userID, orgID, role, email)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	newRaw, newHash, err := NewRefreshToken()
+	if err != nil {
+		return TokenPair{}, err
+	}
+	newExp := time.Now().UTC().Add(s.tokens.RefreshTTL())
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO refresh_tokens (user_id, org_id, token_hash, expires_at)
+		VALUES ($1, $2, $3, $4)
+	`, userID, orgID, newHash, newExp); err != nil {
+		return TokenPair{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return TokenPair{}, err
+	}
+	return TokenPair{
+		AccessToken:  access,
+		RefreshToken: newRaw,
+		ExpiresIn:    int(time.Until(aexp).Seconds()),
+		Member: MemberInfo{
+			UserID: userID,
+			OrgID:  orgID,
+			Role:   role,
+			Email:  email,
+		},
+	}, nil
+}
+
+// Logout revokes a refresh token if provided; always succeeds for access-only logout.
+func (s *Service) Logout(ctx context.Context, refreshRaw string) error {
+	if refreshRaw == "" {
+		return nil
+	}
+	hash := HashRefreshToken(refreshRaw)
+	_, err := s.pool.Exec(ctx, `
+		UPDATE refresh_tokens SET revoked_at = NOW()
+		WHERE token_hash = $1 AND revoked_at IS NULL
+	`, hash)
+	return err
+}
+
+// HashPassword hashes a password with bcrypt.
+func HashPassword(password string) (string, error) {
+	b, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", fmt.Errorf("hash password: %w", err)
+	}
+	return string(b), nil
+}

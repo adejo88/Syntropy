@@ -1,0 +1,26 @@
+# Syntropy local stack — Phase 0
+# Usage: docker compose -f deploy/compose/docker-compose.yml up -d
+name: syntropy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    ports:
+      # Host 5433 avoids clashing with a local Postgres on 5432
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: syntropy
+    volumes:
+      - syntropy_pg:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d syntropy"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  syntropy_pg:

@@ -1,0 +1,72 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: syntropy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d syntropy"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SYNTROPY_DATABASE_URL: postgres://postgres:postgres@localhost:5432/syntropy?sslmode=disable
+      SYNTROPY_DATABASE_MIGRATE_URL: postgres://postgres:postgres@localhost:5432/syntropy?sslmode=disable
+      SYNTROPY_JWT_ACCESS_SECRET: ci-access-secret-change-me-min-32-chars!!
+      SYNTROPY_JWT_REFRESH_SECRET: ci-refresh-secret-change-me-min-32-chars!
+      SYNTROPY_KMS_MASTER_KEY_B64: 5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ=
+      SYNTROPY_KMS_KEY_ID: local/ci
+      SYNTROPY_KMS_KEY_VERSION: "1"
+      SYNTROPY_PUBLIC_API_BASE: http://localhost:8080
+      SYNTROPY_HTTP_ADDR: ":8080"
+      SYNTROPY_CORS_ORIGINS: http://localhost:3000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/api/go.mod
+          cache-dependency-path: services/api/go.sum
+      - name: Test & vet API
+        working-directory: services/api
+        run: |
+          go fmt ./...
+          go vet ./...
+          go test ./...
+          go build -o /tmp/syntropy-api ./cmd/api
+          go build -o /tmp/syntropy-worker ./cmd/worker
+      - name: Test & build hub-agent
+        working-directory: services/hub-agent
+        run: |
+          go fmt ./...
+          go vet ./...
+          go test ./...
+          go build -o /tmp/syntropy-hub-agent ./cmd/hub-agent
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install & check web
+        working-directory: apps/web
+        run: |
+          npm ci || npm install
+          npx tsc --noEmit
+          npm run lint

@@ -1,0 +1,60 @@
+# Syntropy Architecture Decision Records
+
+| Field | Value |
+| :--- | :--- |
+| **Product** | Syntropy |
+| **Company** | Salanium Technologies |
+| **Format** | MADR-lite (Status, Context, Decision, Consequences) |
+| **Location** | `docs/adr/` |
+
+ADRs record **accepted** technical and product architecture choices. Interface detail lives in the HLD; schema depth in the redesign doc. New decisions that reverse a KD-HLD or these ADRs require a superseding ADR.
+
+---
+
+## Index
+
+| ADR | Title | Status | Date |
+| :--- | :--- | :--- | :--- |
+| [0001](./0001-brand-syntropy.md) | Brand locked as Syntropy (Salanium Technologies + suite) | Accepted | 2026-08-04 |
+| [0002](./0002-go-api-nextjs-split.md) | Go API + Next.js split | Accepted | 2026-08-03 |
+| [0003](./0003-paystack-byok.md) | Paystack BYOK (tenant-owned keys) | Accepted | 2026-08-03 |
+| [0004](./0004-radius-first-hybrid-aaa.md) | RADIUS-first hybrid AAA (public Auth/Acct, CoA over WG) | Accepted | 2026-08-03 |
+| [0005](./0005-money-kobo-outbox.md) | Money as int64 kobo + transactional outbox | Accepted | 2026-08-03 |
+| [0006](./0006-entitlement-identity.md) | Entitlement UUID as access identity | Accepted | 2026-08-03 |
+| [0007](./0007-wireguard-cgnat-fleet.md) | WireGuard reverse tunnels for CGNAT fleet + CoA | Accepted | 2026-08-03 |
+
+---
+
+## Mapping to HLD key decisions
+
+| ADR | Primary KD-HLD |
+| :--- | :--- |
+| 0001 | KD-HLD-13 (rename orthogonal); brand lock product decision |
+| 0002 | KD-HLD-1, KD-HLD-2, KD-HLD-17 |
+| 0003 | KD-HLD-9 |
+| 0004 | KD-HLD-4, KD-HLD-6, KD-HLD-14, KD-HLD-16, KD-HLD-19 |
+| 0005 | KD-HLD-5, KD-HLD-10, KD-HLD-18 |
+| 0006 | KD-HLD-11, KD-HLD-15 |
+| 0007 | KD-HLD-6, KD-HLD-7, KD-HLD-8 |
+
+---
+
+## How to add an ADR
+
+1. Copy the MADR-lite structure from any file above.
+2. Number sequentially `NNNN-kebab-title.md`.
+3. Status: `Proposed` → `Accepted` | `Deprecated` | `Superseded by NNNN`.
+4. Link from this README index.
+5. If it changes a release gate, update the readiness checklist / PRD as needed.
+
+---
+
+## Related docs
+
+| Doc | Path |
+| :--- | :--- |
+| PRD | [`docs/prd/2026-08-03-syntropy-prd.md`](../prd/2026-08-03-syntropy-prd.md) |
+| HLD | [`docs/design/2026-08-03-syntropy-hld-interface-spec.md`](../design/2026-08-03-syntropy-hld-interface-spec.md) |
+| Coding standards | [`docs/standards/2026-08-03-coding-standards.md`](../standards/2026-08-03-coding-standards.md) |
+| Monorepo conventions | [`docs/standards/2026-08-03-monorepo-conventions.md`](../standards/2026-08-03-monorepo-conventions.md) |
+| Phase 0 readiness | [`docs/implementation/2026-08-03-readiness-checklist.md`](../implementation/2026-08-03-readiness-checklist.md) |

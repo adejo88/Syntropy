@@ -1,0 +1,3128 @@
+openapi: 3.1.0
+info:
+  title: Syntropy API
+  description: |
+    Syntropy by Salanium Technologies — the unified engine for network commerce.
+
+    **One-liner:** Syntropy brings syntropy to fragmented networks—unifying edge hardware,
+    RADIUS authentication, and payment gateways into a single, high-performance control plane.
+
+    **This API is Syntropy Core** (orchestrates Edge, Gate, Radius, Ledger, Pulse).
+
+    **Hosts:** `https://api.syntropy.io` (Core), portal Gate `https://gate.syntropy.io`,
+    admin/agent/Pulse `https://app.syntropy.io`, Radius `radius.syntropy.io`.
+
+    **Money (Ledger):** all amounts are integer **kobo** (int64). Never send naira decimals.
+
+    **Auth:** Bearer JWT for members and agents. Gate/portal routes are public + rate-limited;
+    org is resolved from `router_slug` server-side. Webhooks use path tokens + signatures.
+
+    **Phases:** Phase 0–2 paths are fully specified. Phase 3–4 groups are stubbed with
+    `x-syntropy-phase` tags for forward compatibility.
+  version: 1.0.0
+  contact:
+    name: Salanium Technologies — Syntropy Engineering
+  license:
+    name: Proprietary
+
+servers:
+  - url: https://api.syntropy.io
+    description: Production SaaS
+  - url: https://api.staging.syntropy.io
+    description: Staging
+  - url: http://localhost:8080
+    description: Local development
+
+tags:
+  - name: System
+  - name: Auth
+  - name: Orgs
+  - name: Members
+  - name: Audit
+  - name: Credentials
+  - name: Sites
+  - name: Routers
+  - name: Packages
+  - name: Portal
+  - name: Webhooks
+  - name: Payments
+  - name: Entitlements
+  - name: Agents
+  - name: Vouchers
+  - name: Expenses
+  - name: Reports
+
+security:
+  - bearerAuth: []
+
+paths:
+  /healthz:
+    get:
+      tags: [System]
+      operationId: healthz
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process is up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+              example:
+                status: ok
+
+  /readyz:
+    get:
+      tags: [System]
+      operationId: readyz
+      summary: Readiness probe (PostgreSQL reachable)
+      security: []
+      responses:
+        "200":
+          description: Ready to serve traffic
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ready
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  # ---------------------------------------------------------------------------
+  # Auth
+  # ---------------------------------------------------------------------------
+  /v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: authLogin
+      summary: Member email/password login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+            example:
+              email: owner@lab.syntropy.io
+              password: "correct-horse-battery"
+      responses:
+        "200":
+          description: Access JWT issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+              example:
+                access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                token_type: Bearer
+                expires_in: 3600
+                refresh_token: rt_lab_optional
+                member:
+                  user_id: 550e8400-e29b-41d4-a716-446655440001
+                  org_id: 550e8400-e29b-41d4-a716-446655440010
+                  role: owner
+                  email: owner@lab.syntropy.io
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: authRefresh
+      summary: Rotate access token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token:
+                  type: string
+      responses:
+        "200":
+          description: New tokens
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: authLogout
+      summary: Invalidate session / refresh token
+      responses:
+        "204":
+          description: Logged out
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/auth/agent/login:
+    post:
+      tags: [Auth]
+      operationId: authAgentLogin
+      summary: Agent phone + PIN login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, pin]
+              properties:
+                phone:
+                  type: string
+                  description: E.164 Nigeria, e.g. 2348012345678
+                  example: "2348012345678"
+                pin:
+                  type: string
+                  minLength: 4
+                  maxLength: 12
+                  example: "1234"
+                org_id:
+                  type: string
+                  format: uuid
+                  description: Optional when phone is unique platform-wide; required if ambiguous
+      responses:
+        "200":
+          description: Agent JWT
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentTokenResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  # ---------------------------------------------------------------------------
+  # Orgs
+  # ---------------------------------------------------------------------------
+  /v1/orgs:
+    post:
+      tags: [Orgs]
+      operationId: createOrg
+      summary: Create organization (onboarding)
+      description: Creates org and assigns caller as owner. Phase 0.
+      security: []
+      # After registration flow; implement may require prior user signup.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, owner_email, owner_password]
+              properties:
+                name:
+                  type: string
+                  example: Plateau Fiber Lab
+                owner_email:
+                  type: string
+                  format: email
+                owner_password:
+                  type: string
+                  format: password
+                  minLength: 10
+      responses:
+        "201":
+          description: Org created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/orgs/me:
+    get:
+      tags: [Orgs]
+      operationId: getOrgMe
+      summary: Get current organization profile
+      responses:
+        "200":
+          description: Org profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      tags: [Orgs]
+      operationId: patchOrgMe
+      summary: Update org name or grace_policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                grace_policy:
+                  $ref: "#/components/schemas/GracePolicy"
+            example:
+              grace_policy:
+                enabled: true
+                max_duration_sec: 300
+                payment_intent_ttl_sec: 3600
+                late_fulfill_days: 7
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/orgs/me/members:
+    get:
+      tags: [Members]
+      operationId: listMembers
+      summary: List org members
+      responses:
+        "200":
+          description: Members
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/OrgMember"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      tags: [Members]
+      operationId: inviteMember
+      summary: Invite or add member
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role]
+              properties:
+                email:
+                  type: string
+                  format: email
+                role:
+                  $ref: "#/components/schemas/MemberRole"
+                password:
+                  type: string
+                  description: Optional bootstrap password if user does not exist (lab)
+            example:
+              email: cashier@lab.syntropy.io
+              role: cashier
+      responses:
+        "201":
+          description: Member created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgMember"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/orgs/me/members/{memberId}:
+    parameters:
+      - $ref: "#/components/parameters/MemberId"
+    patch:
+      tags: [Members]
+      operationId: patchMember
+      summary: Update member role or status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role:
+                  $ref: "#/components/schemas/MemberRole"
+                status:
+                  type: string
+                  enum: [active, invited, disabled]
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgMember"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      tags: [Members]
+      operationId: removeMember
+      summary: Remove member from org
+      responses:
+        "204":
+          description: Removed
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Would remove last owner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/orgs/me/audit-logs:
+    get:
+      tags: [Audit]
+      operationId: listAuditLogs
+      summary: List admin audit logs
+      parameters:
+        - name: actor_user_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: action
+          in: query
+          schema:
+            type: string
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageCursor"
+      responses:
+        "200":
+          description: Audit page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogPage"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/orgs/me/paystack:
+    put:
+      tags: [Credentials]
+      operationId: putPaystackCredentials
+      summary: Set Paystack BYOK keys (secret never re-displayed)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_key, secret]
+              properties:
+                public_key:
+                  type: string
+                  example: pk_test_xxxxxxxx
+                secret:
+                  type: string
+                  example: sk_test_xxxxxxxx
+            example:
+              public_key: pk_test_abc123
+              secret: sk_test_secret_never_logged
+      responses:
+        "200":
+          description: Stored encrypted; returns public fields only
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaystackCredentialPublic"
+              example:
+                public_key: pk_test_abc123
+                webhook_url: https://api.syntropy.io/v1/webhooks/paystack/tok_lab_xxxxx
+                updated_at: "2026-08-03T12:00:00Z"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/orgs/me/comms:
+    put:
+      tags: [Credentials]
+      operationId: putCommsCredentials
+      summary: Set Termii / WhatsApp / Telegram credentials
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommsCredentialsWrite"
+      responses:
+        "200":
+          description: Stored (secrets masked)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommsCredentialsPublic"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  # ---------------------------------------------------------------------------
+  # Sites
+  # ---------------------------------------------------------------------------
+  /v1/sites:
+    get:
+      tags: [Sites]
+      operationId: listSites
+      summary: List sites
+      responses:
+        "200":
+          description: Sites
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Site"
+    post:
+      tags: [Sites]
+      operationId: createSite
+      summary: Create site
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  example: Main Gate
+                timezone:
+                  type: string
+                  example: Africa/Lagos
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Site"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/sites/{siteId}:
+    parameters:
+      - $ref: "#/components/parameters/SiteId"
+    get:
+      tags: [Sites]
+      operationId: getSite
+      summary: Get site
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Site"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Sites]
+      operationId: patchSite
+      summary: Update site
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                timezone:
+                  type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Site"
+    delete:
+      tags: [Sites]
+      operationId: deleteSite
+      summary: Delete site (must have no routers or cascade per policy)
+      responses:
+        "204":
+          description: Deleted
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  # ---------------------------------------------------------------------------
+  # Routers
+  # ---------------------------------------------------------------------------
+  /v1/routers:
+    get:
+      tags: [Routers]
+      operationId: listRouters
+      summary: List routers
+      parameters:
+        - name: site_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Router"
+    post:
+      tags: [Routers]
+      operationId: createRouter
+      summary: Create router (auto nas_identifier)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RouterCreate"
+            example:
+              site_id: 550e8400-e29b-41d4-a716-446655440020
+              name: Gate AP
+              portal_slug: lab-gate
+              enforcement_mode: radius
+              hotspot_login_base_url: http://10.10.0.1/login
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Router"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/routers/{routerId}:
+    parameters:
+      - $ref: "#/components/parameters/RouterId"
+    get:
+      tags: [Routers]
+      operationId: getRouter
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Router"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Routers]
+      operationId: patchRouter
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RouterPatch"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Router"
+    delete:
+      tags: [Routers]
+      operationId: deleteRouter
+      responses:
+        "204":
+          description: Deleted
+
+  /v1/routers/{routerId}/bootstrap:
+    parameters:
+      - $ref: "#/components/parameters/RouterId"
+    post:
+      tags: [Routers]
+      operationId: bootstrapRouter
+      summary: Generate MikroTik .rsc + one-time secrets
+      description: |
+        Returns RouterOS script, WG private key (once), and RADIUS client secret.
+        Materializes FreeRADIUS `nas` operational secret. Admin+ only.
+      responses:
+        "200":
+          description: Bootstrap bundle
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RouterBootstrap"
+              example:
+                router_id: 550e8400-e29b-41d4-a716-446655440030
+                nas_identifier: nf-550e8400e29b
+                portal_slug: lab-gate
+                rsc: |
+                  # Syntropy bootstrap — paste in RouterOS
+                  /interface wireguard peers add ...
+                wireguard:
+                  private_key_once: "WG_PRIVATE_REVEALED_ONCE=="
+                  public_key: "WG_PUBLIC=="
+                  endpoint: "hub.syntropy.io:51820"
+                  allowed_ip: "10.66.0.12/32"
+                  persistent_keepalive: 25
+                radius:
+                  server: radius.syntropy.io
+                  auth_port: 1812
+                  acct_port: 1813
+                  secret_once: "org-radius-secret-once"
+                  nas_identifier: nf-550e8400e29b
+                hotspot_login_base_url: http://10.10.0.1/login
+                warnings:
+                  - Secrets are shown once. Store offline.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/routers/{routerId}/status:
+    parameters:
+      - $ref: "#/components/parameters/RouterId"
+    get:
+      tags: [Routers]
+      operationId: getRouterStatus
+      summary: WireGuard handshake / online status
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RouterStatus"
+              example:
+                router_id: 550e8400-e29b-41d4-a716-446655440030
+                status: online
+                last_handshake_at: "2026-08-03T12:01:00Z"
+                wg_allowed_ip: 10.66.0.12
+                online: true
+
+  # ---------------------------------------------------------------------------
+  # Packages
+  # ---------------------------------------------------------------------------
+  /v1/packages:
+    get:
+      tags: [Packages]
+      operationId: listPackages
+      parameters:
+        - name: service_type
+          in: query
+          schema:
+            $ref: "#/components/schemas/ServiceType"
+        - name: active
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Package"
+    post:
+      tags: [Packages]
+      operationId: createPackage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackageWrite"
+            example:
+              name: 1 Hour 2M
+              service_type: hotspot
+              price_kobo: 50000
+              duration_sec: 3600
+              data_bytes: null
+              rate_limit: 2M/5M
+              shared_users: 1
+              active: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Package"
+
+  /v1/packages/{packageId}:
+    parameters:
+      - $ref: "#/components/parameters/PackageId"
+    get:
+      tags: [Packages]
+      operationId: getPackage
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Package"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [Packages]
+      operationId: patchPackage
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PackageWrite"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Package"
+    delete:
+      tags: [Packages]
+      operationId: deletePackage
+      description: Soft-deactivate preferred; hard delete if unused
+      responses:
+        "204":
+          description: Deleted or deactivated
+
+  # ---------------------------------------------------------------------------
+  # Portal (public)
+  # ---------------------------------------------------------------------------
+  /v1/portal/{routerSlug}/packages:
+    get:
+      tags: [Portal]
+      operationId: portalListPackages
+      summary: Active packages for router portal
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/RouterSlug"
+      responses:
+        "200":
+          description: Active packages
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  router_slug:
+                    type: string
+                  site_name:
+                    type: string
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PortalPackage"
+              example:
+                router_slug: lab-gate
+                site_name: Main Gate
+                items:
+                  - id: 550e8400-e29b-41d4-a716-446655440040
+                    name: 1 Hour 2M
+                    service_type: hotspot
+                    price_kobo: 50000
+                    currency: NGN
+                    duration_sec: 3600
+                    data_bytes: null
+                    rate_limit: 2M/5M
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/portal/intents:
+    post:
+      tags: [Portal]
+      operationId: portalCreateIntent
+      summary: Create PaymentIntent and initialize Paystack
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyOptional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PortalIntentCreate"
+            examples:
+              card:
+                summary: Card / USSD preference
+                value:
+                  package_id: 550e8400-e29b-41d4-a716-446655440040
+                  router_slug: lab-gate
+                  channel_preference: card
+                  phone: "2348012345678"
+                  email: chidi@example.com
+                  mac_address: "AA:BB:CC:DD:EE:FF"
+                  client_ip: 10.10.0.5
+              bank_transfer:
+                summary: Bank transfer
+                value:
+                  package_id: 550e8400-e29b-41d4-a716-446655440040
+                  router_slug: lab-gate
+                  channel_preference: bank_transfer
+                  phone: "2348012345678"
+                  mac_address: "AA:BB:CC:DD:EE:FF"
+      responses:
+        "201":
+          description: Intent created (channel-specific body)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PortalIntentResponse"
+              examples:
+                card:
+                  summary: Card/USSD checkout params
+                  value:
+                    intent_id: 550e8400-e29b-41d4-a716-446655440050
+                    status: created
+                    amount_kobo: 50000
+                    currency: NGN
+                    paystack_reference: nf_lab_abc123
+                    paystack:
+                      public_key: pk_test_abc123
+                      email: chidi@example.com
+                      amount_kobo: 50000
+                      reference: nf_lab_abc123
+                      channels: [card, ussd]
+                    payment_intent_expires_at: "2026-08-03T13:00:00Z"
+                    grace:
+                      eligible: false
+                bank_transfer:
+                  summary: VA details
+                  value:
+                    intent_id: 550e8400-e29b-41d4-a716-446655440051
+                    status: awaiting_customer_payment
+                    amount_kobo: 50000
+                    currency: NGN
+                    paystack_reference: nf_lab_va456
+                    channel: bank_transfer
+                    bank_transfer:
+                      va_account_number: "1234567890"
+                      va_bank: Wema Bank
+                      va_account_name: PAYSTACK/Plateau Fiber
+                      va_expires_at: "2026-08-03T13:00:00Z"
+                      display_amount_naira: "500.00"
+                    payment_intent_expires_at: "2026-08-03T13:00:00Z"
+                    grace:
+                      eligible: true
+                      max_duration_sec: 300
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/portal/intents/{intentId}:
+    get:
+      tags: [Portal]
+      operationId: portalGetIntent
+      summary: Poll intent status; may embed hotspot_login once
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IntentId"
+      responses:
+        "200":
+          description: Intent status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PortalIntentStatus"
+              examples:
+                fulfilled:
+                  value:
+                    intent_id: 550e8400-e29b-41d4-a716-446655440050
+                    status: fulfilled
+                    amount_kobo: 50000
+                    currency: NGN
+                    entitlement_id: 550e8400-e29b-41d4-a716-446655440060
+                    provision_status: ready
+                    hotspot_login:
+                      username: e_550e8400-e29b-41d4-a716-446655440060
+                      password: "xK9mP2qR7vN4wL8t"
+                      login_url: http://10.10.0.1/login
+                      login_method: http_pap_form
+                      dst: http://gate.syntropy.io/connected
+                    hotspot_login_revealed: false
+                    payment_intent_expires_at: "2026-08-03T13:00:00Z"
+                already_revealed:
+                  value:
+                    intent_id: 550e8400-e29b-41d4-a716-446655440050
+                    status: fulfilled
+                    entitlement_id: 550e8400-e29b-41d4-a716-446655440060
+                    provision_status: ready
+                    hotspot_login:
+                      username: e_550e8400-e29b-41d4-a716-446655440060
+                      login_url: http://10.10.0.1/login
+                      login_method: http_pap_form
+                      dst: http://gate.syntropy.io/connected
+                    hotspot_login_revealed: true
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/portal/intents/{intentId}/grace:
+    post:
+      tags: [Portal]
+      operationId: portalGrantGrace
+      summary: Rate-limited grace grant for bank transfer path
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IntentId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mac_address:
+                  type: string
+                  example: "AA:BB:CC:DD:EE:FF"
+                phone:
+                  type: string
+                  example: "2348012345678"
+                client_ip:
+                  type: string
+                  example: 10.10.0.5
+      responses:
+        "200":
+          description: Grace path started
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entitlement_id, intent_status, provision_status]
+                properties:
+                  entitlement_id:
+                    type: string
+                    format: uuid
+                  intent_status:
+                    $ref: "#/components/schemas/PaymentIntentStatus"
+                  provision_status:
+                    $ref: "#/components/schemas/ProvisionStatus"
+                  grace_access_until:
+                    type: string
+                    format: date-time
+                  hotspot_login:
+                    oneOf:
+                      - $ref: "#/components/schemas/HotspotLogin"
+                      - type: "null"
+              example:
+                entitlement_id: 550e8400-e29b-41d4-a716-446655440061
+                intent_status: grace_active
+                provision_status: pending
+                grace_access_until: "2026-08-03T12:05:00Z"
+                hotspot_login: null
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/portal/redeem:
+    post:
+      tags: [Portal]
+      operationId: portalRedeemVoucher
+      summary: Redeem voucher code
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, router_slug]
+              properties:
+                code:
+                  type: string
+                  example: JSTF-AB12-CD34-EF56
+                router_slug:
+                  type: string
+                  example: lab-gate
+                mac_address:
+                  type: string
+            example:
+              code: JSTF-AB12-CD34-EF56
+              router_slug: lab-gate
+              mac_address: "AA:BB:CC:DD:EE:FF"
+      responses:
+        "200":
+          description: Redeem accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entitlement_id:
+                    type: string
+                    format: uuid
+                  service_type:
+                    $ref: "#/components/schemas/ServiceType"
+                  provision_status:
+                    $ref: "#/components/schemas/ProvisionStatus"
+                  hotspot_login:
+                    oneOf:
+                      - $ref: "#/components/schemas/HotspotLogin"
+                      - type: "null"
+              example:
+                entitlement_id: 550e8400-e29b-41d4-a716-446655440062
+                service_type: hotspot
+                provision_status: pending
+                hotspot_login: null
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/portal/entitlements/{entitlementId}/hotspot_login:
+    get:
+      tags: [Portal]
+      operationId: portalHotspotLogin
+      summary: Canonical once-only Hotspot PAP credentials
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/EntitlementId"
+      responses:
+        "200":
+          description: Credentials or revealed stub
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HotspotLoginResponse"
+              examples:
+                first_reveal:
+                  value:
+                    entitlement_id: 550e8400-e29b-41d4-a716-446655440060
+                    hotspot_login:
+                      username: e_550e8400-e29b-41d4-a716-446655440060
+                      password: "xK9mP2qR7vN4wL8t"
+                      login_url: http://10.10.0.1/login
+                      login_method: http_pap_form
+                      dst: http://gate.syntropy.io/connected
+                    hotspot_login_revealed: false
+                already:
+                  value:
+                    entitlement_id: 550e8400-e29b-41d4-a716-446655440060
+                    hotspot_login:
+                      username: e_550e8400-e29b-41d4-a716-446655440060
+                      login_url: http://10.10.0.1/login
+                      login_method: http_pap_form
+                      dst: http://gate.syntropy.io/connected
+                    hotspot_login_revealed: true
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: RADIUS provision not ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              example:
+                error:
+                  code: PROVISION_PENDING
+                  message: Access credentials are not ready yet
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+
+  /v1/portal/restore:
+    post:
+      tags: [Portal]
+      operationId: portalRestore
+      summary: Restore session via token or phone OTP
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PortalRestoreRequest"
+      responses:
+        "200":
+          description: Re-bound; may include hotspot_login once
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entitlement_id:
+                    type: string
+                    format: uuid
+                  status:
+                    $ref: "#/components/schemas/EntitlementStatus"
+                  hotspot_login:
+                    $ref: "#/components/schemas/HotspotLogin"
+                  hotspot_login_revealed:
+                    type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/portal/pppoe/credentials/{entitlementId}:
+    get:
+      tags: [Portal]
+      operationId: portalPppoeCredentials
+      summary: Once-only PPPoE credentials (Phase 4 primary)
+      x-syntropy-phase: 4
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/EntitlementId"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PppoeCredentialsResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Provision pending
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  # ---------------------------------------------------------------------------
+  # Webhooks
+  # ---------------------------------------------------------------------------
+  /v1/webhooks/paystack/{pathToken}:
+    post:
+      tags: [Webhooks]
+      operationId: webhookPaystack
+      summary: Paystack event ingress
+      security: []
+      parameters:
+        - name: pathToken
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: x-paystack-signature
+          in: header
+          required: true
+          schema:
+            type: string
+          description: HMAC-SHA512 hex of raw body with tenant secret
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            example:
+              event: charge.success
+              data:
+                id: 123456789
+                reference: nf_lab_abc123
+                amount: 50000
+                currency: NGN
+                channel: card
+                paid_at: "2026-08-03T12:00:30.000Z"
+      responses:
+        "200":
+          description: ACK (idempotent)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received:
+                    type: boolean
+                    example: true
+        "401":
+          description: Bad signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/webhooks/telegram/{pathToken}:
+    post:
+      tags: [Webhooks]
+      operationId: webhookTelegram
+      summary: Telegram bot webhook (Phase 2)
+      x-syntropy-phase: 2
+      security: []
+      parameters:
+        - name: pathToken
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: Handled
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ---------------------------------------------------------------------------
+  # Payments admin
+  # ---------------------------------------------------------------------------
+  /v1/payments/intents/{intentId}/verify:
+    post:
+      tags: [Payments]
+      operationId: verifyPaymentIntent
+      summary: Manual Paystack verify + idempotent fulfill
+      parameters:
+        - $ref: "#/components/parameters/IntentId"
+        - $ref: "#/components/parameters/IdempotencyKeyOptional"
+      responses:
+        "200":
+          description: Verify result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PortalIntentStatus"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ---------------------------------------------------------------------------
+  # Entitlements admin
+  # ---------------------------------------------------------------------------
+  /v1/entitlements:
+    get:
+      tags: [Entitlements]
+      operationId: listEntitlements
+      summary: List entitlements (admin)
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/EntitlementStatus"
+        - name: router_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: phone
+          in: query
+          schema:
+            type: string
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageCursor"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Entitlement"
+                  next_cursor:
+                    type: string
+                    nullable: true
+
+  /v1/entitlements/{entitlementId}:
+    get:
+      tags: [Entitlements]
+      operationId: getEntitlement
+      parameters:
+        - $ref: "#/components/parameters/EntitlementId"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entitlement"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/entitlements/{entitlementId}/revoke:
+    post:
+      tags: [Entitlements]
+      operationId: revokeEntitlement
+      summary: Revoke access + outbox DM
+      parameters:
+        - $ref: "#/components/parameters/EntitlementId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  example: admin_manual
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entitlement"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/entitlements/{entitlementId}/extend:
+    post:
+      tags: [Entitlements]
+      operationId: extendEntitlement
+      summary: Extend expires_at + RADIUS upgrade
+      parameters:
+        - $ref: "#/components/parameters/EntitlementId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [extend_sec]
+              properties:
+                extend_sec:
+                  type: integer
+                  minimum: 60
+                  example: 3600
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entitlement"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/entitlements/{entitlementId}/regenerate-credentials:
+    post:
+      tags: [Entitlements]
+      operationId: regenerateCredentials
+      summary: Rotate Hotspot/PPPoE password; clear credentials_delivered_at
+      parameters:
+        - $ref: "#/components/parameters/EntitlementId"
+      responses:
+        "200":
+          description: Credentials rotated; portal may reveal once again
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entitlement_id:
+                    type: string
+                    format: uuid
+                  credentials_delivered_at:
+                    type: "null"
+                  message:
+                    type: string
+                    example: Credentials rotated; use portal hotspot_login to reveal once
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ---------------------------------------------------------------------------
+  # Agents (Phase 3 primary; stubs usable for scaffolding)
+  # ---------------------------------------------------------------------------
+  /v1/agents:
+    get:
+      tags: [Agents]
+      operationId: listAgents
+      x-syntropy-phase: 3
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Agent"
+    post:
+      tags: [Agents]
+      operationId: createAgent
+      x-syntropy-phase: 3
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, phone, pin]
+              properties:
+                name:
+                  type: string
+                  example: Funke Kiosk
+                phone:
+                  type: string
+                  example: "2348098765432"
+                pin:
+                  type: string
+                  example: "4821"
+                commission_rate:
+                  type: number
+                  example: 10.0
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Agent"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/agents/{agentId}:
+    parameters:
+      - $ref: "#/components/parameters/AgentId"
+    get:
+      tags: [Agents]
+      operationId: getAgent
+      x-syntropy-phase: 3
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Agent"
+    patch:
+      tags: [Agents]
+      operationId: patchAgent
+      x-syntropy-phase: 3
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                status:
+                  type: string
+                  enum: [active, disabled]
+                pin:
+                  type: string
+                commission_rate:
+                  type: number
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Agent"
+
+  /v1/agents/{agentId}/wallet/topups:
+    post:
+      tags: [Agents]
+      operationId: agentWalletTopup
+      x-syntropy-phase: 3
+      summary: Owner/admin credit agent wallet
+      parameters:
+        - $ref: "#/components/parameters/AgentId"
+        - $ref: "#/components/parameters/IdempotencyKeyRequired"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_kobo]
+              properties:
+                amount_kobo:
+                  $ref: "#/components/schemas/MoneyKobo"
+                  example: 500000
+                note:
+                  type: string
+            example:
+              amount_kobo: 500000
+              note: Monday float
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agent_id:
+                    type: string
+                    format: uuid
+                  wallet_balance_kobo:
+                    $ref: "#/components/schemas/MoneyKobo"
+                  ledger_entry_id:
+                    type: string
+                    format: uuid
+              example:
+                agent_id: 550e8400-e29b-41d4-a716-446655440070
+                wallet_balance_kobo: 1500000
+                ledger_entry_id: 550e8400-e29b-41d4-a716-446655440071
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/agents/me/vouchers/batches:
+    post:
+      tags: [Vouchers]
+      operationId: issueVoucherBatch
+      x-syntropy-phase: 3
+      summary: Atomic debit + issue voucher batch
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyRequired"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [package_id, quantity]
+              properties:
+                package_id:
+                  type: string
+                  format: uuid
+                quantity:
+                  type: integer
+                  minimum: 1
+                  maximum: 500
+                  example: 10
+                expires_at:
+                  type: string
+                  format: date-time
+            example:
+              package_id: 550e8400-e29b-41d4-a716-446655440040
+              quantity: 10
+      responses:
+        "201":
+          description: Codes returned once + print payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VoucherBatchResponse"
+              example:
+                batch_id: 550e8400-e29b-41d4-a716-446655440080
+                quantity: 10
+                unit_price_kobo: 50000
+                total_debit_kobo: 500000
+                wallet_balance_kobo: 1000000
+                vouchers:
+                  - id: 550e8400-e29b-41d4-a716-446655440081
+                    code: JSTF-AB12-CD34-EF56
+                    code_hint: "JSTF-…F56"
+                    status: unused
+                print:
+                  escpos_lines:
+                    - "Syntropy Voucher"
+                    - "JSTF-AB12-CD34-EF56"
+                    - "1 Hour 2M / N500"
+                  pdf_ready: true
+        "422":
+          description: Insufficient wallet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+              example:
+                error:
+                  code: INSUFFICIENT_WALLET_BALANCE
+                  message: Agent wallet balance is insufficient for this voucher batch
+                  details:
+                    required_kobo: 500000
+                    balance_kobo: 12000
+
+  /v1/agents/me/vouchers:
+    get:
+      tags: [Vouchers]
+      operationId: listMyVouchers
+      x-syntropy-phase: 3
+      summary: List agent vouchers (hints only)
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/VoucherStatus"
+        - $ref: "#/components/parameters/PageLimit"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/VoucherHint"
+
+  /v1/vouchers/{voucherId}/void:
+    post:
+      tags: [Vouchers]
+      operationId: voidVoucher
+      x-syntropy-phase: 3
+      parameters:
+        - name: voucherId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VoucherHint"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+
+  # ---------------------------------------------------------------------------
+  # Expenses / reports (Phase 3)
+  # ---------------------------------------------------------------------------
+  /v1/expenses:
+    get:
+      tags: [Expenses]
+      operationId: listExpenses
+      x-syntropy-phase: 3
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: category
+          in: query
+          schema:
+            $ref: "#/components/schemas/ExpenseCategory"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Expense"
+    post:
+      tags: [Expenses]
+      operationId: createExpense
+      x-syntropy-phase: 3
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExpenseWrite"
+            example:
+              category: bandwidth_transit
+              title: Main uplink August
+              amount_kobo: 25000000
+              expense_date: "2026-08-01"
+              notes: IXP + transit
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Expense"
+
+  /v1/expenses/{expenseId}:
+    parameters:
+      - name: expenseId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Expenses]
+      operationId: getExpense
+      x-syntropy-phase: 3
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Expense"
+    patch:
+      tags: [Expenses]
+      operationId: patchExpense
+      x-syntropy-phase: 3
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExpenseWrite"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Expense"
+    delete:
+      tags: [Expenses]
+      operationId: voidExpense
+      x-syntropy-phase: 3
+      summary: Soft-void expense
+      responses:
+        "204":
+          description: Voided
+
+  /v1/reports/revenue:
+    get:
+      tags: [Reports]
+      operationId: reportRevenue
+      x-syntropy-phase: 3
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+        - name: group_by
+          in: query
+          schema:
+            type: string
+            enum: [day, site, package, channel]
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevenueReport"
+              example:
+                from: "2026-08-01"
+                to: "2026-08-03"
+                currency: NGN
+                total_kobo: 1250000
+                rows:
+                  - key: "2026-08-03"
+                    amount_kobo: 500000
+                    count: 10
+
+  /v1/reports/expenses:
+    get:
+      tags: [Reports]
+      operationId: reportExpenses
+      x-syntropy-phase: 3
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenseReport"
+
+  /v1/reports/pnl:
+    get:
+      tags: [Reports]
+      operationId: reportPnl
+      x-syntropy-phase: 3
+      summary: Gross revenue minus expenses
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PnlReport"
+              example:
+                from: "2026-08-01"
+                to: "2026-08-31"
+                currency: NGN
+                revenue_kobo: 150000000
+                expenses_kobo: 45000000
+                pnl_kobo: 105000000
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Member JWT claims: sub, org_id, role, typ=member, exp.
+        Agent JWT claims: sub=agent_id, org_id, typ=agent, exp.
+
+  parameters:
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+      description: Required on money-mutating POSTs. Replay with same key+body returns original result.
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+    XRequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      schema:
+        type: string
+        format: uuid
+    MemberId:
+      name: memberId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    SiteId:
+      name: siteId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    RouterId:
+      name: routerId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PackageId:
+      name: packageId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IntentId:
+      name: intentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    EntitlementId:
+      name: entitlementId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AgentId:
+      name: agentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    RouterSlug:
+      name: routerSlug
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$'
+        example: lab-gate
+    PageLimit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+    PageCursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+    ReportFrom:
+      name: from
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+    ReportTo:
+      name: to
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: Invalid request body
+              details:
+                field: price_kobo
+                reason: must be >= 5000
+    Unauthorized:
+      description: Unauthenticated
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            error:
+              code: UNAUTHENTICATED
+              message: Missing or invalid bearer token
+    Forbidden:
+      description: Authenticated but not allowed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            error:
+              code: FORBIDDEN
+              message: Role cannot perform this action
+    NotFound:
+      description: Resource not found (or not in org)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            error:
+              code: NOT_FOUND
+              message: Resource not found
+    Conflict:
+      description: Conflict / idempotency body mismatch
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            error:
+              code: CONFLICT
+              message: Resource already exists
+    Unprocessable:
+      description: Business rule violation
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    RateLimited:
+      description: Rate limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            error:
+              code: RATE_LIMITED
+              message: Too many requests
+    ServiceUnavailable:
+      description: Dependency unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+          example:
+            error:
+              code: DEPENDENCY_UNAVAILABLE
+              message: Database not ready
+
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: INSUFFICIENT_WALLET_BALANCE
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+
+    MoneyKobo:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Amount in Nigerian kobo (100 kobo = ₦1)
+      example: 50000
+
+    MemberRole:
+      type: string
+      enum: [owner, admin, cashier, viewer]
+
+    ServiceType:
+      type: string
+      enum: [hotspot, pppoe]
+
+    PaymentIntentStatus:
+      type: string
+      enum:
+        - created
+        - checkout_opened
+        - awaiting_customer_payment
+        - grace_active
+        - paid
+        - fulfillment_pending
+        - fulfilled
+        - grace_expired
+        - payment_rejected
+        - expired
+        - refunded
+        - disputed
+
+    EntitlementStatus:
+      type: string
+      enum:
+        - pending_fulfillment
+        - grace
+        - active
+        - expired
+        - revoked
+
+    ProvisionStatus:
+      type: string
+      enum: [pending, ready]
+
+    VoucherStatus:
+      type: string
+      enum: [unused, redeemed, void, expired]
+
+    ExpenseCategory:
+      type: string
+      enum:
+        - bandwidth_transit
+        - tower_rent
+        - electricity_fuel
+        - hardware
+        - staff_salary
+        - other
+
+    GracePolicy:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          default: true
+        max_duration_sec:
+          type: integer
+          default: 300
+          example: 300
+        grace_grants_per_mac_per_hour:
+          type: integer
+          default: 3
+        grace_grants_per_ip_per_hour:
+          type: integer
+          default: 5
+        grace_grants_per_phone_per_day:
+          type: integer
+          default: 10
+        payment_intent_ttl_sec:
+          type: integer
+          default: 3600
+        late_fulfill_days:
+          type: integer
+          default: 7
+
+    PackageSnapshot:
+      type: object
+      required:
+        - package_id
+        - name
+        - service_type
+        - price_kobo
+        - duration_sec
+        - rate_limit
+        - shared_users
+      properties:
+        package_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        service_type:
+          $ref: "#/components/schemas/ServiceType"
+        price_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        duration_sec:
+          type: integer
+        data_bytes:
+          type: integer
+          format: int64
+          nullable: true
+        rate_limit:
+          type: string
+          example: 2M/5M
+        shared_users:
+          type: integer
+          minimum: 1
+
+    HotspotLogin:
+      type: object
+      required: [username, login_url, login_method]
+      properties:
+        username:
+          type: string
+          description: RADIUS User-Name e_<entitlement_uuid>
+          example: e_550e8400-e29b-41d4-a716-446655440060
+        password:
+          type: string
+          description: Present only on first reveal per generation
+        login_url:
+          type: string
+          format: uri
+          example: http://10.10.0.1/login
+        login_method:
+          type: string
+          enum: [http_pap_form]
+          example: http_pap_form
+        dst:
+          type: string
+          format: uri
+          example: http://gate.syntropy.io/connected
+
+    HotspotLoginResponse:
+      type: object
+      required: [entitlement_id, hotspot_login, hotspot_login_revealed]
+      properties:
+        entitlement_id:
+          type: string
+          format: uuid
+        hotspot_login:
+          $ref: "#/components/schemas/HotspotLogin"
+        hotspot_login_revealed:
+          type: boolean
+          description: true if password already delivered and omitted
+
+    PppoeCredentialsResponse:
+      type: object
+      properties:
+        entitlement_id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        password:
+          type: string
+        credentials_revealed:
+          type: boolean
+        framed_pool:
+          type: string
+          nullable: true
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        expires_in:
+          type: integer
+          example: 3600
+        refresh_token:
+          type: string
+        member:
+          type: object
+          properties:
+            user_id:
+              type: string
+              format: uuid
+            org_id:
+              type: string
+              format: uuid
+            role:
+              $ref: "#/components/schemas/MemberRole"
+            email:
+              type: string
+
+    AgentTokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        expires_in:
+          type: integer
+        agent:
+          type: object
+          properties:
+            agent_id:
+              type: string
+              format: uuid
+            org_id:
+              type: string
+              format: uuid
+            name:
+              type: string
+            wallet_balance_kobo:
+              $ref: "#/components/schemas/MoneyKobo"
+
+    Organization:
+      type: object
+      required: [id, name, status, grace_policy]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended, deleted]
+        grace_policy:
+          $ref: "#/components/schemas/GracePolicy"
+        created_at:
+          type: string
+          format: date-time
+
+    OrgMember:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        role:
+          $ref: "#/components/schemas/MemberRole"
+        status:
+          type: string
+          enum: [active, invited, disabled]
+        created_at:
+          type: string
+          format: date-time
+
+    AuditLog:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        actor_type:
+          type: string
+          enum: [user, agent, system]
+        actor_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        action:
+          type: string
+        entity_type:
+          type: string
+          nullable: true
+        entity_id:
+          type: string
+          format: uuid
+          nullable: true
+        metadata:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+
+    AuditLogPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLog"
+        next_cursor:
+          type: string
+          nullable: true
+
+    PaystackCredentialPublic:
+      type: object
+      properties:
+        public_key:
+          type: string
+        webhook_url:
+          type: string
+          format: uri
+        updated_at:
+          type: string
+          format: date-time
+
+    CommsCredentialsWrite:
+      type: object
+      properties:
+        termii_api_key:
+          type: string
+        termii_sender_id:
+          type: string
+        whatsapp_api_url:
+          type: string
+        whatsapp_token:
+          type: string
+        telegram_bot_token:
+          type: string
+        telegram_chat_id:
+          type: string
+
+    CommsCredentialsPublic:
+      type: object
+      properties:
+        termii_sender_id:
+          type: string
+          nullable: true
+        termii_configured:
+          type: boolean
+        whatsapp_configured:
+          type: boolean
+        telegram_chat_id:
+          type: string
+          nullable: true
+        telegram_configured:
+          type: boolean
+        telegram_webhook_url:
+          type: string
+          format: uri
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+
+    Site:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        timezone:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    Router:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        site_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        portal_slug:
+          type: string
+        nas_identifier:
+          type: string
+        enforcement_mode:
+          type: string
+          enum: [radius, socket]
+        hotspot_login_base_url:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [pending, online, offline, disabled]
+        last_handshake_at:
+          type: string
+          format: date-time
+          nullable: true
+        wg_public_key:
+          type: string
+          nullable: true
+        wg_allowed_ip:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    RouterCreate:
+      type: object
+      required: [site_id, name, portal_slug]
+      properties:
+        site_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        portal_slug:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$'
+        enforcement_mode:
+          type: string
+          enum: [radius, socket]
+          default: radius
+        hotspot_login_base_url:
+          type: string
+          example: http://10.10.0.1/login
+
+    RouterPatch:
+      type: object
+      properties:
+        name:
+          type: string
+        portal_slug:
+          type: string
+        enforcement_mode:
+          type: string
+          enum: [radius, socket]
+        hotspot_login_base_url:
+          type: string
+        status:
+          type: string
+          enum: [pending, online, offline, disabled]
+
+    RouterBootstrap:
+      type: object
+      properties:
+        router_id:
+          type: string
+          format: uuid
+        nas_identifier:
+          type: string
+        portal_slug:
+          type: string
+        rsc:
+          type: string
+        wireguard:
+          type: object
+          properties:
+            private_key_once:
+              type: string
+            public_key:
+              type: string
+            endpoint:
+              type: string
+            allowed_ip:
+              type: string
+            persistent_keepalive:
+              type: integer
+              example: 25
+        radius:
+          type: object
+          properties:
+            server:
+              type: string
+            auth_port:
+              type: integer
+            acct_port:
+              type: integer
+            secret_once:
+              type: string
+            nas_identifier:
+              type: string
+        hotspot_login_base_url:
+          type: string
+        warnings:
+          type: array
+          items:
+            type: string
+
+    RouterStatus:
+      type: object
+      properties:
+        router_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        last_handshake_at:
+          type: string
+          format: date-time
+          nullable: true
+        wg_allowed_ip:
+          type: string
+          nullable: true
+        online:
+          type: boolean
+
+    Package:
+      type: object
+      required:
+        - id
+        - name
+        - service_type
+        - price_kobo
+        - duration_sec
+        - rate_limit
+        - shared_users
+        - active
+      properties:
+        id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        service_type:
+          $ref: "#/components/schemas/ServiceType"
+        price_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        duration_sec:
+          type: integer
+        data_bytes:
+          type: integer
+          format: int64
+          nullable: true
+        rate_limit:
+          type: string
+        shared_users:
+          type: integer
+        framed_pool:
+          type: string
+          nullable: true
+        active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+
+    PackageWrite:
+      type: object
+      properties:
+        name:
+          type: string
+        service_type:
+          $ref: "#/components/schemas/ServiceType"
+        price_kobo:
+          type: integer
+          format: int64
+          minimum: 5000
+        duration_sec:
+          type: integer
+          minimum: 1
+        data_bytes:
+          type: integer
+          format: int64
+          nullable: true
+        rate_limit:
+          type: string
+        shared_users:
+          type: integer
+          minimum: 1
+        framed_pool:
+          type: string
+          nullable: true
+        active:
+          type: boolean
+
+    PortalPackage:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        service_type:
+          $ref: "#/components/schemas/ServiceType"
+        price_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        currency:
+          type: string
+          example: NGN
+        duration_sec:
+          type: integer
+        data_bytes:
+          type: integer
+          format: int64
+          nullable: true
+        rate_limit:
+          type: string
+
+    PortalIntentCreate:
+      type: object
+      required: [package_id, router_slug]
+      properties:
+        package_id:
+          type: string
+          format: uuid
+        router_slug:
+          type: string
+        channel_preference:
+          type: string
+          enum: [card, ussd, bank_transfer, any]
+          default: any
+        phone:
+          type: string
+        email:
+          type: string
+          format: email
+        mac_address:
+          type: string
+          description: MAC as AA:BB:CC:DD:EE:FF
+        client_ip:
+          type: string
+
+    PaystackCheckoutParams:
+      type: object
+      properties:
+        public_key:
+          type: string
+        email:
+          type: string
+        amount_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+          description: Map to Paystack Popup field `amount` (kobo)
+        reference:
+          type: string
+        channels:
+          type: array
+          items:
+            type: string
+
+    BankTransferDetails:
+      type: object
+      properties:
+        va_account_number:
+          type: string
+        va_bank:
+          type: string
+        va_account_name:
+          type: string
+        va_expires_at:
+          type: string
+          format: date-time
+        display_amount_naira:
+          type: string
+          example: "500.00"
+
+    GraceEligibility:
+      type: object
+      properties:
+        eligible:
+          type: boolean
+        max_duration_sec:
+          type: integer
+
+    PortalIntentResponse:
+      type: object
+      required:
+        - intent_id
+        - status
+        - amount_kobo
+        - currency
+        - paystack_reference
+        - payment_intent_expires_at
+      properties:
+        intent_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/PaymentIntentStatus"
+        amount_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        currency:
+          type: string
+          example: NGN
+        paystack_reference:
+          type: string
+        channel:
+          type: string
+          nullable: true
+        paystack:
+          $ref: "#/components/schemas/PaystackCheckoutParams"
+        bank_transfer:
+          $ref: "#/components/schemas/BankTransferDetails"
+        payment_intent_expires_at:
+          type: string
+          format: date-time
+        grace:
+          $ref: "#/components/schemas/GraceEligibility"
+
+    PortalIntentStatus:
+      type: object
+      properties:
+        intent_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/PaymentIntentStatus"
+        amount_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        currency:
+          type: string
+        paystack_reference:
+          type: string
+        channel:
+          type: string
+          nullable: true
+        entitlement_id:
+          type: string
+          format: uuid
+          nullable: true
+        provision_status:
+          $ref: "#/components/schemas/ProvisionStatus"
+        hotspot_login:
+          $ref: "#/components/schemas/HotspotLogin"
+        hotspot_login_revealed:
+          type: boolean
+        bank_transfer:
+          $ref: "#/components/schemas/BankTransferDetails"
+        grace_access_until:
+          type: string
+          format: date-time
+          nullable: true
+        payment_intent_expires_at:
+          type: string
+          format: date-time
+        package_snapshot:
+          $ref: "#/components/schemas/PackageSnapshot"
+
+    PortalRestoreRequest:
+      type: object
+      properties:
+        restore_token:
+          type: string
+        phone:
+          type: string
+        otp:
+          type: string
+        router_slug:
+          type: string
+        mac_address:
+          type: string
+      description: Provide restore_token OR phone+otp
+
+    Entitlement:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        router_id:
+          type: string
+          format: uuid
+          nullable: true
+        service_type:
+          $ref: "#/components/schemas/ServiceType"
+        source:
+          type: string
+          enum: [payment, voucher, grace, admin, recharge]
+        status:
+          $ref: "#/components/schemas/EntitlementStatus"
+        package_snapshot:
+          $ref: "#/components/schemas/PackageSnapshot"
+        starts_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        bytes_limit:
+          type: integer
+          format: int64
+          nullable: true
+        bytes_used:
+          type: integer
+          format: int64
+        phone:
+          type: string
+          nullable: true
+        pppoe_username:
+          type: string
+          nullable: true
+        credentials_delivered_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    Agent:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        phone:
+          type: string
+        wallet_balance_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        commission_rate:
+          type: number
+        status:
+          type: string
+          enum: [active, disabled]
+        created_at:
+          type: string
+          format: date-time
+
+    VoucherHint:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code_hint:
+          type: string
+        status:
+          $ref: "#/components/schemas/VoucherStatus"
+        price_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        batch_id:
+          type: string
+          format: uuid
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    VoucherBatchResponse:
+      type: object
+      properties:
+        batch_id:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+        unit_price_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        total_debit_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        wallet_balance_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        vouchers:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              code:
+                type: string
+                description: Full code returned only at issue time
+              code_hint:
+                type: string
+              status:
+                $ref: "#/components/schemas/VoucherStatus"
+        print:
+          type: object
+          properties:
+            escpos_lines:
+              type: array
+              items:
+                type: string
+            pdf_ready:
+              type: boolean
+
+    Expense:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        category:
+          $ref: "#/components/schemas/ExpenseCategory"
+        title:
+          type: string
+        amount_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        expense_date:
+          type: string
+          format: date
+        notes:
+          type: string
+          nullable: true
+        voided_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    ExpenseWrite:
+      type: object
+      properties:
+        category:
+          $ref: "#/components/schemas/ExpenseCategory"
+        title:
+          type: string
+        amount_kobo:
+          type: integer
+          format: int64
+          minimum: 1
+        expense_date:
+          type: string
+          format: date
+        notes:
+          type: string
+
+    RevenueReport:
+      type: object
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        currency:
+          type: string
+          example: NGN
+        total_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        rows:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+              amount_kobo:
+                $ref: "#/components/schemas/MoneyKobo"
+              count:
+                type: integer
+
+    ExpenseReport:
+      type: object
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        currency:
+          type: string
+        total_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        by_category:
+          type: array
+          items:
+            type: object
+            properties:
+              category:
+                $ref: "#/components/schemas/ExpenseCategory"
+              amount_kobo:
+                $ref: "#/components/schemas/MoneyKobo"
+
+    PnlReport:
+      type: object
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        currency:
+          type: string
+          example: NGN
+        revenue_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        expenses_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        pnl_kobo:
+          type: integer
+          format: int64
+          description: revenue_kobo - expenses_kobo (may be negative)

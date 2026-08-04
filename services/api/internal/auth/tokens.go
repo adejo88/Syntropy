@@ -1,0 +1,108 @@
+package auth
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
+)
+
+// Claims are access-token claims (KD-HLD-17).
+type Claims struct {
+	UserID uuid.UUID `json:"sub_uuid"`
+	OrgID  uuid.UUID `json:"org_id"`
+	Role   Role      `json:"role"`
+	Typ    string    `json:"typ"`
+	Email  string    `json:"email"`
+	jwt.RegisteredClaims
+}
+
+// TokenService issues and parses member JWTs.
+type TokenService struct {
+	accessSecret  []byte
+	refreshSecret []byte
+	accessTTL     time.Duration
+	refreshTTL    time.Duration
+}
+
+// NewTokenService constructs a TokenService.
+func NewTokenService(accessSecret, refreshSecret []byte, accessTTL, refreshTTL time.Duration) *TokenService {
+	return &TokenService{
+		accessSecret:  accessSecret,
+		refreshSecret: refreshSecret,
+		accessTTL:     accessTTL,
+		refreshTTL:    refreshTTL,
+	}
+}
+
+// AccessTTL returns configured access TTL.
+func (s *TokenService) AccessTTL() time.Duration { return s.accessTTL }
+
+// RefreshTTL returns configured refresh TTL.
+func (s *TokenService) RefreshTTL() time.Duration { return s.refreshTTL }
+
+// IssueAccess creates a signed access JWT.
+func (s *TokenService) IssueAccess(userID, orgID uuid.UUID, role Role, email string) (string, time.Time, error) {
+	exp := time.Now().UTC().Add(s.accessTTL)
+	claims := Claims{
+		UserID: userID,
+		OrgID:  orgID,
+		Role:   role,
+		Typ:    "member",
+		Email:  email,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   userID.String(),
+			ExpiresAt: jwt.NewNumericDate(exp),
+			IssuedAt:  jwt.NewNumericDate(time.Now().UTC()),
+			ID:        uuid.NewString(),
+		},
+	}
+	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	signed, err := t.SignedString(s.accessSecret)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return signed, exp, nil
+}
+
+// ParseAccess validates an access token.
+func (s *TokenService) ParseAccess(raw string) (*Claims, error) {
+	tok, err := jwt.ParseWithClaims(raw, &Claims{}, func(t *jwt.Token) (any, error) {
+		if t.Method != jwt.SigningMethodHS256 {
+			return nil, fmt.Errorf("unexpected signing method")
+		}
+		return s.accessSecret, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	claims, ok := tok.Claims.(*Claims)
+	if !ok || !tok.Valid {
+		return nil, fmt.Errorf("invalid token")
+	}
+	if claims.Typ != "member" {
+		return nil, fmt.Errorf("wrong token type")
+	}
+	return claims, nil
+}
+
+// NewRefreshToken creates an opaque refresh token and its hash for storage.
+func NewRefreshToken() (raw string, hash []byte, err error) {
+	b := make([]byte, 32)
+	if _, err = rand.Read(b); err != nil {
+		return "", nil, err
+	}
+	raw = base64.RawURLEncoding.EncodeToString(b)
+	sum := sha256.Sum256([]byte(raw))
+	return raw, sum[:], nil
+}
+
+// HashRefreshToken hashes a presented refresh token.
+func HashRefreshToken(raw string) []byte {
+	sum := sha256.Sum256([]byte(raw))
+	return sum[:]
+}
