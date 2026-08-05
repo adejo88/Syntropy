@@ -133,7 +133,7 @@ export default function AdminSitesPage() {
                   {sites.map((s) => (
                     <li
                       key={s.id}
-                      className="flex items-center justify-between border border-border/70 rounded-md p-3 text-sm bg-card/40"
+                      className="flex items-center justify-between border border-border/70 rounded-none p-3 text-sm bg-card/40"
                     >
                       <div className="space-y-0.5">
                         <p className="font-medium text-foreground">{s.name}</p>

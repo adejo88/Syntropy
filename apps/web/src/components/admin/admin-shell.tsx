@@ -59,7 +59,7 @@ function AdminNavLinks({
             href={item.href}
             onClick={onNavigate}
             className={cn(
-              "flex h-10 items-center gap-2.5 rounded-md px-3 text-sm transition-colors",
+              "flex h-10 items-center gap-2.5 rounded-none px-3 text-sm transition-colors",
               active
                 ? "bg-sidebar-accent font-semibold text-sidebar-primary shadow-xs"
                 : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground",
@@ -75,7 +75,7 @@ function AdminNavLinks({
         href={`${apiBase()}/docs`}
         target="_blank"
         rel="noreferrer"
-        className="flex h-10 items-center gap-2.5 rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
+        className="flex h-10 items-center gap-2.5 rounded-none px-3 text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
       >
         <BookOpen className="size-4 shrink-0" aria-hidden />
         API docs
@@ -110,7 +110,7 @@ export function AdminShell({
             />
             <span className="text-base">Syntropy</span>
           </Link>
-          <Badge variant="outline" className="font-mono text-[10px] font-semibold text-primary uppercase">
+          <Badge variant="outline" className="font-mono text-[10px] font-semibold text-primary uppercase rounded-none">
             Pulse
           </Badge>
         </div>
@@ -124,7 +124,7 @@ export function AdminShell({
               <SheetTrigger
                 className={cn(
                   buttonVariants({ variant: "outline", size: "icon-sm" }),
-                  "md:hidden",
+                  "md:hidden rounded-none",
                 )}
                 aria-label="Open menu"
               >
@@ -140,7 +140,7 @@ export function AdminShell({
               </SheetContent>
             </Sheet>
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="inline-flex items-center gap-2 rounded-lg bg-primary/10 border border-primary/30 px-3 py-1.5 text-primary shadow-xs">
+              <div className="inline-flex items-center gap-2 rounded-none bg-primary/10 border border-primary/30 px-3 py-1.5 text-primary shadow-xs">
                 <span className="size-2 rounded-full bg-primary animate-pulse shrink-0" />
                 <h1 className="truncate text-sm sm:text-base font-bold tracking-wide uppercase text-foreground">
                   {title}

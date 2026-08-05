@@ -6,7 +6,7 @@
 
 /* Syntropy / shadcn theme tokens (base-sera) */
 :root {
-  --radius: 0.625rem;
+  --radius: 0rem;
 
   /* Light Theme (Clean off-white, sharp high contrast zinc typography) */
   --card: oklch(1 0 0);
