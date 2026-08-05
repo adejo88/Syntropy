@@ -1,11 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, Radio, RefreshCw, Server } from "lucide-react";
 import { AdminLogin } from "@/components/admin/admin-login";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAdminSession } from "@/components/admin/use-admin-session";
-import { authFetch } from "@/lib/api";
+import { CreateSiteSheet } from "@/components/admin/create-site-sheet";
+import { CreateRouterSheet } from "@/components/admin/create-router-sheet";
+import { RouterBootstrapDialog } from "@/components/admin/router-bootstrap-dialog";
+import { authFetch, type Router, type Site } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -25,16 +28,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-
-type Site = { id: string; name: string };
-type Router = {
-  id: string;
-  name: string;
-  portal_slug: string;
-  nas_identifier: string;
-  enforcement_mode: string;
-  site_id?: string;
-};
 
 export default function AdminSitesPage() {
   const { token, login, logout, isAuthed } = useAdminSession();
@@ -66,7 +59,6 @@ export default function AdminSitesPage() {
     }
   }, [token]);
 
-  // Defer so first paint is stable; then fetch fleet data.
   useEffect(() => {
     if (!isAuthed) return;
     const t = window.setTimeout(() => {
@@ -81,32 +73,37 @@ export default function AdminSitesPage() {
 
   return (
     <AdminShell
-      title="Sites & routers"
-      subtitle="Fleet"
+      title="Sites & Routers Command"
+      subtitle="Fleet hierarchy, NAS identification, and MikroTik RouterOS deployment scripts"
       onLogout={logout}
     >
-      <div className="mx-auto max-w-5xl space-y-6">
+      <div className="w-full space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-2xl font-semibold tracking-tight">Fleet</h2>
+            <h2 className="text-2xl font-bold tracking-tight">Fleet Inventory</h2>
             <p className="text-sm text-muted-foreground">
-              Enforcement mode: <code className="font-mono">radius</code> or{" "}
-              <code className="font-mono">socket</code> (Phase 4).
+              Enforcement mode: <code className="font-mono text-xs text-primary bg-primary/10 px-1 py-0.5 rounded">radius</code> (FreeRADIUS SQL) or{" "}
+              <code className="font-mono text-xs text-primary bg-primary/10 px-1 py-0.5 rounded">socket</code> (Direct WG tunnel).
             </p>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => void load()}
-            disabled={loading}
-          >
-            {loading ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <RefreshCw className="size-4" />
-            )}
-            Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            <CreateSiteSheet token={token} onSuccess={() => void load()} />
+            <CreateRouterSheet token={token} sites={sites} onSuccess={() => void load()} />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void load()}
+              disabled={loading}
+            >
+              {loading ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <RefreshCw className="size-4" />
+              )}
+              Refresh
+            </Button>
+          </div>
         </div>
 
         {error && (
@@ -116,30 +113,37 @@ export default function AdminSitesPage() {
           </Alert>
         )}
 
-        <div className="grid gap-4 md:grid-cols-2">
-          <Card size="sm">
+        <div className="grid gap-6 md:grid-cols-3">
+          {/* Sites Card */}
+          <Card size="sm" className="md:col-span-1">
             <CardHeader>
-              <CardTitle className="normal-case tracking-tight text-base">
-                Sites
+              <CardTitle className="normal-case tracking-tight text-base flex items-center gap-2">
+                <Radio className="size-4 text-primary" />
+                Physical Sites ({sites.length})
               </CardTitle>
-              <CardDescription>Physical or logical locations.</CardDescription>
+              <CardDescription>Logical or geographical network regions.</CardDescription>
             </CardHeader>
             <CardContent>
               {loading && sites.length === 0 ? (
                 <Skeleton className="h-20 w-full" />
               ) : sites.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No sites yet.</p>
+                <p className="text-xs text-muted-foreground py-4">No sites created yet.</p>
               ) : (
                 <ul className="space-y-2">
                   {sites.map((s) => (
                     <li
                       key={s.id}
-                      className="flex items-center justify-between border border-border px-3 py-2 text-sm"
+                      className="flex items-center justify-between border border-border/70 rounded-md p-3 text-sm bg-card/40"
                     >
-                      <span className="font-medium">{s.name}</span>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {s.id.slice(0, 8)}…
-                      </span>
+                      <div className="space-y-0.5">
+                        <p className="font-medium text-foreground">{s.name}</p>
+                        <p className="font-mono text-[10px] text-muted-foreground">
+                          TZ: {s.timezone || "Africa/Lagos"}
+                        </p>
+                      </div>
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {s.id.slice(0, 6)}…
+                      </Badge>
                     </li>
                   ))}
                 </ul>
@@ -147,35 +151,40 @@ export default function AdminSitesPage() {
             </CardContent>
           </Card>
 
+          {/* Routers Table Card */}
           <Card size="sm" className="md:col-span-2">
             <CardHeader>
-              <CardTitle className="normal-case tracking-tight text-base">
-                Routers
+              <CardTitle className="normal-case tracking-tight text-base flex items-center gap-2">
+                <Server className="size-4 text-emerald-500" />
+                NAS Routers ({routers.length})
               </CardTitle>
               <CardDescription>
-                NAS identity, portal slug, and enforcement.
+                MikroTik NAS identifiers, portal slugs, and RouterOS `.rsc` bootstrap scripts.
               </CardDescription>
             </CardHeader>
             <CardContent>
               {loading && routers.length === 0 ? (
-                <Skeleton className="h-24 w-full" />
+                <Skeleton className="h-32 w-full" />
               ) : routers.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No routers yet.</p>
+                <p className="text-xs text-muted-foreground py-6 text-center">
+                  No NAS routers registered yet. Click &quot;Add Router&quot; above to register your first gateway.
+                </p>
               ) : (
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Name</TableHead>
-                      <TableHead>Portal</TableHead>
-                      <TableHead>NAS</TableHead>
-                      <TableHead>Mode</TableHead>
+                      <TableHead>Router Name</TableHead>
+                      <TableHead>Portal Slug</TableHead>
+                      <TableHead>NAS Identifier</TableHead>
+                      <TableHead>Enforcement</TableHead>
+                      <TableHead className="text-right">Action</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {routers.map((r) => (
                       <TableRow key={r.id}>
                         <TableCell className="font-medium">{r.name}</TableCell>
-                        <TableCell className="font-mono text-xs">
+                        <TableCell className="font-mono text-xs text-primary">
                           {r.portal_slug}
                         </TableCell>
                         <TableCell className="font-mono text-xs">
@@ -188,9 +197,17 @@ export default function AdminSitesPage() {
                                 ? "default"
                                 : "secondary"
                             }
+                            className="uppercase text-[10px]"
                           >
                             {r.enforcement_mode}
                           </Badge>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <RouterBootstrapDialog
+                            token={token}
+                            routerId={r.id}
+                            routerName={r.name}
+                          />
                         </TableCell>
                       </TableRow>
                     ))}

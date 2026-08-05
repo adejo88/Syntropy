@@ -44,7 +44,7 @@ const scalarHTML = `<!doctype html>
   <script
     id="api-reference"
     data-url="/openapi.yaml"
-    data-configuration='{"theme":"purple","layout":"modern","darkMode":true,"hideModels":false,"defaultOpenAllTags":false,"metaData":{"title":"Syntropy Core API"}}'
+    data-configuration='{"theme":"purple","layout":"modern","darkMode":true,"hideModels":false,"defaultOpenAllTags":false,"servers":[{"url":"/","description":"Current Server (Relative)"},{"url":"http://localhost:8080","description":"Local development"}],"metaData":{"title":"Syntropy Core API"}}'
   ></script>
   <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.32"></script>
 </body>

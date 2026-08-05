@@ -21,3 +21,19 @@ export function setAdminToken(token: string) {
   if (token) localStorage.setItem(ADMIN_TOKEN_KEY, token);
   else localStorage.removeItem(ADMIN_TOKEN_KEY);
 }
+
+export function isTokenExpired(token: string): boolean {
+  if (!token) return true;
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return false;
+    const payload = JSON.parse(atob(parts[1]));
+    if (payload && typeof payload.exp === "number") {
+      const now = Math.floor(Date.now() / 1000);
+      return payload.exp <= now;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}

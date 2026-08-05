@@ -9,6 +9,7 @@ COPY docker-entrypoint.sh /usr/local/bin/syntropy-radius-entrypoint.sh
 
 RUN chmod +x /usr/local/bin/syntropy-radius-entrypoint.sh \
 	&& ln -sfr /etc/raddb/mods-available/sql /etc/raddb/mods-enabled/sql \
+	&& rm -f /etc/raddb/sites-enabled/inner-tunnel \
 	&& sed -i \
 		-e 's/^\t#\s*-sql$/\t-sql/' \
 		-e 's/^\t#\s*sql$/\tsql/' \

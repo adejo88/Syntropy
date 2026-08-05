@@ -154,8 +154,6 @@ services:
     build:
       context: ../radius
       dockerfile: Dockerfile
-      platforms:
-        - linux/amd64
     image: syntropy-radius:local
     container_name: syntropy-radius
     hostname: radius

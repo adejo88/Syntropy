@@ -26,12 +26,14 @@ info:
     name: Proprietary
 
 servers:
+  - url: /
+    description: Current Server (Relative)
+  - url: http://localhost:8080
+    description: Local development
   - url: https://api.syntropy.io
     description: Production SaaS
   - url: https://api.staging.syntropy.io
     description: Staging
-  - url: http://localhost:8080
-    description: Local development
 
 tags:
   - name: System
