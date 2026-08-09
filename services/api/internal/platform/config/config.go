@@ -31,13 +31,24 @@ type Config struct {
 
 	// Fleet / Edge
 	RadiusHost      string
+	RadiusAuthPort  int
+	RadiusAcctPort  int
 	WGHubEndpoint   string
 	WGHubPublicKey  string
 	HubAgentBaseURL string
 	HubAgentToken   string
 	PaystackMock    bool
 
-	// Lab seed (optional; both email+password required to run)
+	// Public host for org network profiles (VPS IP or DNS)
+	PublicHost string
+	WGSubnet   string
+
+	// Strict: org inventory ready requires public host + WG pubkey
+	ProvisionStrict bool
+	// Lab: allow bootstrap without ready org_network_profiles
+	BootstrapAllowEnvFallback bool
+
+	// Lab seed (optional; both email+password required — empty = no seed)
 	SeedAdminEmail       string
 	SeedAdminPassword    string
 	SeedAdminOrgName     string
@@ -50,14 +61,22 @@ func Load() (Config, error) {
 		HTTPAddr:         getenv("SYNTROPY_HTTP_ADDR", ":8080"),
 		DatabaseURL:      os.Getenv("SYNTROPY_DATABASE_URL"),
 		MigrateURL:       firstNonEmpty(os.Getenv("SYNTROPY_DATABASE_MIGRATE_URL"), os.Getenv("SYNTROPY_DATABASE_URL")),
-		PublicAPIBase:    getenv("SYNTROPY_PUBLIC_API_BASE", "http://localhost:8080"),
-		PublicPortalBase: getenv("SYNTROPY_PUBLIC_PORTAL_BASE", "http://localhost:3000"),
-		PublicAppBase:    getenv("SYNTROPY_PUBLIC_APP_BASE", "http://localhost:3000"),
+		PublicAPIBase:    getenv("SYNTROPY_PUBLIC_API_BASE", "http://localhost"),
+		PublicPortalBase: getenv("SYNTROPY_PUBLIC_PORTAL_BASE", "http://localhost"),
+		PublicAppBase:    getenv("SYNTROPY_PUBLIC_APP_BASE", "http://localhost"),
 		LogLevel:         getenv("SYNTROPY_LOG_LEVEL", "info"),
 		KMSKeyID:         getenv("SYNTROPY_KMS_KEY_ID", "local/dev"),
 	}
 
-	origins := getenv("SYNTROPY_CORS_ORIGINS", "http://localhost:3000")
+	// Optional PORT override (some hosts inject it).
+	if p := strings.TrimSpace(os.Getenv("PORT")); p != "" {
+		if !strings.HasPrefix(p, ":") {
+			p = ":" + p
+		}
+		cfg.HTTPAddr = p
+	}
+
+	origins := getenv("SYNTROPY_CORS_ORIGINS", "http://localhost")
 	for _, o := range strings.Split(origins, ",") {
 		o = strings.TrimSpace(o)
 		if o != "" {
@@ -110,14 +129,37 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("SYNTROPY_DATABASE_URL is required")
 	}
 
-	cfg.RadiusHost = getenv("SYNTROPY_RADIUS_HOST", "radius.syntropy.io")
-	cfg.WGHubEndpoint = getenv("SYNTROPY_WG_HUB_ENDPOINT", "hub.syntropy.io:51820")
-	cfg.WGHubPublicKey = getenv("SYNTROPY_WG_HUB_PUBLIC_KEY", "LAB_HUB_PUBLIC_KEY")
+	cfg.RadiusHost = getenv("SYNTROPY_RADIUS_HOST", "localhost")
+	// MikroTik RADIUS client uses classic UDP 1812/1813 on the VPS public IP/DNS.
+	cfg.RadiusAuthPort = getenvInt("SYNTROPY_RADIUS_AUTH_PORT", 1812)
+	cfg.RadiusAcctPort = getenvInt("SYNTROPY_RADIUS_ACCT_PORT", 1813)
+	// Non-standard ports only when SYNTROPY_RADIUS_USE_PROXY_PORT=1 (lab/edge cases).
+	if cfg.RadiusAuthPort > 0 && cfg.RadiusAuthPort != 1812 && cfg.RadiusAuthPort != 1813 {
+		if getenv("SYNTROPY_RADIUS_USE_PROXY_PORT", "0") != "1" {
+			cfg.RadiusAuthPort = 1812
+			if cfg.RadiusAcctPort == 0 || cfg.RadiusAcctPort > 65535 {
+				cfg.RadiusAcctPort = 1813
+			}
+		}
+	}
+	cfg.WGHubEndpoint = getenv("SYNTROPY_WG_HUB_ENDPOINT", "localhost:51820")
+	cfg.WGHubPublicKey = getenv("SYNTROPY_WG_HUB_PUBLIC_KEY", "")
 	cfg.HubAgentBaseURL = os.Getenv("SYNTROPY_HUB_AGENT_BASE_URL")
 	cfg.HubAgentToken = getenv("SYNTROPY_HUB_AGENT_TOKEN", "lab-hub-token-change-me")
 	cfg.PaystackMock = getenv("SYNTROPY_PAYSTACK_MOCK", "1") == "1"
 
-	// Optional lab admin seed — leave empty in production.
+	// Public host used when writing org_network_profiles after provision.
+	cfg.PublicHost = firstNonEmpty(
+		strings.TrimSpace(os.Getenv("SYNTROPY_PUBLIC_HOST")),
+		hostOnlyFromURL(cfg.PublicAPIBase),
+	)
+	cfg.WGSubnet = getenv("SYNTROPY_WG_SUBNET", "10.0.0.0/24")
+	// Compose/VPS .env sets PROVISION_STRICT=1 and BOOTSTRAP_ALLOW_ENV_FALLBACK=0.
+	// Local `go run` defaults stay lab-friendly (fallback allowed).
+	cfg.ProvisionStrict = getenv("SYNTROPY_PROVISION_STRICT", "0") == "1"
+	cfg.BootstrapAllowEnvFallback = getenv("SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK", "1") == "1"
+
+	// Optional lab admin seed — leave empty in production (no seed org).
 	cfg.SeedAdminEmail = strings.TrimSpace(os.Getenv("SYNTROPY_SEED_ADMIN_EMAIL"))
 	cfg.SeedAdminPassword = os.Getenv("SYNTROPY_SEED_ADMIN_PASSWORD")
 	cfg.SeedAdminOrgName = getenv("SYNTROPY_SEED_ADMIN_ORG", "Lab WISP")
@@ -126,11 +168,32 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
+func hostOnlyFromURL(u string) string {
+	u = strings.TrimPrefix(u, "https://")
+	u = strings.TrimPrefix(u, "http://")
+	if i := strings.IndexAny(u, "/:"); i >= 0 {
+		return u[:i]
+	}
+	return u
+}
+
 func getenv(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
 	}
 	return def
+}
+
+func getenvInt(k string, def int) int {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 || n > 65535 {
+		return def
+	}
+	return n
 }
 
 func firstNonEmpty(vals ...string) string {

@@ -15,10 +15,12 @@ import { cn } from "@/lib/utils";
 import { apiBase } from "@/lib/api";
 
 const links: { href: string; label: string; external?: boolean }[] = [
-  { href: "#features", label: "Features" },
+  { href: "#features", label: "Platform" },
+  { href: "#solutions", label: "Solutions" },
   { href: "#how", label: "How it works" },
-  { href: "#why", label: "Why Syntropy" },
-  { href: "/admin", label: "Operators" },
+  { href: "#suite", label: "Suite" },
+  { href: "#models", label: "Models" },
+  { href: "/login", label: "Operators" },
   { href: `${apiBase()}/docs`, label: "API", external: true },
 ];
 
@@ -35,12 +37,7 @@ function NavLink({
 }) {
   if (external) {
     return (
-      <a
-        href={href}
-        target="_blank"
-        rel="noreferrer"
-        className={className}
-      >
+      <a href={href} target="_blank" rel="noreferrer" className={className}>
         {label}
       </a>
     );
@@ -67,7 +64,7 @@ export function SiteHeader() {
           Syntropy
         </Link>
 
-        <nav className="hidden items-center gap-6 md:flex" aria-label="Primary">
+        <nav className="hidden items-center gap-5 lg:flex" aria-label="Primary">
           {links.map((l) => (
             <NavLink
               key={l.href}
@@ -82,16 +79,16 @@ export function SiteHeader() {
         <div className="hidden items-center gap-2 md:flex">
           <ThemeToggle />
           <Link
-            href="/admin"
+            href="/login"
             className={cn(
               buttonVariants({ variant: "ghost", size: "lg" }),
               "cursor-pointer",
             )}
           >
-            Login
+            Sign in
           </Link>
           <Link
-            href="/admin"
+            href="/get-started"
             className={cn(buttonVariants({ size: "lg" }), "cursor-pointer")}
           >
             Get started
@@ -121,11 +118,11 @@ export function SiteHeader() {
                     href={l.href}
                     label={l.label}
                     external={l.external}
-                    className="rounded-lg px-3 py-3 text-base text-foreground transition-colors hover:bg-muted"
+                    className="rounded-none px-3 py-3 text-base text-foreground transition-colors hover:bg-muted"
                   />
                 ))}
                 <Link
-                  href="/admin"
+                  href="/get-started"
                   className={cn(
                     buttonVariants({ size: "lg" }),
                     "mt-4 min-h-11 cursor-pointer justify-center",

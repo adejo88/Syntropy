@@ -3,7 +3,7 @@ package peers
 import "testing"
 
 func TestStoreUpsertGetDelete(t *testing.T) {
-	s := NewStore()
+	s := NewStore("")
 	p := s.Upsert(Peer{PublicKey: "pk1", AllowedIP: "10.66.0.2/32"})
 	if p.PersistentKeepalive != 25 {
 		t.Fatalf("keepalive default 25, got %d", p.PersistentKeepalive)

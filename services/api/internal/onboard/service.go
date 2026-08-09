@@ -1,0 +1,478 @@
+package onboard
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/orgs"
+)
+
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrInvalidInput = errors.New("invalid input")
+	ErrConflict     = errors.New("conflict")
+	ErrNotReady     = errors.New("not ready")
+)
+
+// Step is one checklist item in the provision UI.
+type Step struct {
+	ID         string     `json:"id"`
+	Label      string     `json:"label"`
+	Status     string     `json:"status"` // pending|running|ok|failed
+	Detail     string     `json:"detail,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// Job is org workspace setup progress (DB-only; edge is pre-deployed on VPS).
+type Job struct {
+	ID           uuid.UUID  `json:"id"`
+	OrgID        uuid.UUID  `json:"org_id"`
+	OwnerUserID  *uuid.UUID `json:"owner_user_id,omitempty"`
+	Status       string     `json:"status"`
+	Steps        []Step     `json:"steps"`
+	Percent      int        `json:"percent"`
+	ErrorMessage *string    `json:"error_message,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+}
+
+// NetworkProfile is org edge inventory for router bootstrap (from platform env).
+type NetworkProfile struct {
+	OrgID           uuid.UUID  `json:"org_id"`
+	Status          string     `json:"status"`
+	WGEndpointHost  *string    `json:"wg_endpoint_host,omitempty"`
+	WGEndpointPort  int        `json:"wg_endpoint_port"`
+	WGHubPublicKey  *string    `json:"wg_hub_public_key,omitempty"`
+	WGSubnet        *string    `json:"wg_subnet,omitempty"`
+	RadiusHost      *string    `json:"radius_host,omitempty"`
+	RadiusAuthPort  int        `json:"radius_auth_port"`
+	RadiusAcctPort  int        `json:"radius_acct_port"`
+	HubAgentBaseURL string     `json:"hub_agent_base_url"`
+	ProvisionedAt   *time.Time `json:"provisioned_at,omitempty"`
+	LastError       *string    `json:"last_error,omitempty"`
+}
+
+// CreateRequest is Get Started form payload.
+type CreateRequest struct {
+	OwnerName string `json:"owner_name"`
+	Email     string `json:"email"`
+	Phone     string `json:"phone"`
+	Password  string `json:"password"`
+	OrgName   string `json:"org_name"`
+	Country   string `json:"country"`
+	Currency  string `json:"currency"`
+	Location  string `json:"location"`
+	FirstSite string `json:"first_site_name"`
+}
+
+// CreateResult is returned after org create + workspace job.
+type CreateResult struct {
+	JobID   uuid.UUID `json:"job_id"`
+	OrgID   uuid.UUID `json:"org_id"`
+	OrgName string    `json:"org_name"`
+	Email   string    `json:"email"`
+}
+
+// EdgeConfig is pre-deployed platform edge endpoints (from VPS env).
+// Edge Docker + host WireGuard are NOT started by this service.
+type EdgeConfig struct {
+	PublicHost     string
+	WGEndpoint     string
+	WGHubPublicKey string
+	WGSubnet       string
+	RadiusHost     string
+	RadiusAuthPort int
+	RadiusAcctPort int
+	HubAgentURL    string
+	HubAgentToken  string
+	// RequireComplete: if true, job fails when platform edge env incomplete
+	RequireComplete bool
+}
+
+// Service runs org workspace setup (DB + inventory only).
+type Service struct {
+	pool   *pgxpool.Pool
+	kms    kms.Provider
+	orgs   *orgs.Service
+	auth   *auth.Service
+	edge   EdgeConfig
+	httpCl *http.Client
+}
+
+// NewService constructs onboard Service.
+func NewService(pool *pgxpool.Pool, k kms.Provider, o *orgs.Service, a *auth.Service, edge EdgeConfig) *Service {
+	if edge.WGSubnet == "" {
+		edge.WGSubnet = "10.66.0.0/24"
+	}
+	if edge.RadiusAuthPort == 0 {
+		edge.RadiusAuthPort = 1812
+	}
+	if edge.RadiusAcctPort == 0 {
+		edge.RadiusAcctPort = 1813
+	}
+	if edge.HubAgentURL == "" {
+		edge.HubAgentURL = "http://127.0.0.1:8090"
+	}
+	if edge.PublicHost == "" {
+		edge.PublicHost = "127.0.0.1"
+	}
+	return &Service{
+		pool: pool, kms: k, orgs: o, auth: a, edge: edge,
+		httpCl: &http.Client{Timeout: 3 * time.Second},
+	}
+}
+
+func defaultSteps() []Step {
+	return []Step{
+		{ID: "org", Label: "Creating your organization", Status: "pending"},
+		{ID: "radius_secret", Label: "Sealing RADIUS credentials", Status: "pending"},
+		{ID: "inventory", Label: "Recording network profile for routers", Status: "pending"},
+		{ID: "ready", Label: "Workspace ready", Status: "pending"},
+	}
+}
+
+// CreateOrganization creates tenant + fast workspace job (no Docker, no host install).
+func (s *Service) CreateOrganization(ctx context.Context, req CreateRequest) (CreateResult, error) {
+	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+	req.OrgName = strings.TrimSpace(req.OrgName)
+	req.OwnerName = strings.TrimSpace(req.OwnerName)
+	if req.Email == "" || req.OrgName == "" || len(req.Password) < 10 {
+		return CreateResult{}, fmt.Errorf("%w: org_name, email, and password (min 10) required", ErrInvalidInput)
+	}
+
+	org, err := s.orgs.Create(ctx, orgs.CreateOrgRequest{
+		Name:          req.OrgName,
+		OwnerEmail:    req.Email,
+		OwnerPassword: req.Password,
+		OwnerName:     req.OwnerName,
+	})
+	if err != nil {
+		if errors.Is(err, orgs.ErrConflict) {
+			return CreateResult{}, ErrConflict
+		}
+		if errors.Is(err, orgs.ErrInvalidInput) {
+			return CreateResult{}, ErrInvalidInput
+		}
+		return CreateResult{}, err
+	}
+
+	if name := strings.TrimSpace(req.FirstSite); name != "" {
+		_, _ = s.pool.Exec(ctx, `
+			INSERT INTO sites (org_id, name, timezone)
+			SELECT $1, $2, 'Africa/Lagos'
+			WHERE NOT EXISTS (SELECT 1 FROM sites WHERE org_id = $1 AND name = $2)
+		`, org.ID, name)
+	}
+
+	var ownerID uuid.UUID
+	_ = s.pool.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, req.Email).Scan(&ownerID)
+
+	steps := defaultSteps()
+	now := time.Now().UTC()
+	steps[0].Status = "ok"
+	steps[0].Detail = "Organization and owner account created"
+	steps[0].FinishedAt = &now
+	stepsJSON, _ := json.Marshal(steps)
+
+	jobID := uuid.New()
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO org_provision_jobs (id, org_id, owner_user_id, status, steps, percent)
+		VALUES ($1, $2, $3, 'queued', $4::jsonb, 25)
+	`, jobID, org.ID, ownerID, string(stepsJSON))
+	if err != nil {
+		return CreateResult{}, err
+	}
+	_, _ = s.pool.Exec(ctx, `
+		INSERT INTO org_network_profiles (org_id, status) VALUES ($1, 'provisioning')
+		ON CONFLICT (org_id) DO UPDATE SET status = 'provisioning', updated_at = NOW()
+	`, org.ID)
+
+	// Fast path: complete workspace setup synchronously (DB-only; no docker).
+	if err := s.finishWorkspace(ctx, jobID, org.ID); err != nil {
+		slog.Error("workspace setup", "job", jobID, "error", err)
+		// job marked failed inside finishWorkspace
+	}
+
+	return CreateResult{JobID: jobID, OrgID: org.ID, OrgName: org.Name, Email: req.Email}, nil
+}
+
+func (s *Service) finishWorkspace(ctx context.Context, jobID, orgID uuid.UUID) error {
+	_, _ = s.pool.Exec(ctx, `UPDATE org_provision_jobs SET status = 'running' WHERE id = $1`, jobID)
+
+	// radius secret (created by orgs.Create)
+	s.setStep(ctx, jobID, "radius_secret", "running", "Confirming sealed RADIUS secret")
+	var hasSecret bool
+	_ = s.pool.QueryRow(ctx, `
+		SELECT radius_secret_ciphertext IS NOT NULL AND length(radius_secret_ciphertext) > 0
+		FROM organizations WHERE id = $1
+	`, orgID).Scan(&hasSecret)
+	if !hasSecret {
+		return s.failJob(ctx, jobID, orgID, "radius_secret", "organization RADIUS secret missing")
+	}
+	s.setStep(ctx, jobID, "radius_secret", "ok", "RADIUS secret sealed with KMS")
+	s.setPercent(ctx, jobID, 50)
+
+	// inventory from pre-deployed platform edge env
+	s.setStep(ctx, jobID, "inventory", "running", "Writing network profile from platform edge config")
+	ready, detail, err := s.writeNetworkProfile(ctx, orgID)
+	if err != nil {
+		return s.failJob(ctx, jobID, orgID, "inventory", err.Error())
+	}
+	if !ready {
+		if s.edge.RequireComplete {
+			return s.failJob(ctx, jobID, orgID, "inventory", detail)
+		}
+		s.setStep(ctx, jobID, "inventory", "ok", detail+" (profile pending — run VPS deploy with WG/RADIUS env)")
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE org_network_profiles SET status = 'pending', last_error = $2, updated_at = NOW() WHERE org_id = $1
+		`, orgID, detail)
+	} else {
+		s.setStep(ctx, jobID, "inventory", "ok", detail)
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE org_network_profiles SET status = 'ready', provisioned_at = NOW(), last_error = NULL, updated_at = NOW()
+			WHERE org_id = $1
+		`, orgID)
+	}
+	s.setPercent(ctx, jobID, 85)
+
+	// Optional diagnostic ping of hub-agent (never required for org create)
+	if err := s.checkHubAgent(ctx); err != nil {
+		slog.Info("hub-agent not reachable at org create (edge pre-deploy may still be starting)", "error", err)
+	}
+
+	s.setStep(ctx, jobID, "ready", "ok", "Workspace ready — add routers when edge is online")
+	s.setPercent(ctx, jobID, 100)
+	_, err = s.pool.Exec(ctx, `
+		UPDATE org_provision_jobs SET status = 'ready', finished_at = NOW(), error_message = NULL WHERE id = $1
+	`, jobID)
+	if err != nil {
+		return err
+	}
+	slog.Info("org workspace ready", "job", jobID, "org", orgID, "edge_ready", ready)
+	return nil
+}
+
+func (s *Service) failJob(ctx context.Context, jobID, orgID uuid.UUID, stepID, msg string) error {
+	s.setStep(ctx, jobID, stepID, "failed", msg)
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE org_provision_jobs SET status = 'failed', error_message = $2, finished_at = NOW() WHERE id = $1
+	`, jobID, msg)
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE org_network_profiles SET status = 'failed', last_error = $2, updated_at = NOW() WHERE org_id = $1
+	`, orgID, msg)
+	return errors.New(msg)
+}
+
+// GetJob loads provision job.
+func (s *Service) GetJob(ctx context.Context, jobID uuid.UUID) (Job, error) {
+	var j Job
+	var stepsRaw []byte
+	var errMsg *string
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, org_id, owner_user_id, status, steps, percent, error_message, created_at, finished_at
+		FROM org_provision_jobs WHERE id = $1
+	`, jobID).Scan(&j.ID, &j.OrgID, &j.OwnerUserID, &j.Status, &stepsRaw, &j.Percent, &errMsg, &j.CreatedAt, &j.FinishedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Job{}, ErrNotFound
+	}
+	if err != nil {
+		return Job{}, err
+	}
+	j.ErrorMessage = errMsg
+	_ = json.Unmarshal(stepsRaw, &j.Steps)
+	return j, nil
+}
+
+// RetryJob re-runs inventory write from platform env (still no docker).
+func (s *Service) RetryJob(ctx context.Context, jobID uuid.UUID) (Job, error) {
+	j, err := s.GetJob(ctx, jobID)
+	if err != nil {
+		return Job{}, err
+	}
+	if j.Status == "ready" {
+		// Re-apply inventory in case ops fixed env
+		_ = s.finishWorkspace(ctx, jobID, j.OrgID)
+		return s.GetJob(ctx, jobID)
+	}
+	steps := defaultSteps()
+	now := time.Now().UTC()
+	steps[0].Status = "ok"
+	steps[0].FinishedAt = &now
+	b, _ := json.Marshal(steps)
+	_, err = s.pool.Exec(ctx, `
+		UPDATE org_provision_jobs SET status = 'queued', steps = $2::jsonb, percent = 25,
+			error_message = NULL, finished_at = NULL
+		WHERE id = $1
+	`, jobID, string(b))
+	if err != nil {
+		return Job{}, err
+	}
+	if err := s.finishWorkspace(ctx, jobID, j.OrgID); err != nil {
+		return s.GetJob(ctx, jobID)
+	}
+	return s.GetJob(ctx, jobID)
+}
+
+// CompleteTokens issues session when job is ready.
+func (s *Service) CompleteTokens(ctx context.Context, jobID uuid.UUID) (auth.TokenPair, error) {
+	j, err := s.GetJob(ctx, jobID)
+	if err != nil {
+		return auth.TokenPair{}, err
+	}
+	if j.Status != "ready" {
+		return auth.TokenPair{}, ErrNotReady
+	}
+	if j.OwnerUserID == nil {
+		return auth.TokenPair{}, ErrNotFound
+	}
+	var email string
+	var role auth.Role
+	err = s.pool.QueryRow(ctx, `
+		SELECT u.email, m.role FROM users u
+		JOIN org_members m ON m.user_id = u.id AND m.org_id = $2
+		WHERE u.id = $1
+	`, *j.OwnerUserID, j.OrgID).Scan(&email, &role)
+	if err != nil {
+		return auth.TokenPair{}, err
+	}
+	return s.auth.IssueForMember(ctx, *j.OwnerUserID, j.OrgID, role, email)
+}
+
+// GetNetworkProfile returns org edge inventory.
+func (s *Service) GetNetworkProfile(ctx context.Context, orgID uuid.UUID) (NetworkProfile, error) {
+	var p NetworkProfile
+	var subnet *string
+	err := s.pool.QueryRow(ctx, `
+		SELECT org_id, status, wg_endpoint_host, wg_endpoint_port, wg_hub_public_key,
+		       wg_subnet::text, radius_host, radius_auth_port, radius_acct_port,
+		       hub_agent_base_url, provisioned_at, last_error
+		FROM org_network_profiles WHERE org_id = $1
+	`, orgID).Scan(
+		&p.OrgID, &p.Status, &p.WGEndpointHost, &p.WGEndpointPort, &p.WGHubPublicKey,
+		&subnet, &p.RadiusHost, &p.RadiusAuthPort, &p.RadiusAcctPort,
+		&p.HubAgentBaseURL, &p.ProvisionedAt, &p.LastError,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NetworkProfile{}, ErrNotFound
+	}
+	if err != nil {
+		return NetworkProfile{}, err
+	}
+	p.WGSubnet = subnet
+	return p, nil
+}
+
+// writeNetworkProfile copies pre-deployed platform edge config into the org inventory.
+// Returns (ready, detail, err).
+func (s *Service) writeNetworkProfile(ctx context.Context, orgID uuid.UUID) (bool, string, error) {
+	host := strings.TrimSpace(s.edge.PublicHost)
+	wgHost, wgPort := splitHostPort(s.edge.WGEndpoint, host, 51820)
+	radiusHost := strings.TrimSpace(s.edge.RadiusHost)
+	if radiusHost == "" || radiusHost == "radius" {
+		// Inside compose, service name is "radius"; MikroTik needs public host
+		radiusHost = host
+	}
+	pub := strings.TrimSpace(s.edge.WGHubPublicKey)
+	if pub == "LAB_HUB_PUBLIC_KEY" {
+		pub = ""
+	}
+
+	_, err := s.pool.Exec(ctx, `
+		UPDATE org_network_profiles SET
+			wg_endpoint_host = $2,
+			wg_endpoint_port = $3,
+			wg_hub_public_key = NULLIF($4, ''),
+			wg_hub_private_key_ref = 'host:/etc/syntropy/wg/hub.key',
+			wg_subnet = $5::cidr,
+			radius_host = $6,
+			radius_auth_port = $7,
+			radius_acct_port = $8,
+			hub_agent_base_url = $9,
+			updated_at = NOW()
+		WHERE org_id = $1
+	`, orgID, wgHost, wgPort, pub, s.edge.WGSubnet, radiusHost,
+		s.edge.RadiusAuthPort, s.edge.RadiusAcctPort, s.edge.HubAgentURL)
+	if err != nil {
+		return false, "", err
+	}
+
+	if host == "" || host == "127.0.0.1" || host == "localhost" {
+		return false, "SYNTROPY_PUBLIC_HOST not set to public VPS address", nil
+	}
+	if pub == "" {
+		return false, "SYNTROPY_WG_HUB_PUBLIC_KEY empty — set from host WireGuard (already installed)", nil
+	}
+	return true, fmt.Sprintf("WG %s:%d · RADIUS %s · hub key present", wgHost, wgPort, radiusHost), nil
+}
+
+func (s *Service) checkHubAgent(ctx context.Context) error {
+	url := strings.TrimRight(s.edge.HubAgentURL, "/") + "/healthz"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	res, err := s.httpCl.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		return fmt.Errorf("status %d", res.StatusCode)
+	}
+	return nil
+}
+
+func (s *Service) setStep(ctx context.Context, jobID uuid.UUID, stepID, status, detail string) {
+	j, err := s.GetJob(ctx, jobID)
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	for i := range j.Steps {
+		if j.Steps[i].ID != stepID {
+			continue
+		}
+		j.Steps[i].Status = status
+		j.Steps[i].Detail = detail
+		if status == "running" && j.Steps[i].StartedAt == nil {
+			j.Steps[i].StartedAt = &now
+		}
+		if status == "ok" || status == "failed" {
+			j.Steps[i].FinishedAt = &now
+		}
+	}
+	b, _ := json.Marshal(j.Steps)
+	_, _ = s.pool.Exec(ctx, `UPDATE org_provision_jobs SET steps = $2::jsonb WHERE id = $1`, jobID, string(b))
+}
+
+func (s *Service) setPercent(ctx context.Context, jobID uuid.UUID, p int) {
+	_, _ = s.pool.Exec(ctx, `UPDATE org_provision_jobs SET percent = $2 WHERE id = $1`, jobID, p)
+}
+
+func splitHostPort(endpoint, fallbackHost string, fallbackPort int) (string, int) {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		return fallbackHost, fallbackPort
+	}
+	if i := strings.LastIndex(endpoint, ":"); i > 0 && strings.Count(endpoint, ":") == 1 {
+		host := endpoint[:i]
+		var port int
+		if _, err := fmt.Sscanf(endpoint[i+1:], "%d", &port); err == nil && port > 0 {
+			return host, port
+		}
+		return host, fallbackPort
+	}
+	return endpoint, fallbackPort
+}

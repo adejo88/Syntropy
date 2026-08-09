@@ -1,8 +1,10 @@
 package fleet
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -133,6 +135,32 @@ func (h *Handler) GetRouter(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, rt)
 }
 
+// FetchBootstrapRSC handles GET /v1/bootstrap/{token}/rsc (public zero-touch download).
+func (h *Handler) FetchBootstrapRSC(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	if token == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "token required")
+		return
+	}
+	body, filename, err := h.svc.FetchBootstrapRSC(r.Context(), token)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNotFound):
+			httpx.WriteError(w, http.StatusNotFound, "BOOTSTRAP_NOT_FOUND", "Link expired, revoked, or invalid")
+		case errors.Is(err, ErrConflict):
+			httpx.WriteError(w, http.StatusGone, "BOOTSTRAP_EXHAUSTED", "Download limit reached; regenerate in admin")
+		default:
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "fetch failed")
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(body))
+}
+
 func (h *Handler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
@@ -144,12 +172,361 @@ func (h *Handler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
 		return
 	}
-	out, err := h.svc.Bootstrap(r.Context(), c.OrgID, id, c.UserID, c.Role)
+	// Default RadiusOverWG=false (KD-HLD-14 hybrid AAA). Opt in via ?radius_over_wg=1 or body.
+	opts := BootstrapOptions{Mode: BootstrapModeFull, RadiusOverWG: false}
+	// Query overrides
+	if m := r.URL.Query().Get("mode"); m != "" {
+		opts.Mode = BootstrapMode(m)
+	}
+	if r.URL.Query().Get("rotate") == "true" || r.URL.Query().Get("rotate") == "1" {
+		opts.Rotate = true
+	}
+	if v := r.URL.Query().Get("radius_over_wg"); v == "true" || v == "1" {
+		opts.RadiusOverWG = true
+	}
+	// Optional JSON body (ignore empty body)
+	if r.ContentLength != 0 {
+		var body struct {
+			Mode            string   `json:"mode"`
+			Rotate          bool     `json:"rotate"`
+			RadiusOverWG    *bool    `json:"radius_over_wg"`
+			WANInterface    string   `json:"wan_interface"`
+			HotspotDNSName  string   `json:"hotspot_dns_name"`
+			HSGatewayCIDR   string   `json:"hs_gateway_cidr"`
+			HSPoolRanges    string   `json:"hs_pool_ranges"`
+			BridgePorts     []string `json:"bridge_ports"`
+			CompleteSiteKit bool     `json:"complete_site_kit"`
+			WifiEnabled     bool     `json:"wifi_enabled"`
+			WifiSSID        string   `json:"wifi_ssid"`
+			WifiIface       string   `json:"wifi_iface"`
+		}
+		if err := httpx.DecodeJSON(r, &body); err == nil {
+			if body.Mode != "" {
+				opts.Mode = BootstrapMode(body.Mode)
+			}
+			if body.Rotate {
+				opts.Rotate = true
+			}
+			if body.RadiusOverWG != nil {
+				opts.RadiusOverWG = *body.RadiusOverWG
+			}
+			opts.WANInterface = body.WANInterface
+			opts.HotspotDNSName = body.HotspotDNSName
+			opts.HSGatewayCIDR = body.HSGatewayCIDR
+			opts.HSPoolRanges = body.HSPoolRanges
+			opts.BridgePorts = body.BridgePorts
+			opts.CompleteSiteKit = body.CompleteSiteKit
+			opts.WifiEnabled = body.WifiEnabled
+			opts.WifiSSID = body.WifiSSID
+			opts.WifiIface = body.WifiIface
+		}
+	}
+	out, err := h.svc.Bootstrap(r.Context(), c.OrgID, id, c.UserID, c.Role, opts)
 	if err != nil {
 		writeFleetErr(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// PatchRouter handles PATCH /v1/routers/{routerId}.
+func (h *Handler) PatchRouter(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	var req PatchRouterRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid json")
+		return
+	}
+	rt, err := h.svc.PatchRouter(r.Context(), c.OrgID, id, c.Role, req)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, rt)
+}
+
+// GetSetupState handles GET /v1/routers/{routerId}/setup-state.
+func (h *Handler) GetSetupState(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	out, err := h.svc.GetSetupState(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// ListInterfaces handles GET /v1/routers/{routerId}/interfaces.
+func (h *Handler) ListInterfaces(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	out, err := h.svc.ListInterfaces(r.Context(), c.OrgID, id, c.Role)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// ApplyNetworkConfig handles POST /v1/routers/{routerId}/network-config.
+func (h *Handler) ApplyNetworkConfig(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	var req NetworkConfigRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid json")
+		return
+	}
+	job, err := h.svc.ApplyNetworkConfig(r.Context(), c.OrgID, id, c.UserID, c.Role, req)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, job)
+}
+
+// GetConfigJob handles GET /v1/routers/{routerId}/network-config/jobs/{jobId}.
+func (h *Handler) GetConfigJob(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	rid, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	jid, err := uuid.Parse(chi.URLParam(r, "jobId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid job id")
+		return
+	}
+	job, err := h.svc.GetConfigJob(r.Context(), c.OrgID, rid, jid)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, job)
+}
+
+// FetchNetworkConfigRSC handles GET /v1/network-config/{token}/rsc (public).
+func (h *Handler) FetchNetworkConfigRSC(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	if token == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "token required")
+		return
+	}
+	body, filename, err := h.svc.FetchNetworkConfigRSC(r.Context(), token)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNotFound):
+			httpx.WriteError(w, http.StatusNotFound, "NETWORK_CONFIG_NOT_FOUND", "Link expired or invalid")
+		default:
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "fetch failed")
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(body))
+}
+
+// GetRouterStatus handles GET /v1/routers/{routerId}/status.
+func (h *Handler) GetRouterStatus(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	st, err := h.svc.GetRouterStatus(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, st)
+}
+
+// ReportTelemetry handles POST /v1/routers/{routerId}/telemetry.
+func (h *Handler) ReportTelemetry(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	var req TelemetryInput
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid json")
+		return
+	}
+	st, err := h.svc.ReportTelemetry(r.Context(), c.OrgID, id, c.Role, req)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, st)
+}
+
+// MetricsEnableScript GET /v1/routers/{routerId}/metrics-enable-rsc — short script to enable live metrics.
+func (h *Handler) MetricsEnableScript(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	body, err := h.svc.MetricsEnableRSC(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"router_id": id,
+		"rsc":       body,
+		"guidance": []string{
+			"Paste this into MikroTik New Terminal (requires Winbox/SSH access).",
+			"Creates syntropy-edge API user + 30s telemetry scheduler.",
+			"Dashboard CPU/memory should fill within ~30 seconds.",
+		},
+	})
+}
+
+// EdgeTelemetry handles GET/POST /v1/edge/telemetry/{token} from MikroTik scheduler (no JWT).
+func (h *Handler) EdgeTelemetry(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	var in TelemetryInput
+	if r.Method == http.MethodPost && r.ContentLength != 0 {
+		_ = httpx.DecodeJSON(r, &in)
+	}
+	// Query form from RouterOS /tool fetch: ?cpu=12&mem=40
+	if v := r.URL.Query().Get("cpu"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			in.CPULoadPct = &f
+		}
+	}
+	if v := r.URL.Query().Get("mem"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			in.MemoryUsedPct = &f
+		}
+	}
+	if v := r.URL.Query().Get("temp"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			in.TemperatureC = &f
+		}
+	}
+	online := true
+	in.Online = &online
+	st, err := h.svc.ReportEdgeTelemetry(r.Context(), token, in)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "router_id": st.RouterID})
+}
+
+// GetSite handles GET /v1/sites/{siteId}.
+func (h *Handler) GetSite(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "siteId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid site id")
+		return
+	}
+	site, err := h.svc.GetSite(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, site)
+}
+
+// PutSiteBranding handles PUT /v1/sites/{siteId}/branding.
+func (h *Handler) PutSiteBranding(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "siteId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid site id")
+		return
+	}
+	var raw map[string]any
+	if err := httpx.DecodeJSON(r, &raw); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid json")
+		return
+	}
+	// Accept either the branding object itself or { "branding": {...} }
+	payload := any(raw)
+	if inner, ok := raw["branding"]; ok {
+		payload = inner
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid branding payload")
+		return
+	}
+	site, err := h.svc.PutSiteBranding(r.Context(), c.OrgID, id, c.Role, body)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, site)
 }
 
 func writeFleetErr(w http.ResponseWriter, err error) {
@@ -162,6 +539,8 @@ func writeFleetErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusConflict, "FLEET_CONFLICT", "Conflict")
 	case errors.Is(err, ErrInvalidInput):
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", err.Error())
+	case errors.Is(err, ErrEdgeNotReady):
+		httpx.WriteError(w, http.StatusConflict, "EDGE_NOT_READY", "Organization edge not ready — finish Get started provisioning first")
 	default:
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Fleet operation failed")
 	}

@@ -14,7 +14,9 @@ type CoARequest struct {
 	NasIdentifier string            `json:"nas_identifier"`
 	AcctSessionID string            `json:"acct_session_id"`
 	Username      string            `json:"username"`
-	Action        string            `json:"action"`
+	Action        string            `json:"action"` // disconnect | upgrade
+	Secret        string            `json:"secret,omitempty"` // org RADIUS shared secret
+	Port          int               `json:"port,omitempty"`   // default 3799
 	Attributes    map[string]string `json:"attributes,omitempty"`
 }
 

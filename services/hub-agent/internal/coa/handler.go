@@ -1,12 +1,18 @@
 package coa
 
 import (
+	"crypto/md5"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
-// Handler stubs CoA/DM egress over WG (real UDP in later lab PR).
+// Handler sends RADIUS Disconnect-Request (DM) / CoA over UDP to MikroTik (WG IP).
 type Handler struct{}
 
 // NewHandler constructs CoA handler.
@@ -18,6 +24,8 @@ type coaRequest struct {
 	AcctSessionID string            `json:"acct_session_id"`
 	Username      string            `json:"username"`
 	Action        string            `json:"action"` // disconnect | upgrade
+	Secret        string            `json:"secret"`
+	Port          int               `json:"port"`
 	Attributes    map[string]string `json:"attributes"`
 }
 
@@ -40,23 +48,130 @@ func (h *Handler) Post(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, coaResponse{Accepted: false, Code: "INVALID_REQUEST", Message: "target_ip and action required"})
 		return
 	}
-	// Phase 0.5 stub: acknowledge structure without UDP CoA.
-	// Lab without root/WG: return timeout-like structure when action is disconnect without session.
-	if req.AcctSessionID == "" && req.Action == "disconnect" {
+	port := req.Port
+	if port == 0 {
+		port = 3799
+	}
+	// MikroTik Hotspot incoming accepts Disconnect-Request on /radius incoming port (default 3799).
+	if strings.EqualFold(req.Action, "disconnect") || strings.EqualFold(req.Action, "dm") {
+		if req.Secret == "" {
+			writeJSON(w, http.StatusOK, coaResponse{
+				Accepted:  false,
+				Code:      "COA_NO_SECRET",
+				Message:   "org RADIUS secret missing; credentials still revoked in Core",
+				LatencyMS: time.Since(start).Milliseconds(),
+			})
+			return
+		}
+		if req.Username == "" && req.AcctSessionID == "" {
+			writeJSON(w, http.StatusOK, coaResponse{
+				Accepted:  false,
+				Code:      "COA_NO_SESSION",
+				Message:   "username or acct_session_id required",
+				LatencyMS: time.Since(start).Milliseconds(),
+			})
+			return
+		}
+		code, msg, err := sendDisconnect(req.TargetIP, port, req.Secret, req.Username, req.AcctSessionID, req.NasIdentifier)
+		if err != nil {
+			writeJSON(w, http.StatusOK, coaResponse{
+				Accepted:  false,
+				Code:      code,
+				Message:   msg + ": " + err.Error(),
+				LatencyMS: time.Since(start).Milliseconds(),
+			})
+			return
+		}
 		writeJSON(w, http.StatusOK, coaResponse{
-			Accepted:  false,
-			Code:      "COA_TIMEOUT",
-			Message:   "stub: no acct_session_id; would timeout waiting for CoA ACK",
+			Accepted:  code == "Disconnect-ACK" || code == "COA_ACK",
+			Code:      code,
+			Message:   msg,
 			LatencyMS: time.Since(start).Milliseconds(),
 		})
 		return
 	}
+	// upgrade / other actions not yet implemented as real CoA-Request
 	writeJSON(w, http.StatusOK, coaResponse{
-		Accepted:  true,
-		Code:      "COA_ACK_STUB",
-		Message:   "stub accepted (no real RADIUS CoA sent)",
+		Accepted:  false,
+		Code:      "COA_UNSUPPORTED",
+		Message:   "action not implemented: " + req.Action,
 		LatencyMS: time.Since(start).Milliseconds(),
 	})
+}
+
+func sendDisconnect(host string, port int, secret, username, acctSessionID, nasIdent string) (code, message string, err error) {
+	attrs := make([]byte, 0, 128)
+	if username != "" {
+		attrs = append(attrs, encodeAttr(1, []byte(username))...) // User-Name
+	}
+	if acctSessionID != "" {
+		attrs = append(attrs, encodeAttr(44, []byte(acctSessionID))...) // Acct-Session-Id
+	}
+	if nasIdent != "" {
+		attrs = append(attrs, encodeAttr(32, []byte(nasIdent))...) // NAS-Identifier
+	}
+	// Event-Timestamp
+	ts := make([]byte, 4)
+	binary.BigEndian.PutUint32(ts, uint32(time.Now().Unix()))
+	attrs = append(attrs, encodeAttr(55, ts)...)
+
+	var idByte [1]byte
+	_, _ = rand.Read(idByte[:])
+	id := idByte[0]
+
+	// Authenticator: 16 zero bytes for request, then MD5(Code+ID+Len+Auth+Attrs+Secret) for Request Authenticator of Accounting/CoA variants.
+	// Disconnect-Request (40): Request Authenticator = MD5(Code+ID+Length+16zero+Attributes+Secret)
+	length := 20 + len(attrs)
+	buf := make([]byte, length)
+	buf[0] = 40 // Disconnect-Request
+	buf[1] = id
+	binary.BigEndian.PutUint16(buf[2:4], uint16(length))
+	// zeros for authenticator at [4:20]
+	copy(buf[20:], attrs)
+
+	h := md5.New()
+	h.Write(buf)
+	h.Write([]byte(secret))
+	copy(buf[4:20], h.Sum(nil))
+
+	addr := fmt.Sprintf("%s:%d", host, port)
+	conn, err := net.DialTimeout("udp", addr, 3*time.Second)
+	if err != nil {
+		return "COA_DIAL", "udp dial failed", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+	if _, err := conn.Write(buf); err != nil {
+		return "COA_WRITE", "udp write failed", err
+	}
+	resp := make([]byte, 4096)
+	n, err := conn.Read(resp)
+	if err != nil {
+		// MikroTik sometimes drops silently; credentials already deleted in Core.
+		return "COA_TIMEOUT", "no Disconnect-ACK (NAS may still drop on next interim)", err
+	}
+	if n < 20 {
+		return "COA_SHORT", "short response", fmt.Errorf("len=%d", n)
+	}
+	switch resp[0] {
+	case 41:
+		return "Disconnect-ACK", "session disconnected", nil
+	case 42:
+		return "Disconnect-NAK", "NAS rejected disconnect", fmt.Errorf("nak")
+	default:
+		return fmt.Sprintf("CODE_%d", resp[0]), "unexpected RADIUS code", nil
+	}
+}
+
+func encodeAttr(typ byte, val []byte) []byte {
+	if len(val) > 253 {
+		val = val[:253]
+	}
+	out := make([]byte, 2+len(val))
+	out[0] = typ
+	out[1] = byte(2 + len(val))
+	copy(out[2:], val)
+	return out
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

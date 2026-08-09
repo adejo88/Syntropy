@@ -2,6 +2,7 @@ package audit
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,6 +32,14 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		// cashiers may still read limited — allow all members
 	}
 	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			if n > 200 {
+				n = 200
+			}
+			limit = n
+		}
+	}
 	rows, err := h.pool.Query(r.Context(), `
 		SELECT id, actor_user_id, actor_type, action, entity_type, entity_id, metadata, created_at
 		FROM audit_logs WHERE org_id = $1

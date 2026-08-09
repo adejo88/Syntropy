@@ -219,7 +219,19 @@ type VoucherIssued struct {
 
 // IssueBatch creates vouchers and debits agent wallet atomically.
 func (s *Service) IssueBatch(ctx context.Context, orgID, agentID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string) (batchID uuid.UUID, codes []VoucherIssued, err error) {
+	return s.issueBatch(ctx, orgID, &agentID, packageID, qty, unitPrice, byUser, idem, true)
+}
+
+// IssueOrgBatch creates vouchers for the org (owner/manager) without agent wallet debit.
+func (s *Service) IssueOrgBatch(ctx context.Context, orgID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string) (batchID uuid.UUID, codes []VoucherIssued, err error) {
+	return s.issueBatch(ctx, orgID, nil, packageID, qty, unitPrice, byUser, idem, false)
+}
+
+func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid.UUID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, debitAgent bool) (batchID uuid.UUID, codes []VoucherIssued, err error) {
 	if qty < 1 || qty > 500 || unitPrice < 0 {
+		return uuid.Nil, nil, ErrInvalidInput
+	}
+	if debitAgent && (agentID == nil || *agentID == uuid.Nil) {
 		return uuid.Nil, nil, ErrInvalidInput
 	}
 	if idem == "" {
@@ -236,47 +248,52 @@ func (s *Service) IssueBatch(ctx context.Context, orgID, agentID, packageID uuid
 	// package snapshot
 	var snap json.RawMessage
 	var name string
+	var pkgPrice int64
 	err = tx.QueryRow(ctx, `
-		SELECT name, jsonb_build_object(
+		SELECT name, price_kobo, jsonb_build_object(
 			'id', id, 'name', name, 'service_type', service_type,
 			'price_kobo', price_kobo, 'duration_sec', duration_sec,
 			'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users
 		) FROM packages WHERE id=$1 AND org_id=$2 AND active=true
-	`, packageID, orgID).Scan(&name, &snap)
+	`, packageID, orgID).Scan(&name, &pkgPrice, &snap)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, nil, ErrNotFound
 	}
 	if err != nil {
 		return uuid.Nil, nil, err
+	}
+	if unitPrice == 0 {
+		unitPrice = pkgPrice
+		total = unitPrice * int64(qty)
 	}
 
-	// debit wallet
-	var bal int64
-	err = tx.QueryRow(ctx, `SELECT wallet_balance_kobo FROM agents WHERE id=$1 AND org_id=$2 AND status='active' FOR UPDATE`, agentID, orgID).Scan(&bal)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, nil, ErrNotFound
-	}
-	if err != nil {
-		return uuid.Nil, nil, err
-	}
-	if bal < total {
-		return uuid.Nil, nil, ErrInsufficientFunds
-	}
-	newBal := bal - total
-	_, err = tx.Exec(ctx, `UPDATE agents SET wallet_balance_kobo=$2, updated_at=NOW() WHERE id=$1`, agentID, newBal)
-	if err != nil {
-		return uuid.Nil, nil, err
-	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO wallet_ledger (org_id, agent_id, entry_type, amount_kobo, balance_after_kobo, idempotency_key, metadata, created_by_user_id)
-		VALUES ($1,$2,'voucher_issue',$3,$4,$5,jsonb_build_object('qty',$6::int,'package_id',$7::text),$8)
-	`, orgID, agentID, -total, newBal, idem, qty, packageID.String(), byUser)
-	if err != nil {
-		if strings.Contains(err.Error(), "unique") {
-			// idempotent: return empty — caller may re-list
-			return uuid.Nil, nil, ErrConflict
+	if debitAgent && agentID != nil {
+		var bal int64
+		err = tx.QueryRow(ctx, `SELECT wallet_balance_kobo FROM agents WHERE id=$1 AND org_id=$2 AND status='active' FOR UPDATE`, *agentID, orgID).Scan(&bal)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, nil, ErrNotFound
 		}
-		return uuid.Nil, nil, err
+		if err != nil {
+			return uuid.Nil, nil, err
+		}
+		if bal < total {
+			return uuid.Nil, nil, ErrInsufficientFunds
+		}
+		newBal := bal - total
+		_, err = tx.Exec(ctx, `UPDATE agents SET wallet_balance_kobo=$2, updated_at=NOW() WHERE id=$1`, *agentID, newBal)
+		if err != nil {
+			return uuid.Nil, nil, err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO wallet_ledger (org_id, agent_id, entry_type, amount_kobo, balance_after_kobo, idempotency_key, metadata, created_by_user_id)
+			VALUES ($1,$2,'voucher_issue',$3,$4,$5,jsonb_build_object('qty',$6::int,'package_id',$7::text),$8)
+		`, orgID, *agentID, -total, newBal, idem, qty, packageID.String(), byUser)
+		if err != nil {
+			if strings.Contains(err.Error(), "unique") {
+				return uuid.Nil, nil, ErrConflict
+			}
+			return uuid.Nil, nil, err
+		}
 	}
 
 	err = tx.QueryRow(ctx, `
@@ -310,6 +327,69 @@ func (s *Service) IssueBatch(ctx context.Context, orgID, agentID, packageID uuid
 		return uuid.Nil, nil, err
 	}
 	return batchID, codes, nil
+}
+
+// VoucherListItem is an org-scoped voucher row for admin inventory.
+type VoucherListItem struct {
+	ID           uuid.UUID       `json:"id"`
+	CodeHint     string          `json:"code_hint"`
+	Status       string          `json:"status"`
+	PriceKobo    int64           `json:"price_kobo"`
+	PackageName  string          `json:"package_name"`
+	DurationSec  int             `json:"duration_sec,omitempty"`
+	RateLimit    string          `json:"rate_limit,omitempty"`
+	BatchID      *uuid.UUID      `json:"batch_id,omitempty"`
+	ExpiresAt    *time.Time      `json:"expires_at,omitempty"`
+	RedeemedAt   *time.Time      `json:"redeemed_at,omitempty"`
+	CreatedAt    time.Time       `json:"created_at"`
+	Snapshot     json.RawMessage `json:"package_snapshot,omitempty"`
+}
+
+// ListVouchers returns org vouchers newest-first.
+func (s *Service) ListVouchers(ctx context.Context, orgID uuid.UUID, status string, limit int) ([]VoucherListItem, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := `
+		SELECT id, COALESCE(code_hint,''), status, price_kobo, package_snapshot,
+		       batch_id, expires_at, redeemed_at, created_at
+		FROM vouchers WHERE org_id = $1`
+	args := []any{orgID}
+	if status != "" {
+		q += ` AND status = $2`
+		args = append(args, status)
+		q += ` ORDER BY created_at DESC LIMIT $3`
+		args = append(args, limit)
+	} else {
+		q += ` ORDER BY created_at DESC LIMIT $2`
+		args = append(args, limit)
+	}
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []VoucherListItem
+	for rows.Next() {
+		var it VoucherListItem
+		if err := rows.Scan(&it.ID, &it.CodeHint, &it.Status, &it.PriceKobo, &it.Snapshot,
+			&it.BatchID, &it.ExpiresAt, &it.RedeemedAt, &it.CreatedAt); err != nil {
+			return nil, err
+		}
+		var m map[string]any
+		_ = json.Unmarshal(it.Snapshot, &m)
+		if n, ok := m["name"].(string); ok {
+			it.PackageName = n
+		}
+		if d, ok := m["duration_sec"].(float64); ok {
+			it.DurationSec = int(d)
+		}
+		if r, ok := m["rate_limit"].(string); ok {
+			it.RateLimit = r
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
 }
 
 // RedeemVoucher marks voucher used and creates entitlement + provision outbox.
@@ -375,13 +455,18 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug string) (e
 		svcType = st
 	}
 
+	var bytesLimit *int64
+	if db, ok := m["data_bytes"].(float64); ok && db > 0 {
+		v := int64(db)
+		bytesLimit = &v
+	}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO entitlements (
 			org_id, router_id, site_id, service_type, source, source_id, package_snapshot,
-			starts_at, expires_at, status
-		) VALUES ($1,$2,$3,$4,'voucher',$5,$6,$7,$8,'pending_fulfillment')
+			starts_at, expires_at, bytes_limit, status
+		) VALUES ($1,$2,$3,$4,'voucher',$5,$6,$7,$8,$9,'pending_fulfillment')
 		RETURNING id
-	`, orgID, routerID, siteID, svcType, vID, snap, now, exp).Scan(&entitlementID)
+	`, orgID, routerID, siteID, svcType, vID, snap, now, exp, bytesLimit).Scan(&entitlementID)
 	if err != nil {
 		return uuid.Nil, err
 	}

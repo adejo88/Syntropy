@@ -1,6 +1,9 @@
 package peers
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -17,15 +20,20 @@ type Peer struct {
 	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
-// Store is an in-memory peer map (Phase 0.5; production may use wgctrl).
+// Store is a peer map with optional JSON file persistence.
 type Store struct {
-	mu    sync.RWMutex
-	peers map[string]Peer
+	mu       sync.RWMutex
+	peers    map[string]Peer
+	persist  string // path; empty = memory only
 }
 
-// NewStore creates an empty peer store.
-func NewStore() *Store {
-	return &Store{peers: make(map[string]Peer)}
+// NewStore creates an empty peer store. If persistPath is set, loads and saves there.
+func NewStore(persistPath string) *Store {
+	s := &Store{peers: make(map[string]Peer), persist: persistPath}
+	if persistPath != "" {
+		_ = s.load()
+	}
+	return s
 }
 
 // Upsert inserts or updates a peer.
@@ -37,6 +45,7 @@ func (s *Store) Upsert(p Peer) Peer {
 		p.PersistentKeepalive = 25
 	}
 	s.peers[p.PublicKey] = p
+	_ = s.saveLocked()
 	return p
 }
 
@@ -56,6 +65,7 @@ func (s *Store) Delete(publicKey string) bool {
 		return false
 	}
 	delete(s.peers, publicKey)
+	_ = s.saveLocked()
 	return true
 }
 
@@ -68,4 +78,48 @@ func (s *Store) List() []Peer {
 		out = append(out, p)
 	}
 	return out
+}
+
+func (s *Store) load() error {
+	b, err := os.ReadFile(s.persist)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var items []Peer
+	if err := json.Unmarshal(b, &items); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range items {
+		if p.PublicKey != "" {
+			s.peers[p.PublicKey] = p
+		}
+	}
+	return nil
+}
+
+func (s *Store) saveLocked() error {
+	if s.persist == "" {
+		return nil
+	}
+	items := make([]Peer, 0, len(s.peers))
+	for _, p := range s.peers {
+		items = append(items, p)
+	}
+	b, err := json.MarshalIndent(items, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(s.persist), 0o755); err != nil {
+		return err
+	}
+	tmp := s.persist + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.persist)
 }

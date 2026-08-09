@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Deploy Syntropy to a single VPS from your laptop (DevOps entrypoint).
+#
+# Best practices:
+#   - SSH ControlMaster → password (or key unlock) once per run
+#   - Prefer: ssh-copy-id root@HOST  (zero prompts after)
+#   - Never stores passwords; never commits .env
+#
+# Usage:
+#   ./deploy/vps/deploy.sh root@169.58.144.247
+#   ENV_FILE=./deploy/compose/.env ./deploy/vps/deploy.sh root@HOST
+#   ./deploy/vps/deploy.sh root@HOST --install-wg     # only if WG missing
+#   ./deploy/vps/deploy.sh root@HOST --no-strict-wg
+#
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+REMOTE_DIR="${REMOTE_DIR:-/opt/syntropy}"
+ENV_FILE="${ENV_FILE:-$ROOT/deploy/compose/.env}"
+EXTRA_REMOTE_ARGS=()
+
+TARGET="${1:-${VPS:-}}"
+if [[ -z "$TARGET" || "$TARGET" == -* ]]; then
+  echo "Usage: $0 user@host [--install-wg] [--no-strict-wg]" >&2
+  echo "  ENV_FILE=path/to/.env REMOTE_DIR=/opt/syntropy $0 user@host" >&2
+  exit 1
+fi
+shift || true
+for arg in "$@"; do
+  EXTRA_REMOTE_ARGS+=("$arg")
+done
+
+if [[ ! -f "$ENV_FILE" ]]; then
+  echo "error: env file not found: $ENV_FILE" >&2
+  echo "  cp deploy/vps/env.example deploy/compose/.env && edit secrets" >&2
+  exit 1
+fi
+
+log() { echo "==> $*"; }
+die() { echo "error: $*" >&2; exit 1; }
+
+# --- SSH multiplexing: one auth for ssh / rsync / scp ---
+# Prefer: ssh-copy-id (no password). Else:
+#   - Interactive TTY: enter password once (ControlMaster reuses session)
+#   - Non-interactive: SSHPASS=... (requires sshpass) or SSH_IDENTITY=~/.ssh/id_ed25519
+#
+# ControlPath must stay SHORT: Unix domain sockets cap ~104 bytes. macOS $TMPDIR
+# under /var/folders/... is too long — always use /tmp with a tiny name.
+CTRL_DIR="/tmp/sy$$"
+mkdir -p "$CTRL_DIR"
+chmod 700 "$CTRL_DIR"
+# %C = short connection hash (OpenSSH ≥6.7). Full path e.g. /tmp/sy1234/ab12… ≪ 104.
+CTRL_PATH="$CTRL_DIR/%C"
+SSH_BASE_OPTS=(
+  -o ControlMaster=auto
+  -o "ControlPath=$CTRL_PATH"
+  -o ControlPersist=15m
+  -o StrictHostKeyChecking=accept-new
+  -o ServerAliveInterval=30
+  -o ServerAliveCountMax=6
+  -o ConnectTimeout=20
+)
+if [[ -n "${SSH_IDENTITY:-}" ]]; then
+  SSH_BASE_OPTS+=(-i "$SSH_IDENTITY" -o IdentitiesOnly=yes)
+fi
+
+# Optional password auth without re-prompting (sshpass). Never log the password.
+USE_SSHPASS=0
+if [[ -n "${SSHPASS:-}" ]]; then
+  if command -v sshpass >/dev/null 2>&1; then
+    USE_SSHPASS=1
+    log "Using SSHPASS (sshpass) for authentication"
+  else
+    die "SSHPASS is set but sshpass is not installed (brew install hudochenkov/sshpass/sshpass)"
+  fi
+fi
+
+cleanup() {
+  if [[ "$USE_SSHPASS" -eq 1 ]]; then
+    sshpass -e ssh -O exit "${SSH_BASE_OPTS[@]}" "$TARGET" 2>/dev/null || true
+  else
+    ssh -O exit "${SSH_BASE_OPTS[@]}" "$TARGET" 2>/dev/null || true
+  fi
+  rm -rf "$CTRL_DIR" 2>/dev/null || true
+  unset SSHPASS 2>/dev/null || true
+}
+trap cleanup EXIT
+
+if [[ "$USE_SSHPASS" -eq 1 ]]; then
+  ssh_c()  { sshpass -e ssh "${SSH_BASE_OPTS[@]}" "$@"; }
+  scp_c()  { sshpass -e scp "${SSH_BASE_OPTS[@]}" "$@"; }
+  RSYNC_RSH="sshpass -e ssh ${SSH_BASE_OPTS[*]}"
+else
+  ssh_c()  { ssh  "${SSH_BASE_OPTS[@]}" "$@"; }
+  scp_c()  { scp  "${SSH_BASE_OPTS[@]}" "$@"; }
+  RSYNC_RSH="ssh ${SSH_BASE_OPTS[*]}"
+fi
+
+log "Target $TARGET  remote=$REMOTE_DIR"
+if [[ "$USE_SSHPASS" -eq 1 ]]; then
+  log "Establishing SSH session via sshpass…"
+else
+  log "Establishing SSH session (enter password once if no key)…"
+fi
+# Opens ControlMaster; subsequent commands reuse it
+ssh_c "$TARGET" "mkdir -p '$REMOTE_DIR' && echo ok" >/dev/null
+
+log "Syncing repository (rsync)"
+rsync -az --delete \
+  -e "$RSYNC_RSH" \
+  --exclude '.git' \
+  --exclude 'node_modules' \
+  --exclude '**/node_modules' \
+  --exclude 'apps/web/.next' \
+  --exclude '**/.next' \
+  --exclude 'services/api/bin' \
+  --exclude 'services/hub-agent/bin' \
+  --exclude '.env' \
+  --exclude 'deploy/compose/.env' \
+  --exclude '.DS_Store' \
+  "$ROOT/" "$TARGET:$REMOTE_DIR/"
+
+log "Uploading env → $REMOTE_DIR/deploy/compose/.env"
+scp_c -q "$ENV_FILE" "$TARGET:$REMOTE_DIR/deploy/compose/.env"
+ssh_c "$TARGET" "chmod 600 '$REMOTE_DIR/deploy/compose/.env'"
+
+log "Remote bootstrap (noninteractive Docker + compose)"
+# shellcheck disable=SC2029
+REMOTE_ARGS="${EXTRA_REMOTE_ARGS[*]:-}"
+ssh_c "$TARGET" "cd '$REMOTE_DIR' && bash deploy/vps/remote-bootstrap.sh $REMOTE_ARGS"
+
+log "Done."
+PUBLIC_HOST="$(grep -E '^SYNTROPY_PUBLIC_HOST=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+PUBLIC_HOST="${PUBLIC_HOST:-$TARGET}"
+PUBLIC_HOST="${PUBLIC_HOST#*@}"
+echo "  App:     http://${PUBLIC_HOST}/"
+echo "  Health:  http://${PUBLIC_HOST}/healthz"
+echo "  Next:    Get started → create org (DB inventory only)"
+echo "  Re-run:  $0 $TARGET"

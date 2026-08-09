@@ -147,7 +147,47 @@
     line-height: 1.5;
   }
 
+  /* Buttons / links keep a focus ring; form fields use their own underline focus. */
   :focus-visible {
     @apply outline-none ring-2 ring-ring ring-offset-2 ring-offset-background;
+  }
+
+  :where(
+    input,
+    textarea,
+    select,
+    [data-slot="input"],
+    [data-slot="textarea"],
+    [role="textbox"],
+    [contenteditable="true"]
+  ):focus-visible {
+    @apply ring-0 ring-offset-0 outline-none;
+  }
+}
+
+/* A4 voucher batch print (owner agents page) */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  #voucher-print-area,
+  #voucher-print-area * {
+    visibility: visible !important;
+  }
+
+  #voucher-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 12mm;
+    background: white !important;
+    color: black !important;
+  }
+
+  @page {
+    size: A4;
+    margin: 10mm;
   }
 }

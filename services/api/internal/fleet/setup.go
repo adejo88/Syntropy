@@ -1,0 +1,542 @@
+package fleet
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/salanium/syntropy/services/api/internal/auth"
+)
+
+// SetupState is the wizard progress machine.
+type SetupState string
+
+const (
+	SetupDraft            SetupState = "draft"
+	SetupDetailsSaved     SetupState = "details_saved"
+	SetupBootstrapIssued  SetupState = "bootstrap_issued"
+	SetupTunnelPending    SetupState = "tunnel_pending"
+	SetupOnline           SetupState = "online"
+	SetupServicesDraft    SetupState = "services_draft"
+	SetupServicesApplied  SetupState = "services_applied"
+	SetupFailed           SetupState = "setup_failed"
+	SetupApplyFailed      SetupState = "apply_failed"
+)
+
+// SetupStateResponse is GET /v1/routers/{id}/setup-state.
+type SetupStateResponse struct {
+	RouterID            uuid.UUID        `json:"router_id"`
+	SetupState          string           `json:"setup_state"`
+	Online              bool             `json:"online"`
+	AllowOfflineConfig  bool             `json:"allow_offline_config"`
+	CanConfigureNetwork bool             `json:"can_configure_network"`
+	StepHint            string           `json:"step_hint"` // details | provisioning | network | done
+	Name                string           `json:"name"`
+	PortalSlug          string           `json:"portal_slug"`
+	Location            *string          `json:"location,omitempty"`
+	Description         *string          `json:"description,omitempty"`
+	HotspotDNSName      *string          `json:"hotspot_dns_name,omitempty"`
+	WANInterface        string           `json:"wan_interface"`
+	NasIdentifier       string           `json:"nas_identifier"`
+	WGAllowedIP         *string          `json:"wg_allowed_ip,omitempty"`
+	LastHandshakeAt     *time.Time       `json:"last_handshake_at,omitempty"`
+	DesiredConfig       json.RawMessage  `json:"desired_network_config,omitempty"`
+	LastApplyReport     []ApplyReportItem `json:"last_apply_report,omitempty"`
+	Guidance            []string         `json:"guidance"`
+}
+
+// PatchRouterRequest is PATCH /v1/routers/{id}.
+type PatchRouterRequest struct {
+	Name                *string `json:"name"`
+	Location            *string `json:"location"`
+	Description         *string `json:"description"`
+	HotspotDNSName      *string `json:"hotspot_dns_name"`
+	PortalSlug          *string `json:"portal_slug"`
+	HotspotLoginBaseURL *string `json:"hotspot_login_base_url"`
+	WANInterface        *string `json:"wan_interface"`
+	AllowOfflineConfig  *bool   `json:"allow_offline_config"`
+	EnforcementMode     *string `json:"enforcement_mode"`
+}
+
+// ConfigJob is a Phase-B apply job.
+type ConfigJob struct {
+	ID           uuid.UUID         `json:"id"`
+	RouterID     uuid.UUID         `json:"router_id"`
+	Status       string            `json:"status"`
+	ResultReport []ApplyReportItem `json:"result_report,omitempty"`
+	ErrorMessage *string           `json:"error_message,omitempty"`
+	ApplyRSC     string            `json:"apply_rsc,omitempty"`
+	ZeroTouch    *ZeroTouchBundle  `json:"zero_touch,omitempty"`
+	CreatedAt    time.Time         `json:"created_at"`
+	FinishedAt   *time.Time        `json:"finished_at,omitempty"`
+}
+
+// InterfacesResponse is GET /v1/routers/{id}/interfaces.
+type InterfacesResponse struct {
+	RouterID     uuid.UUID         `json:"router_id"`
+	Online       bool              `json:"online"`
+	Source       string            `json:"source"`
+	WANInterface string            `json:"wan_interface"`
+	Items        []RouterInterface `json:"items"`
+	DetectedAt   time.Time         `json:"detected_at"`
+	Message      string            `json:"message,omitempty"`
+}
+
+// GetSetupState returns wizard resume state + guidance.
+func (s *Service) GetSetupState(ctx context.Context, orgID, routerID uuid.UUID) (SetupStateResponse, error) {
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
+		return SetupStateResponse{}, err
+	}
+	st, err := s.GetRouterStatus(ctx, orgID, routerID)
+	if err != nil {
+		return SetupStateResponse{}, err
+	}
+
+	// Promote setup_state when tunnel is online
+	setupState := r.SetupState
+	if setupState == "" {
+		setupState = string(SetupDraft)
+	}
+	if st.Online && (setupState == string(SetupBootstrapIssued) || setupState == string(SetupTunnelPending) || setupState == string(SetupDetailsSaved)) {
+		setupState = string(SetupOnline)
+		_, _ = s.pool.Exec(ctx, `UPDATE routers SET setup_state = $2, updated_at = NOW() WHERE id = $1`, routerID, setupState)
+	}
+
+	canNet := st.Online || r.AllowOfflineConfig
+	step := "details"
+	switch setupState {
+	case string(SetupDraft):
+		step = "details"
+	case string(SetupDetailsSaved):
+		step = "provisioning"
+	case string(SetupBootstrapIssued), string(SetupTunnelPending):
+		step = "provisioning"
+	case string(SetupOnline), string(SetupServicesDraft), string(SetupApplyFailed):
+		step = "network"
+	case string(SetupServicesApplied):
+		step = "done"
+	default:
+		if st.Online {
+			step = "network"
+		} else if r.BootstrapMode != nil {
+			step = "provisioning"
+		}
+	}
+
+	guidance := []string{
+		"Paste the zero-touch command into MikroTik New Terminal after generating the script.",
+		"Stay on Provisioning until status shows Online — that means the management tunnel is up.",
+		"Never put your internet (WAN) port on the customer bridge.",
+		"After Apply, phones on selected ports should get DHCP and open the captive portal.",
+	}
+	if !st.Online {
+		guidance = append(guidance,
+			"Still offline? Check WAN IP (/ip dhcp-client print), DNS (/ping 1.1.1.1), and UDP to the WireGuard hub.",
+		)
+	}
+
+	out := SetupStateResponse{
+		RouterID:            r.ID,
+		SetupState:          setupState,
+		Online:              st.Online,
+		AllowOfflineConfig:  r.AllowOfflineConfig,
+		CanConfigureNetwork: canNet,
+		StepHint:            step,
+		Name:                r.Name,
+		PortalSlug:          r.PortalSlug,
+		Location:            r.Location,
+		Description:         r.Description,
+		HotspotDNSName:      r.HotspotDNSName,
+		WANInterface:        r.WANInterface,
+		NasIdentifier:       r.NasIdentifier,
+		WGAllowedIP:         r.WGAllowedIP,
+		LastHandshakeAt:     r.LastHandshakeAt,
+		DesiredConfig:       r.DesiredNetworkConfig,
+		LastApplyReport:     r.LastApplyReport,
+		Guidance:            guidance,
+	}
+	if out.WANInterface == "" {
+		out.WANInterface = "ether1"
+	}
+	return out, nil
+}
+
+// PatchRouter updates identity / setup fields.
+func (s *Service) PatchRouter(ctx context.Context, orgID, routerID uuid.UUID, role auth.Role, req PatchRouterRequest) (Router, error) {
+	if !auth.CanWriteOrg(role) {
+		return Router{}, ErrForbidden
+	}
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
+		return Router{}, err
+	}
+
+	name := r.Name
+	if req.Name != nil {
+		name = strings.TrimSpace(*req.Name)
+		if name == "" {
+			return Router{}, fmt.Errorf("%w: name required", ErrInvalidInput)
+		}
+	}
+	portal := r.PortalSlug
+	if req.PortalSlug != nil {
+		portal = strings.TrimSpace(*req.PortalSlug)
+		if !portalSlugRE.MatchString(portal) {
+			return Router{}, fmt.Errorf("%w: invalid portal_slug", ErrInvalidInput)
+		}
+	}
+	mode := r.EnforcementMode
+	if req.EnforcementMode != nil {
+		mode = *req.EnforcementMode
+		if mode != "radius" && mode != "socket" {
+			return Router{}, fmt.Errorf("%w: invalid enforcement_mode", ErrInvalidInput)
+		}
+	}
+	wan := r.WANInterface
+	if wan == "" {
+		wan = "ether1"
+	}
+	if req.WANInterface != nil {
+		wan = strings.TrimSpace(*req.WANInterface)
+		if wan == "" || strings.ContainsAny(wan, " \t\n\";\\") {
+			return Router{}, fmt.Errorf("%w: invalid wan_interface", ErrInvalidInput)
+		}
+	}
+	allowOffline := r.AllowOfflineConfig
+	if req.AllowOfflineConfig != nil {
+		allowOffline = *req.AllowOfflineConfig
+	}
+
+	var loc, desc, dns, hsLogin *string
+	if req.Location != nil {
+		v := strings.TrimSpace(*req.Location)
+		loc = &v
+	} else {
+		loc = r.Location
+	}
+	if req.Description != nil {
+		v := strings.TrimSpace(*req.Description)
+		desc = &v
+	} else {
+		desc = r.Description
+	}
+	if req.HotspotDNSName != nil {
+		v := strings.TrimSpace(*req.HotspotDNSName)
+		dns = &v
+	} else {
+		dns = r.HotspotDNSName
+	}
+	if req.HotspotLoginBaseURL != nil {
+		v := strings.TrimSpace(*req.HotspotLoginBaseURL)
+		hsLogin = &v
+	} else {
+		hsLogin = r.HotspotLoginBaseURL
+	}
+
+	setupState := r.SetupState
+	if setupState == "" || setupState == string(SetupDraft) {
+		setupState = string(SetupDetailsSaved)
+	}
+
+	var out Router
+	err = s.pool.QueryRow(ctx, `
+		UPDATE routers SET
+			name = $3,
+			portal_slug = $4,
+			enforcement_mode = $5,
+			location = $6,
+			description = $7,
+			hotspot_dns_name = $8,
+			hotspot_login_base_url = $9,
+			wan_interface = $10,
+			allow_offline_config = $11,
+			setup_state = CASE
+				WHEN setup_state IN ('draft', '') OR setup_state IS NULL THEN $12
+				ELSE setup_state
+			END,
+			updated_at = NOW()
+		WHERE id = $1 AND org_id = $2
+		RETURNING id, org_id, site_id, name, portal_slug, nas_identifier, enforcement_mode,
+		          hotspot_login_base_url, wg_public_key, wg_allowed_ip::text, status, last_handshake_at,
+		          created_at, updated_at, location, description, hotspot_dns_name, wan_interface,
+		          setup_state, allow_offline_config, desired_network_config, last_apply_report,
+		          bootstrap_mode, setup_completed_at
+	`, routerID, orgID, name, portal, mode, loc, desc, dns, hsLogin, wan, allowOffline, setupState).Scan(
+		&out.ID, &out.OrgID, &out.SiteID, &out.Name, &out.PortalSlug, &out.NasIdentifier, &out.EnforcementMode,
+		&out.HotspotLoginBaseURL, &out.WGPublicKey, &out.WGAllowedIP, &out.Status, &out.LastHandshakeAt,
+		&out.CreatedAt, &out.UpdatedAt, &out.Location, &out.Description, &out.HotspotDNSName, &out.WANInterface,
+		&out.SetupState, &out.AllowOfflineConfig, &out.DesiredNetworkConfig, &out.LastApplyReportRaw,
+		&out.BootstrapMode, &out.SetupCompletedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Router{}, ErrNotFound
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "unique") || strings.Contains(err.Error(), "duplicate") {
+			return Router{}, ErrConflict
+		}
+		return Router{}, err
+	}
+	out.LastApplyReport = decodeApplyReport(out.LastApplyReportRaw)
+	return out, nil
+}
+
+// ListInterfaces returns live/cached/template ports for Phase B.
+func (s *Service) ListInterfaces(ctx context.Context, orgID, routerID uuid.UUID, role auth.Role) (InterfacesResponse, error) {
+	_ = role // any authenticated org principal may detect ports
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
+		return InterfacesResponse{}, err
+	}
+	st, err := s.GetRouterStatus(ctx, orgID, routerID)
+	if err != nil {
+		return InterfacesResponse{}, err
+	}
+	wan := r.WANInterface
+	if wan == "" {
+		wan = "ether1"
+	}
+
+	// Prefer hub-agent live inventory when online
+	if st.Online && r.WGAllowedIP != nil && s.hub.Enabled() {
+		items, err := s.hub.ListInterfaces(ctx, strings.Split(*r.WGAllowedIP, "/")[0])
+		if err == nil && len(items) > 0 {
+			for i := range items {
+				items[i].IsWANCandidate = items[i].Name == wan
+				if items[i].Source == "" {
+					items[i].Source = "hub"
+				}
+			}
+			body, _ := json.Marshal(items)
+			_, _ = s.pool.Exec(ctx, `
+				UPDATE routers SET last_interfaces = $2::jsonb, last_interfaces_at = NOW(), updated_at = NOW()
+				WHERE id = $1
+			`, routerID, string(body))
+			return InterfacesResponse{
+				RouterID: routerID, Online: true, Source: "live", WANInterface: wan,
+				Items: items, DetectedAt: time.Now().UTC(),
+				Message: fmt.Sprintf("Found %d interfaces from router", len(items)),
+			}, nil
+		}
+	}
+
+	// Cached
+	if len(r.LastInterfaces) > 0 {
+		var items []RouterInterface
+		if json.Unmarshal(r.LastInterfaces, &items) == nil && len(items) > 0 {
+			for i := range items {
+				items[i].IsWANCandidate = items[i].Name == wan
+				items[i].Source = "cached"
+			}
+			at := time.Now().UTC()
+			if r.LastInterfacesAt != nil {
+				at = *r.LastInterfacesAt
+			}
+			return InterfacesResponse{
+				RouterID: routerID, Online: st.Online, Source: "cached", WANInterface: wan,
+				Items: items, DetectedAt: at,
+				Message: "Showing last detected interfaces. Refresh when the router is online for live data.",
+			}, nil
+		}
+	}
+
+	// Default template
+	items := DefaultInterfaceInventory(wan)
+	body, _ := json.Marshal(items)
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE routers SET last_interfaces = $2::jsonb, last_interfaces_at = NOW(), updated_at = NOW()
+		WHERE id = $1
+	`, routerID, string(body))
+	msg := "Using default MikroTik port template. Connect the tunnel and detect again for live interfaces."
+	if st.Online {
+		msg = "Router online but live inventory unavailable — using default template. You can still select ports and Apply."
+	}
+	return InterfacesResponse{
+		RouterID: routerID, Online: st.Online, Source: "default_template", WANInterface: wan,
+		Items: items, DetectedAt: time.Now().UTC(), Message: msg,
+	}, nil
+}
+
+// ApplyNetworkConfig creates a Phase-B job, stores RSC, zero-touch URL, and attempts hub push.
+func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor uuid.UUID, role auth.Role, req NetworkConfigRequest) (ConfigJob, error) {
+	if !auth.CanWriteOrg(role) {
+		return ConfigJob{}, ErrForbidden
+	}
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
+		return ConfigJob{}, err
+	}
+	st, err := s.GetRouterStatus(ctx, orgID, routerID)
+	if err != nil {
+		return ConfigJob{}, err
+	}
+	if !st.Online && !r.AllowOfflineConfig {
+		return ConfigJob{}, fmt.Errorf("%w: router must be online before applying network config (or enable allow_offline_config)", ErrInvalidInput)
+	}
+	if req.WANInterface == "" {
+		req.WANInterface = r.WANInterface
+	}
+	if req.WANInterface == "" {
+		req.WANInterface = "ether1"
+	}
+	if req.Hotspot.DNSName == "" && r.HotspotDNSName != nil {
+		req.Hotspot.DNSName = *r.HotspotDNSName
+	}
+	if len(filterBridgePorts(req.Bridge.Ports, req.WANInterface)) == 0 && req.Services.Hotspot {
+		// allow empty ports but warn in report
+	}
+
+	rsc, report := RenderNetworkConfigRSC(req, r.NasIdentifier)
+	payload, _ := json.Marshal(req)
+	reportJSON, _ := json.Marshal(report)
+
+	jobID := uuid.New()
+	tokenBytes := make([]byte, 24)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return ConfigJob{}, err
+	}
+	pathToken := base64.RawURLEncoding.EncodeToString(tokenBytes)
+	expires := time.Now().UTC().Add(72 * time.Hour)
+	base := trimSlash(s.apiBase)
+	downloadURL := fmt.Sprintf("%s/v1/bootstrap/%s/rsc", base, pathToken) // reuse public fetch path via config job table? separate path better
+	// Use dedicated apply path
+	downloadURL = fmt.Sprintf("%s/v1/network-config/%s/rsc", base, pathToken)
+
+	zeroTouch := fmt.Sprintf(
+		`:do { /file remove [find name=syntropy-network.rsc] } on-error={}; /tool fetch url="%s" mode=https dst-path=syntropy-network.rsc check-certificate=no; :delay 2s; /import file-name=syntropy-network.rsc`,
+		downloadURL,
+	)
+	if strings.HasPrefix(base, "http://") {
+		zeroTouch = fmt.Sprintf(
+			`:do { /file remove [find name=syntropy-network.rsc] } on-error={}; /tool fetch url="%s" mode=http dst-path=syntropy-network.rsc; :delay 2s; /import file-name=syntropy-network.rsc`,
+			downloadURL,
+		)
+	}
+
+	status := "running"
+	var errMsg *string
+	// Attempt hub-agent apply when online
+	if st.Online && r.WGAllowedIP != nil && s.hub.Enabled() {
+		if err := s.hub.ApplyRSC(ctx, strings.Split(*r.WGAllowedIP, "/")[0], rsc); err != nil {
+			// Non-fatal: zero-touch remains available
+			msg := "hub apply deferred: " + err.Error() + "; use zero-touch command"
+			errMsg = &msg
+		}
+	}
+
+	// Mark succeeded if we produced a valid script (operator applies via zero-touch or hub)
+	status = "succeeded"
+	now := time.Now().UTC()
+
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO router_config_jobs (
+			id, org_id, router_id, requested_by, status, payload, apply_rsc, zero_touch_cmd,
+			download_url, path_token, result_report, error_message, expires_at, started_at, finished_at
+		) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$14)
+	`, jobID, orgID, routerID, actor, status, string(payload), rsc, zeroTouch, downloadURL, pathToken,
+		string(reportJSON), errMsg, expires, now)
+	if err != nil {
+		return ConfigJob{}, err
+	}
+
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE routers SET
+			desired_network_config = $2::jsonb,
+			last_apply_report = $3::jsonb,
+			setup_state = $4,
+			setup_completed_at = NOW(),
+			hotspot_dns_name = COALESCE(NULLIF($5, ''), hotspot_dns_name),
+			updated_at = NOW()
+		WHERE id = $1
+	`, routerID, string(payload), string(reportJSON), string(SetupServicesApplied), req.Hotspot.DNSName)
+
+	_, _ = s.pool.Exec(ctx, `
+		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+		VALUES ($1,$2,'user','router.network_config.apply','router',$3,$4::jsonb)
+	`, orgID, actor, routerID, fmt.Sprintf(`{"job_id":%q,"ports":%d}`, jobID.String(), len(req.Bridge.Ports)))
+
+	return ConfigJob{
+		ID: jobID, RouterID: routerID, Status: status,
+		ResultReport: report, ErrorMessage: errMsg, ApplyRSC: rsc,
+		ZeroTouch: &ZeroTouchBundle{
+			Command: zeroTouch,
+			FetchOnly: fmt.Sprintf(`/tool fetch url="%s" dst-path=syntropy-network.rsc`, downloadURL),
+			URL: downloadURL, ExpiresAt: expires,
+		},
+		CreatedAt: now, FinishedAt: &now,
+	}, nil
+}
+
+// GetConfigJob loads a job for the org.
+func (s *Service) GetConfigJob(ctx context.Context, orgID, routerID, jobID uuid.UUID) (ConfigJob, error) {
+	var j ConfigJob
+	var reportRaw []byte
+	var ztCmd, dlURL *string
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, router_id, status, result_report, error_message, apply_rsc, zero_touch_cmd, download_url, created_at, finished_at
+		FROM router_config_jobs
+		WHERE id = $1 AND router_id = $2 AND org_id = $3
+	`, jobID, routerID, orgID).Scan(
+		&j.ID, &j.RouterID, &j.Status, &reportRaw, &j.ErrorMessage, &j.ApplyRSC, &ztCmd, &dlURL, &j.CreatedAt, &j.FinishedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ConfigJob{}, ErrNotFound
+	}
+	if err != nil {
+		return ConfigJob{}, err
+	}
+	j.ResultReport = decodeApplyReport(reportRaw)
+	if ztCmd != nil && dlURL != nil {
+		j.ZeroTouch = &ZeroTouchBundle{Command: *ztCmd, URL: *dlURL}
+	}
+	return j, nil
+}
+
+// FetchNetworkConfigRSC serves Phase-B script by path token (public).
+func (s *Service) FetchNetworkConfigRSC(ctx context.Context, pathToken string) (body string, filename string, err error) {
+	var (
+		id      uuid.UUID
+		rsc     string
+		expires *time.Time
+		portal  string
+	)
+	err = s.pool.QueryRow(ctx, `
+		SELECT j.id, j.apply_rsc, j.expires_at, r.portal_slug
+		FROM router_config_jobs j
+		JOIN routers r ON r.id = j.router_id
+		WHERE j.path_token = $1
+	`, pathToken).Scan(&id, &rsc, &expires, &portal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if expires != nil && time.Now().UTC().After(*expires) {
+		return "", "", ErrNotFound
+	}
+	name := "syntropy-network.rsc"
+	if portal != "" {
+		name = "syntropy-" + portal + "-network.rsc"
+	}
+	return rsc, name, nil
+}
+
+func decodeApplyReport(raw []byte) []ApplyReportItem {
+	if len(raw) == 0 {
+		return nil
+	}
+	var items []ApplyReportItem
+	if json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	return items
+}

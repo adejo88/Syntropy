@@ -2,9 +2,13 @@ package payments
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
+	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
 )
@@ -21,6 +26,7 @@ var (
 	ErrConflict     = errors.New("conflict")
 	ErrInvalidInput = errors.New("invalid input")
 	ErrNoPaystack   = errors.New("paystack not configured")
+	ErrNoProvider   = errors.New("payment provider not configured")
 )
 
 // Service creates payment intents and handles paid transitions.
@@ -30,6 +36,7 @@ type Service struct {
 	pkgs     *packages.Service
 	creds    *credentials.Service
 	paystack *paystack.Client
+	gateways gateway.Registry
 	portal   string
 }
 
@@ -38,10 +45,17 @@ func NewService(pool *pgxpool.Pool, fl *fleet.Service, pkgs *packages.Service, c
 	return &Service{pool: pool, fleet: fl, pkgs: pkgs, creds: creds, paystack: ps, portal: portalBase}
 }
 
+// WithGateways attaches multi-provider registry.
+func (s *Service) WithGateways(reg gateway.Registry) *Service {
+	s.gateways = reg
+	return s
+}
+
 // CreateIntentRequest is portal intent create.
 type CreateIntentRequest struct {
 	PackageID         uuid.UUID
 	RouterSlug        string
+	Provider          string // paystack | monnify | opay
 	ChannelPreference string
 	Phone             string
 	Email             string
@@ -56,9 +70,12 @@ type IntentView struct {
 	Status             string          `json:"status"`
 	AmountKobo         int64           `json:"amount_kobo"`
 	Currency           string          `json:"currency"`
-	PaystackReference  string          `json:"paystack_reference"`
+	Provider           string          `json:"provider,omitempty"`
+	ProviderReference  string          `json:"provider_reference,omitempty"`
+	PaystackReference  string          `json:"paystack_reference"` // legacy alias
 	PackageSnapshot    json.RawMessage `json:"package_snapshot"`
 	AuthorizationURL   string          `json:"authorization_url,omitempty"`
+	CheckoutURL        string          `json:"checkout_url,omitempty"`
 	AccessCode         string          `json:"access_code,omitempty"`
 	PublicKey          string          `json:"public_key,omitempty"`
 	ExpiresAt          time.Time       `json:"payment_intent_expires_at"`
@@ -74,7 +91,49 @@ type HotspotLogin struct {
 	LinkLogin string `json:"link_login,omitempty"`
 }
 
-// CreateIntent freezes package snapshot and initializes Paystack.
+// RecentPayment is a compact dashboard row.
+type RecentPayment struct {
+	ID          uuid.UUID `json:"id"`
+	Status      string    `json:"status"`
+	AmountKobo  int64     `json:"amount_kobo"`
+	Currency    string    `json:"currency"`
+	Provider    string    `json:"provider"`
+	PackageName string    `json:"package_name"`
+	Phone       *string   `json:"phone,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	PaidAt      *time.Time `json:"paid_at,omitempty"`
+}
+
+// ListRecentPayments returns latest payment intents for an org.
+func (s *Service) ListRecentPayments(ctx context.Context, orgID uuid.UUID, limit int) ([]RecentPayment, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 15
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, status, amount_kobo, currency, COALESCE(provider,'paystack'),
+		       COALESCE(package_snapshot->>'name',''), phone, created_at, paid_at
+		FROM payment_intents
+		WHERE org_id = $1
+		ORDER BY created_at DESC
+		LIMIT $2
+	`, orgID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RecentPayment
+	for rows.Next() {
+		var p RecentPayment
+		if err := rows.Scan(&p.ID, &p.Status, &p.AmountKobo, &p.Currency, &p.Provider,
+			&p.PackageName, &p.Phone, &p.CreatedAt, &p.PaidAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// CreateIntent freezes package snapshot and initializes selected payment provider.
 func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (IntentView, error) {
 	if req.PackageID == uuid.Nil || req.RouterSlug == "" {
 		return IntentView{}, ErrInvalidInput
@@ -91,20 +150,46 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 		return IntentView{}, ErrInvalidInput
 	}
 
+	// Provider-agnostic: pick requested gateway, else first enabled org plugin (Strategy via Registry).
+	provider := strings.TrimSpace(req.Provider)
+	if provider == "" {
+		if s.creds != nil {
+			if enabled, e := s.creds.ListEnabledProvidersForOrg(ctx, rt.OrgID); e == nil && len(enabled) > 0 {
+				provider = enabled[0].Provider
+			}
+		}
+		if provider == "" {
+			provider = gateway.Paystack
+		}
+	}
+	if provider != gateway.Paystack && provider != gateway.Monnify && provider != gateway.Opay {
+		return IntentView{}, ErrInvalidInput
+	}
+
 	// Idempotency
 	if req.IdempotencyKey != "" {
 		var existing IntentView
+		var prov, pref string
 		err := s.pool.QueryRow(ctx, `
-			SELECT id, status, amount_kobo, currency, paystack_reference, package_snapshot,
+			SELECT id, status, amount_kobo, currency, paystack_reference,
+			       COALESCE(provider,'paystack'), COALESCE(provider_reference, paystack_reference),
+			       package_snapshot,
 			       COALESCE(authorization_url,''), COALESCE(access_code,''), payment_intent_expires_at
 			FROM payment_intents WHERE org_id = $1 AND idempotency_key = $2
 		`, rt.OrgID, req.IdempotencyKey).Scan(
 			&existing.ID, &existing.Status, &existing.AmountKobo, &existing.Currency, &existing.PaystackReference,
+			&prov, &pref,
 			&existing.PackageSnapshot, &existing.AuthorizationURL, &existing.AccessCode, &existing.ExpiresAt,
 		)
 		if err == nil {
-			pub, _ := s.creds.GetPaystack(ctx, rt.OrgID)
-			existing.PublicKey = pub.PublicKey
+			existing.Provider = prov
+			existing.ProviderReference = pref
+			existing.CheckoutURL = existing.AuthorizationURL
+			if prov == gateway.Paystack {
+				if pub, e := s.creds.GetPaystack(ctx, rt.OrgID); e == nil {
+					existing.PublicKey = pub.PublicKey
+				}
+			}
 			return existing, nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -112,24 +197,18 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 		}
 	}
 
-	secret, err := s.creds.DecryptPaystackSecret(ctx, rt.OrgID)
+	creds, err := s.creds.DecryptProvider(ctx, rt.OrgID, provider)
 	if err != nil {
-		return IntentView{}, ErrNoPaystack
-	}
-	pub, err := s.creds.GetPaystack(ctx, rt.OrgID)
-	if err != nil {
-		return IntentView{}, ErrNoPaystack
+		if provider == gateway.Paystack {
+			return IntentView{}, ErrNoPaystack
+		}
+		return IntentView{}, ErrNoProvider
 	}
 
 	snapMap := map[string]any{
-		"id":           pkg.ID,
-		"name":         pkg.Name,
-		"service_type": pkg.ServiceType,
-		"price_kobo":   pkg.PriceKobo,
-		"duration_sec": pkg.DurationSec,
-		"data_bytes":   pkg.DataBytes,
-		"rate_limit":   pkg.RateLimit,
-		"shared_users": pkg.SharedUsers,
+		"id": pkg.ID, "name": pkg.Name, "service_type": pkg.ServiceType,
+		"price_kobo": pkg.PriceKobo, "duration_sec": pkg.DurationSec,
+		"data_bytes": pkg.DataBytes, "rate_limit": pkg.RateLimit, "shared_users": pkg.SharedUsers,
 	}
 	if pkg.FramedPool != nil && *pkg.FramedPool != "" {
 		snapMap["framed_pool"] = *pkg.FramedPool
@@ -142,36 +221,79 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 		email = "customer+" + ref + "@portal.syntropy.local"
 	}
 
-	init, err := s.paystack.Initialize(ctx, secret, paystack.InitRequest{
-		Email:     email,
-		Amount:    pkg.PriceKobo,
-		Reference: ref,
-		Callback:  s.portal + "/p/" + req.RouterSlug + "/return",
-		Metadata: map[string]any{
-			"router_slug": req.RouterSlug,
-			"package_id":  pkg.ID.String(),
-		},
-	})
-	if err != nil {
-		return IntentView{}, err
+	var init gateway.InitResult
+	gw := s.gateways.Get(provider)
+	if gw == nil && provider == gateway.Paystack && s.paystack != nil {
+		// Fallback path
+		initRes, err := s.paystack.Initialize(ctx, creds.SecretKey, paystack.InitRequest{
+			Email: email, Amount: pkg.PriceKobo, Reference: ref,
+			Callback: s.portal + "/p/" + req.RouterSlug + "/intent-return",
+			Metadata: map[string]any{"router_slug": req.RouterSlug, "package_id": pkg.ID.String()},
+		})
+		if err != nil {
+			return IntentView{}, err
+		}
+		init = gateway.InitResult{
+			CheckoutURL: initRes.AuthorizationURL, ProviderReference: initRes.Reference, AccessCode: initRes.AccessCode,
+		}
+	} else if gw == nil {
+		return IntentView{}, ErrNoProvider
+	} else {
+		init, err = gw.Initialize(ctx, creds, gateway.InitRequest{
+			Email: email, AmountKobo: pkg.PriceKobo, Reference: ref,
+			CallbackURL: s.portal + "/p/" + req.RouterSlug + "/intent-return",
+			Phone: req.Phone, CustomerName: "Customer",
+			ContractCode: creds.ContractCode,
+			Metadata: map[string]any{
+				"router_slug": req.RouterSlug, "package_id": pkg.ID.String(), "provider": provider,
+			},
+		})
+		if err != nil {
+			return IntentView{}, err
+		}
+	}
+	if init.ProviderReference == "" {
+		init.ProviderReference = ref
 	}
 
-	// grace TTL from org default 3600s
+	meta, _ := json.Marshal(init.Metadata)
+	if len(meta) == 0 {
+		meta = []byte("{}")
+	}
+
 	expires := time.Now().UTC().Add(time.Hour)
 	var id uuid.UUID
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO payment_intents (
 			org_id, router_id, package_id, amount_kobo, package_snapshot, phone, email,
-			paystack_reference, status, channel_preference, payment_intent_expires_at,
+			paystack_reference, provider, provider_reference, provider_metadata,
+			status, channel_preference, payment_intent_expires_at,
 			idempotency_key, access_code, authorization_url
 		) VALUES (
-			$1,$2,$3,$4,$5,$6,$7,$8,'awaiting_customer_payment',$9,$10,$11,$12,$13
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,
+			'awaiting_customer_payment',$12,$13,$14,$15,$16
 		) RETURNING id
 	`, rt.OrgID, rt.ID, pkg.ID, pkg.PriceKobo, snap, nullStr(req.Phone), nullStr(req.Email),
-		ref, nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey), init.AccessCode, init.AuthorizationURL,
+		init.ProviderReference, provider, init.ProviderReference, string(meta),
+		nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey), init.AccessCode, init.CheckoutURL,
 	).Scan(&id)
 	if err != nil {
-		return IntentView{}, err
+		// Fallback insert without new columns if migration not applied
+		err = s.pool.QueryRow(ctx, `
+			INSERT INTO payment_intents (
+				org_id, router_id, package_id, amount_kobo, package_snapshot, phone, email,
+				paystack_reference, status, channel_preference, payment_intent_expires_at,
+				idempotency_key, access_code, authorization_url
+			) VALUES (
+				$1,$2,$3,$4,$5,$6,$7,$8,'awaiting_customer_payment',$9,$10,$11,$12,$13
+			) RETURNING id
+		`, rt.OrgID, rt.ID, pkg.ID, pkg.PriceKobo, snap, nullStr(req.Phone), nullStr(req.Email),
+			init.ProviderReference, nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey),
+			init.AccessCode, init.CheckoutURL,
+		).Scan(&id)
+		if err != nil {
+			return IntentView{}, err
+		}
 	}
 
 	return IntentView{
@@ -179,11 +301,14 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 		Status:            "awaiting_customer_payment",
 		AmountKobo:        pkg.PriceKobo,
 		Currency:          "NGN",
-		PaystackReference: ref,
+		Provider:          provider,
+		ProviderReference: init.ProviderReference,
+		PaystackReference: init.ProviderReference,
 		PackageSnapshot:   snap,
-		AuthorizationURL:  init.AuthorizationURL,
+		AuthorizationURL:  init.CheckoutURL,
+		CheckoutURL:       init.CheckoutURL,
 		AccessCode:        init.AccessCode,
-		PublicKey:         pub.PublicKey,
+		PublicKey:         creds.PublicKey,
 		ExpiresAt:         expires,
 	}, nil
 }
@@ -192,22 +317,46 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 func (s *Service) GetIntent(ctx context.Context, intentID uuid.UUID) (IntentView, error) {
 	var v IntentView
 	var orgID uuid.UUID
+	var prov, pref string
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, org_id, status, amount_kobo, currency, paystack_reference, package_snapshot,
+		SELECT id, org_id, status, amount_kobo, currency, paystack_reference,
+		       COALESCE(provider,'paystack'), COALESCE(provider_reference, paystack_reference),
+		       package_snapshot,
 		       COALESCE(authorization_url,''), COALESCE(access_code,''), payment_intent_expires_at
 		FROM payment_intents WHERE id = $1
 	`, intentID).Scan(
-		&v.ID, &orgID, &v.Status, &v.AmountKobo, &v.Currency, &v.PaystackReference, &v.PackageSnapshot,
-		&v.AuthorizationURL, &v.AccessCode, &v.ExpiresAt,
+		&v.ID, &orgID, &v.Status, &v.AmountKobo, &v.Currency, &v.PaystackReference,
+		&prov, &pref,
+		&v.PackageSnapshot, &v.AuthorizationURL, &v.AccessCode, &v.ExpiresAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return IntentView{}, ErrNotFound
 	}
 	if err != nil {
-		return IntentView{}, err
+		// Fallback without multi-provider columns
+		err = s.pool.QueryRow(ctx, `
+			SELECT id, org_id, status, amount_kobo, currency, paystack_reference, package_snapshot,
+			       COALESCE(authorization_url,''), COALESCE(access_code,''), payment_intent_expires_at
+			FROM payment_intents WHERE id = $1
+		`, intentID).Scan(
+			&v.ID, &orgID, &v.Status, &v.AmountKobo, &v.Currency, &v.PaystackReference, &v.PackageSnapshot,
+			&v.AuthorizationURL, &v.AccessCode, &v.ExpiresAt,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return IntentView{}, ErrNotFound
+		}
+		if err != nil {
+			return IntentView{}, err
+		}
+		prov, pref = gateway.Paystack, v.PaystackReference
 	}
-	if pub, err := s.creds.GetPaystack(ctx, orgID); err == nil {
-		v.PublicKey = pub.PublicKey
+	v.Provider = prov
+	v.ProviderReference = pref
+	v.CheckoutURL = v.AuthorizationURL
+	if prov == gateway.Paystack {
+		if pub, e := s.creds.GetPaystack(ctx, orgID); e == nil {
+			v.PublicKey = pub.PublicKey
+		}
 	}
 
 	// Attach entitlement + optional hotspot login if fulfilled
@@ -227,8 +376,51 @@ func (s *Service) GetIntent(ctx context.Context, intentID uuid.UUID) (IntentView
 	return v, nil
 }
 
-// MarkPaidFromWebhook inserts payment idempotently and enqueues provision.
+// MarkPaidFromWebhook is the Paystack-compatible path (numeric transaction id).
 func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, reference string, txID int64, amountKobo int64, channel string, raw json.RawMessage) error {
+	return s.MarkPaid(ctx, orgID, MarkPaidInput{
+		Provider:          gateway.Paystack,
+		Reference:         reference,
+		ProviderTxID:      strconv.FormatInt(txID, 10),
+		NumericTxID:       txID,
+		AmountKobo:        amountKobo,
+		Channel:           channel,
+		Raw:               raw,
+	})
+}
+
+// MarkPaidInput is provider-agnostic paid fulfillment.
+type MarkPaidInput struct {
+	Provider     string
+	Reference    string
+	ProviderTxID string
+	NumericTxID  int64 // legacy payments.paystack_transaction_id
+	AmountKobo   int64
+	Channel      string
+	Raw          json.RawMessage
+}
+
+// MarkPaid inserts payment idempotently and enqueues provision for any gateway.
+func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInput) error {
+	if in.Reference == "" {
+		return ErrInvalidInput
+	}
+	if in.Provider == "" {
+		in.Provider = gateway.Paystack
+	}
+	txID := in.NumericTxID
+	if txID == 0 {
+		if n, err := strconv.ParseInt(in.ProviderTxID, 10, 64); err == nil && n > 0 {
+			txID = n
+		} else {
+			txID = syntheticNumericTxID(in.Provider, firstNonEmpty(in.ProviderTxID, in.Reference))
+		}
+	}
+	providerTx := in.ProviderTxID
+	if providerTx == "" {
+		providerTx = strconv.FormatInt(txID, 10)
+	}
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -241,11 +433,26 @@ func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, refe
 	var snap json.RawMessage
 	var routerID uuid.UUID
 	var phone *string
+	// Match multi-provider reference first, then legacy paystack_reference
 	err = tx.QueryRow(ctx, `
 		SELECT id, status, amount_kobo, package_snapshot, router_id, phone
-		FROM payment_intents WHERE org_id = $1 AND paystack_reference = $2
+		FROM payment_intents
+		WHERE org_id = $1 AND (
+			provider_reference = $2
+			OR paystack_reference = $2
+		)
+		ORDER BY CASE WHEN provider_reference = $2 THEN 0 ELSE 1 END
+		LIMIT 1
 		FOR UPDATE
-	`, orgID, reference).Scan(&intentID, &status, &amount, &snap, &routerID, &phone)
+	`, orgID, in.Reference).Scan(&intentID, &status, &amount, &snap, &routerID, &phone)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Migration may not have provider_reference
+		err = tx.QueryRow(ctx, `
+			SELECT id, status, amount_kobo, package_snapshot, router_id, phone
+			FROM payment_intents WHERE org_id = $1 AND paystack_reference = $2
+			FOR UPDATE
+		`, orgID, in.Reference).Scan(&intentID, &status, &amount, &snap, &routerID, &phone)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -255,11 +462,7 @@ func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, refe
 
 	// Already paid path: ensure payment row exists
 	if status == "paid" || status == "fulfillment_pending" || status == "fulfilled" {
-		_, err = tx.Exec(ctx, `
-			INSERT INTO payments (org_id, intent_id, paystack_reference, paystack_transaction_id, amount_kobo, channel, paid_at, raw_event)
-			VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7)
-			ON CONFLICT (paystack_transaction_id) DO NOTHING
-		`, orgID, intentID, reference, txID, amountKobo, channel, raw)
+		_ = s.insertPaymentRow(ctx, tx, orgID, intentID, in.Reference, txID, amount, in.Channel, in.Raw, in.Provider, providerTx)
 		return tx.Commit(ctx)
 	}
 
@@ -283,16 +486,11 @@ func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, refe
 		}
 	}
 
-	if amountKobo > 0 && amountKobo != amount {
+	if in.AmountKobo > 0 && in.AmountKobo != amount {
 		return fmt.Errorf("%w: amount mismatch", ErrInvalidInput)
 	}
 
-	_, err = tx.Exec(ctx, `
-		INSERT INTO payments (org_id, intent_id, paystack_reference, paystack_transaction_id, amount_kobo, channel, paid_at, raw_event)
-		VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7)
-		ON CONFLICT (paystack_transaction_id) DO NOTHING
-	`, orgID, intentID, reference, txID, amount, channel, raw)
-	if err != nil {
+	if err := s.insertPaymentRow(ctx, tx, orgID, intentID, in.Reference, txID, amount, in.Channel, in.Raw, in.Provider, providerTx); err != nil {
 		return err
 	}
 
@@ -332,6 +530,10 @@ func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, refe
 		v := int64(db)
 		bytesLimit = &v
 	}
+	svcType := "hotspot"
+	if st, ok := m["service_type"].(string); ok && st != "" {
+		svcType = st
+	}
 
 	var entID uuid.UUID
 	err = tx.QueryRow(ctx, `
@@ -339,9 +541,9 @@ func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, refe
 			org_id, router_id, site_id, service_type, source, source_id, package_snapshot,
 			starts_at, expires_at, bytes_limit, status, phone, payment_intent_id
 		) VALUES (
-			$1,$2,$3,'hotspot','payment',$4,$5,$6,$7,$8,'pending_fulfillment',$9,$4
+			$1,$2,$3,$4,'payment',$5,$6,$7,$8,$9,'pending_fulfillment',$10,$5
 		) RETURNING id
-	`, orgID, routerID, siteID, intentID, snap, now, exp, bytesLimit, phone).Scan(&entID)
+	`, orgID, routerID, siteID, svcType, intentID, snap, now, exp, bytesLimit, phone).Scan(&entID)
 	if err != nil {
 		return err
 	}
@@ -364,7 +566,7 @@ func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, refe
 		smsPayload, _ := json.Marshal(map[string]string{
 			"phone":      *phone,
 			"event_type": "payment_receipt",
-			"body":       fmt.Sprintf("Syntropy: Payment received. Ref %s", reference),
+			"body":       fmt.Sprintf("Syntropy: Payment received. Ref %s", in.Reference),
 		})
 		_, _ = tx.Exec(ctx, `
 			INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload, status)
@@ -375,12 +577,54 @@ func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, refe
 	return tx.Commit(ctx)
 }
 
+func (s *Service) insertPaymentRow(ctx context.Context, tx pgx.Tx, orgID, intentID uuid.UUID, reference string, txID, amount int64, channel string, raw json.RawMessage, provider, providerTx string) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO payments (
+			org_id, intent_id, paystack_reference, paystack_transaction_id,
+			amount_kobo, channel, paid_at, raw_event, provider, provider_transaction_id
+		) VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7,$8,$9)
+		ON CONFLICT (paystack_transaction_id) DO NOTHING
+	`, orgID, intentID, reference, txID, amount, channel, raw, provider, providerTx)
+	if err != nil {
+		// Fallback without multi-provider columns
+		_, err = tx.Exec(ctx, `
+			INSERT INTO payments (org_id, intent_id, paystack_reference, paystack_transaction_id, amount_kobo, channel, paid_at, raw_event)
+			VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7)
+			ON CONFLICT (paystack_transaction_id) DO NOTHING
+		`, orgID, intentID, reference, txID, amount, channel, raw)
+	}
+	return err
+}
+
+func syntheticNumericTxID(provider, ref string) int64 {
+	sum := sha256.Sum256([]byte(provider + ":" + ref))
+	n := int64(binary.BigEndian.Uint64(sum[:8]) & 0x7fffffffffffffff)
+	if n == 0 {
+		return 1
+	}
+	return n
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
 // RevokeByReference handles refund/dispute → revoke + CoA outbox.
 func (s *Service) RevokeByReference(ctx context.Context, orgID uuid.UUID, reference, reason string) error {
 	var intentID uuid.UUID
 	err := s.pool.QueryRow(ctx, `
-		SELECT id FROM payment_intents WHERE org_id = $1 AND paystack_reference = $2
+		SELECT id FROM payment_intents
+		WHERE org_id = $1 AND (provider_reference = $2 OR paystack_reference = $2)
+		LIMIT 1
 	`, orgID, reference).Scan(&intentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = s.pool.QueryRow(ctx, `
+			SELECT id FROM payment_intents WHERE org_id = $1 AND paystack_reference = $2
+		`, orgID, reference).Scan(&intentID)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}

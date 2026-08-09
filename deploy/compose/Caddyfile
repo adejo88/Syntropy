@@ -1,0 +1,53 @@
+# Syntropy reverse proxy
+# :80 HTTP  ·  :443 HTTPS with openssl IP-SAN certs at /certs (generated on deploy)
+# Contabo Cloud Firewall must allow TCP 80 + 443.
+
+{
+	auto_https off
+	{$CADDY_EXTRA_GLOBAL}
+}
+
+(syntropy_proxy) {
+	encode gzip zstd
+
+	handle /v1/* {
+		reverse_proxy api:8080
+	}
+	handle /healthz {
+		reverse_proxy api:8080
+	}
+	handle /readyz {
+		reverse_proxy api:8080
+	}
+	handle /bootstrap/* {
+		reverse_proxy api:8080
+	}
+	handle /network-config/* {
+		reverse_proxy api:8080
+	}
+	handle /hotspot/* {
+		reverse_proxy api:8080
+	}
+	handle /docs {
+		reverse_proxy api:8080
+	}
+	handle /docs/* {
+		reverse_proxy api:8080
+	}
+	handle /openapi/* {
+		reverse_proxy api:8080
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+:80 {
+	import syntropy_proxy
+}
+
+:443 {
+	tls /certs/syntropy.crt /certs/syntropy.key
+	import syntropy_proxy
+}

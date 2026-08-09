@@ -132,8 +132,9 @@ export function CreatePackageDialog({
                 <Input
                   id="pkg-price"
                   type="number"
-                  min="0"
-                  step="50"
+                  min={50}
+                  step="any"
+                  inputMode="decimal"
                   placeholder="500"
                   value={priceNaira}
                   onChange={(e) => setPriceNaira(e.target.value)}
@@ -146,8 +147,9 @@ export function CreatePackageDialog({
                 <Input
                   id="pkg-duration"
                   type="number"
-                  min="0.1"
-                  step="0.5"
+                  min={0.01}
+                  step="any"
+                  inputMode="decimal"
                   placeholder="1"
                   value={durationHours}
                   onChange={(e) => setDurationHours(e.target.value)}
@@ -172,8 +174,9 @@ export function CreatePackageDialog({
                 <Input
                   id="pkg-quota"
                   type="number"
-                  min="0.1"
-                  step="0.5"
+                  min={0}
+                  step="any"
+                  inputMode="decimal"
                   placeholder="Unlimited if empty"
                   value={dataLimitGb}
                   onChange={(e) => setDataLimitGb(e.target.value)}

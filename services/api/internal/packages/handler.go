@@ -3,6 +3,7 @@ package packages
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -40,26 +41,12 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
 		return
 	}
-	var req struct {
-		Name        string  `json:"name"`
-		ServiceType string  `json:"service_type"`
-		PriceKobo   int64   `json:"price_kobo"`
-		DurationSec int     `json:"duration_sec"`
-		DataBytes   *int64  `json:"data_bytes"`
-		RateLimit   string  `json:"rate_limit"`
-		SharedUsers int     `json:"shared_users"`
-		FramedPool  *string `json:"framed_pool"`
-		Active      *bool   `json:"active"`
-	}
-	if err := httpx.DecodeJSON(r, &req); err != nil {
+	in, err := decodeWriteInput(r)
+	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "PKG_INVALID_REQUEST", "invalid json")
 		return
 	}
-	p, err := h.svc.Create(r.Context(), c.OrgID, c.Role, WriteInput{
-		Name: req.Name, ServiceType: req.ServiceType, PriceKobo: req.PriceKobo,
-		DurationSec: req.DurationSec, DataBytes: req.DataBytes, RateLimit: req.RateLimit,
-		SharedUsers: req.SharedUsers, FramedPool: req.FramedPool, Active: req.Active,
-	})
+	p, err := h.svc.Create(r.Context(), c.OrgID, c.Role, in)
 	if err != nil {
 		writePkgErr(w, err)
 		return
@@ -102,6 +89,70 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Patch handles PATCH /v1/packages/{packageId}.
+func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "packageId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PKG_INVALID_REQUEST", "invalid id")
+		return
+	}
+	in, err := decodeWriteInput(r)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PKG_INVALID_REQUEST", "invalid json")
+		return
+	}
+	p, err := h.svc.Patch(r.Context(), c.OrgID, id, c.Role, in)
+	if err != nil {
+		writePkgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, p)
+}
+
+func decodeWriteInput(r *http.Request) (WriteInput, error) {
+	var req struct {
+		Name                string  `json:"name"`
+		ServiceType         string  `json:"service_type"`
+		PriceKobo           int64   `json:"price_kobo"`
+		DurationSec         int     `json:"duration_sec"`
+		DataBytes           *int64  `json:"data_bytes"`
+		RateLimit           string  `json:"rate_limit"`
+		SharedUsers         int     `json:"shared_users"`
+		FramedPool          *string `json:"framed_pool"`
+		FUPRateLimit        *string `json:"fup_rate_limit"`
+		FUPThresholdBytes   *int64  `json:"fup_threshold_bytes"`
+		PromoCode           *string `json:"promo_code"`
+		PromoPercent        *int    `json:"promo_percent"`
+		PromoMaxRedemptions *int    `json:"promo_max_redemptions"`
+		PromoExpiresAt      *string `json:"promo_expires_at"`
+		Active              *bool   `json:"active"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		return WriteInput{}, err
+	}
+	in := WriteInput{
+		Name: req.Name, ServiceType: req.ServiceType, PriceKobo: req.PriceKobo,
+		DurationSec: req.DurationSec, DataBytes: req.DataBytes, RateLimit: req.RateLimit,
+		SharedUsers: req.SharedUsers, FramedPool: req.FramedPool,
+		FUPRateLimit: req.FUPRateLimit, FUPThresholdBytes: req.FUPThresholdBytes,
+		PromoCode: req.PromoCode, PromoPercent: req.PromoPercent, PromoMaxRedemptions: req.PromoMaxRedemptions,
+		Active: req.Active,
+	}
+	if req.PromoExpiresAt != nil && *req.PromoExpiresAt != "" {
+		if t, err := time.Parse(time.RFC3339, *req.PromoExpiresAt); err == nil {
+			in.PromoExpiresAt = &t
+		} else if t, err := time.Parse("2006-01-02", *req.PromoExpiresAt); err == nil {
+			in.PromoExpiresAt = &t
+		}
+	}
+	return in, nil
 }
 
 func writePkgErr(w http.ResponseWriter, err error) {

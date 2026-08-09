@@ -1,10 +1,9 @@
-# Syntropy Gate / Pulse — Next.js standalone
+# Syntropy Gate / Pulse — Next.js standalone (served behind Caddy in compose)
 # syntax=docker/dockerfile:1
 
 FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-# Project allowScripts for locked-down npm environments
 RUN npm ci
 
 FROM node:22-alpine AS builder
@@ -12,8 +11,12 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
-ARG NEXT_PUBLIC_SYNTROPY_API_BASE=http://localhost:8080
+# Browser: same-origin (Caddy fronts web+api). Absolute URL only for split hosts.
+ARG NEXT_PUBLIC_SYNTROPY_API_BASE=same-origin
 ENV NEXT_PUBLIC_SYNTROPY_API_BASE=$NEXT_PUBLIC_SYNTROPY_API_BASE
+# Server-side rewrite target inside Docker network (not the public URL).
+ARG SYNTROPY_API_PROXY_TARGET=http://api:8080
+ENV SYNTROPY_API_PROXY_TARGET=$SYNTROPY_API_PROXY_TARGET
 RUN npm run build
 
 FROM node:22-alpine AS runner
@@ -29,4 +32,7 @@ USER nextjs
 EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
+# Runtime proxy target (standalone rewrites baked at build; keep env for tooling)
+ENV NEXT_PUBLIC_SYNTROPY_API_BASE=same-origin
+ENV SYNTROPY_API_PROXY_TARGET=http://api:8080
 CMD ["node", "server.js"]

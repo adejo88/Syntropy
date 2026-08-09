@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# PR-30: compose smoke — health endpoints for all core services
+# Compose smoke — health through Caddy (public front) + hub-agent loopback
 set -euo pipefail
-API="${SYNTROPY_PUBLIC_API_BASE:-http://localhost:8080}"
-HUB="${SYNTROPY_HUB_AGENT_BASE_URL:-http://localhost:8090}"
-WEB="${SYNTROPY_PUBLIC_PORTAL_BASE:-http://localhost:3000}"
 
-echo "smoke: api healthz"
-curl -sf "$API/healthz" | grep -q ok
-echo "smoke: api readyz"
-curl -sf "$API/readyz" | grep -q ready
-echo "smoke: hub-agent"
+# Public front door (Caddy). Override for production domain.
+APP="${SYNTROPY_PUBLIC_APP_BASE:-http://localhost}"
+# Strip trailing slash
+APP="${APP%/}"
+HUB="${SYNTROPY_HUB_SMOKE_URL:-http://127.0.0.1:8090}"
+
+echo "smoke: caddy → api /healthz"
+curl -sfk "$APP/healthz" | grep -q ok
+echo "smoke: caddy → api /readyz"
+curl -sfk "$APP/readyz" | grep -q ready
+echo "smoke: hub-agent (host loopback)"
 curl -sf "$HUB/healthz" | grep -q ok
-echo "smoke: web"
-code=$(curl -s -o /dev/null -w "%{http_code}" "$WEB/")
+echo "smoke: caddy → web"
+code=$(curl -sfk -o /dev/null -w "%{http_code}" "$APP/")
 test "$code" = "200"
 echo "compose smoke PASSED"

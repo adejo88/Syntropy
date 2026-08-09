@@ -1,71 +1,56 @@
-# Syntropy Docker Compose
+# Syntropy Docker Compose (single VPS)
 
-Runs the full lab stack:
+## Services
 
-| Service | Container | Image | Host ports |
-| :--- | :--- | :--- | :--- |
-| **postgres** | `syntropy-postgres` | postgres:16-alpine | 5433→5432 |
-| **api** | `syntropy-core` | syntropy-core | 8080 |
-| **worker** | `syntropy-worker` | syntropy-core (same image) | — |
-| **hub-agent** | `syntropy-edge` | syntropy-edge | 8090 |
-| **web** | `syntropy-web` | syntropy-web | 3000 |
-| **radius** | `syntropy-radius` | syntropy-radius | 1812/1813 UDP |
+| Service | Role | Public |
+| :--- | :--- | :--- |
+| **caddy** | TLS reverse proxy → web + api | **80 / 443** |
+| **web** | Next.js | internal |
+| **api** / **worker** | Go core | internal |
+| **postgres** | DB | `127.0.0.1:5433` optional |
+| **radius** | FreeRADIUS UDP | **1812 / 1813** |
+| **hub-agent** | WG peers / CoA (host network) | `127.0.0.1:8090` |
 
-Network: `syntropy-net` · Volume: `syntropy-pg`
+WireGuard is **host-native** (not a container). hub-agent uses `network_mode: host` so `wg set` applies peers on the host interface.
 
-## Quick start
+## Quick start (local)
 
 ```bash
-# from repo root
 cp deploy/compose/.env.example deploy/compose/.env
-
+# defaults: CADDY_SITE=:80 + auto_https off (plain HTTP)
 docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build
-
-# health
-curl -s http://localhost:8080/healthz
-curl -s http://localhost:8090/healthz
-curl -s -o /dev/null -w "%{http_code}\n" http://localhost:3000
-
-# logs
-docker compose -f deploy/compose/docker-compose.yml logs -f api worker web radius
-
-# tear down (keep volume)
-docker compose -f deploy/compose/docker-compose.yml down
-
-# tear down + wipe DB
-docker compose -f deploy/compose/docker-compose.yml down -v
+# or: make compose-up
+# App: http://localhost/
+make compose-smoke
 ```
 
-## Lab admin login
+## Production (domain + Let's Encrypt)
 
-On first API start (when `SYNTROPY_SEED_ADMIN_EMAIL` + `SYNTROPY_SEED_ADMIN_PASSWORD` are set), Core seeds an org owner with a **bcrypt** password hash. Defaults:
-
-| Field | Default |
-| :--- | :--- |
-| Email | `admin@lab.syntropy.io` |
-| Password | `ChangeMe-Lab-Admin-1!` |
-| Org | `Lab WISP` |
-
-Open **http://localhost:3000/admin** and sign in. Seed is **idempotent** (skips if the email already exists). Leave seed env vars empty to disable.
-
-## FreeRADIUS (Syntropy Radius)
-
-Always started with the stack (hostname `radius`). Config lives under `deploy/radius/`. SQL dialect points at the same Postgres as Core. See `deploy/radius/README.md`.
-
-## Best practices used
-
-- Multi-stage Go/Node builds, non-root users
-- Shared `syntropy-core` image for api + worker (`command` override)
-- Named containers (`syntropy-*`) + stable hostnames
-- `depends_on` + healthchecks (Postgres healthy before migrate/API; API healthy before radius)
-- Secrets via env file (never commit real `.env`)
-- Named network + volume
-- Seed admin only when env set; bcrypt; not in SQL migrations
-
-## Makefile
+In `.env`:
 
 ```bash
-make compose-up
-make compose-down
-make compose-logs
+CADDY_SITE=app.example.com
+CADDY_GLOBAL_OPTIONS="email ops@example.com"
+SYNTROPY_PUBLIC_HOST=app.example.com
+SYNTROPY_PUBLIC_API_BASE=https://app.example.com
+SYNTROPY_PUBLIC_PORTAL_BASE=https://app.example.com
+SYNTROPY_PUBLIC_APP_BASE=https://app.example.com
+SYNTROPY_CORS_ORIGINS=https://app.example.com
 ```
+
+Point DNS A record at the VPS, open **80/443 TCP**, **1812/1813 UDP**, **51820 UDP**, then:
+
+```bash
+./deploy/vps/deploy.sh root@VPS_IP
+```
+
+## Env templates
+
+| File | Use |
+| :--- | :--- |
+| [`.env.example`](./.env.example) | Canonical (local defaults + comments) |
+| [`../vps/env.example`](../vps/env.example) | Production domain sketch |
+
+## Org signup
+
+Creates DB inventory only — **does not** start Docker. Platform must already be up.

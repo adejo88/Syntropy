@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 )
 
@@ -254,10 +256,26 @@ func (s *Service) GetComms(ctx context.Context, orgID uuid.UUID) (CommsPublic, e
 
 // DecryptPaystackSecret is used by workers/tests only — never expose via HTTP.
 func (s *Service) DecryptPaystackSecret(ctx context.Context, orgID uuid.UUID) (string, error) {
+	// Prefer multi-provider table
 	var ct, dek []byte
 	var keyID string
 	var ver int
 	err := s.pool.QueryRow(ctx, `
+		SELECT secrets_ciphertext, secrets_dek_wrapped, secrets_kms_key_id, secrets_key_version
+		FROM payment_provider_credentials WHERE org_id = $1 AND provider = 'paystack'
+	`, orgID).Scan(&ct, &dek, &keyID, &ver)
+	if err == nil && len(ct) > 0 {
+		pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver})
+		if err != nil {
+			return "", err
+		}
+		var secrets map[string]string
+		if json.Unmarshal(pt, &secrets) == nil && secrets["secret_key"] != "" {
+			return secrets["secret_key"], nil
+		}
+	}
+	// Legacy table
+	err = s.pool.QueryRow(ctx, `
 		SELECT secret_ciphertext, secret_dek_wrapped, kms_key_id, key_version
 		FROM paystack_credentials WHERE org_id = $1
 	`, orgID).Scan(&ct, &dek, &keyID, &ver)
@@ -272,6 +290,372 @@ func (s *Service) DecryptPaystackSecret(ctx context.Context, orgID uuid.UUID) (s
 		return "", err
 	}
 	return string(pt), nil
+}
+
+// ProviderPublic is masked multi-gateway credential view.
+type ProviderPublic struct {
+	Provider     string         `json:"provider"`
+	Enabled      bool           `json:"enabled"`
+	Environment  string         `json:"environment"`
+	PublicConfig map[string]any `json:"public_config"`
+	WebhookURL   string         `json:"webhook_url"`
+	Configured   bool           `json:"configured"`
+	UpdatedAt    time.Time      `json:"updated_at"`
+}
+
+// ListProviders returns all three providers with status for the org.
+func (s *Service) ListProviders(ctx context.Context, orgID uuid.UUID) ([]ProviderPublic, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT provider, enabled, environment, public_config, webhook_path_token,
+		       secrets_ciphertext IS NOT NULL, updated_at
+		FROM payment_provider_credentials WHERE org_id = $1
+	`, orgID)
+	if err != nil {
+		// Table may not exist yet — fall back to legacy paystack only
+		return s.listProvidersLegacy(ctx, orgID)
+	}
+	defer rows.Close()
+	byProv := map[string]ProviderPublic{}
+	for rows.Next() {
+		var p ProviderPublic
+		var tok string
+		var cfg []byte
+		var hasSecret bool
+		if err := rows.Scan(&p.Provider, &p.Enabled, &p.Environment, &cfg, &tok, &hasSecret, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(cfg, &p.PublicConfig)
+		if p.PublicConfig == nil {
+			p.PublicConfig = map[string]any{}
+		}
+		p.Configured = hasSecret || len(p.PublicConfig) > 0
+		p.WebhookURL = fmt.Sprintf("%s/v1/webhooks/%s/%s", trimSlash(s.publicAPIBase), p.Provider, tok)
+		byProv[p.Provider] = p
+	}
+	// Ensure all three appear
+	out := make([]ProviderPublic, 0, 3)
+	for _, id := range []string{gateway.Paystack, gateway.Monnify, gateway.Opay} {
+		if p, ok := byProv[id]; ok {
+			out = append(out, p)
+			continue
+		}
+		// Legacy paystack
+		if id == gateway.Paystack {
+			if lp, err := s.GetPaystack(ctx, orgID); err == nil {
+				out = append(out, ProviderPublic{
+					Provider:    gateway.Paystack,
+					Enabled:     true,
+					Environment: envFromPK(lp.PublicKey),
+					PublicConfig: map[string]any{"public_key": lp.PublicKey},
+					WebhookURL:  lp.WebhookURL,
+					Configured:  true,
+					UpdatedAt:   lp.UpdatedAt,
+				})
+				continue
+			}
+		}
+		out = append(out, ProviderPublic{
+			Provider: id, Enabled: false, Environment: "test",
+			PublicConfig: map[string]any{}, Configured: false,
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) listProvidersLegacy(ctx context.Context, orgID uuid.UUID) ([]ProviderPublic, error) {
+	out := []ProviderPublic{
+		{Provider: gateway.Paystack, Environment: "test", PublicConfig: map[string]any{}},
+		{Provider: gateway.Monnify, Environment: "test", PublicConfig: map[string]any{}},
+		{Provider: gateway.Opay, Environment: "test", PublicConfig: map[string]any{}},
+	}
+	if lp, err := s.GetPaystack(ctx, orgID); err == nil {
+		out[0] = ProviderPublic{
+			Provider: gateway.Paystack, Enabled: true, Environment: envFromPK(lp.PublicKey),
+			PublicConfig: map[string]any{"public_key": lp.PublicKey},
+			WebhookURL: lp.WebhookURL, Configured: true, UpdatedAt: lp.UpdatedAt,
+		}
+	}
+	return out, nil
+}
+
+// PutProviderRequest upserts multi-gateway credentials.
+type PutProviderRequest struct {
+	Enabled     *bool
+	Environment string
+	// Paystack
+	PublicKey string
+	Secret    string
+	// Monnify
+	APIKey       string
+	SecretKey    string
+	ContractCode string
+	// OPay
+	MerchantID string
+	PublicKeyO string
+	SecretKeyO string
+}
+
+// PutProvider stores encrypted secrets for a provider.
+func (s *Service) PutProvider(ctx context.Context, orgID, actor uuid.UUID, role auth.Role, provider string, req PutProviderRequest) (ProviderPublic, error) {
+	if !auth.CanManageCredentials(role) {
+		return ProviderPublic{}, ErrForbidden
+	}
+	if provider != gateway.Paystack && provider != gateway.Monnify && provider != gateway.Opay {
+		return ProviderPublic{}, ErrInvalidInput
+	}
+	env := req.Environment
+	if env == "" {
+		env = "test"
+	}
+	publicCfg := map[string]any{}
+	secrets := map[string]string{}
+
+	switch provider {
+	case gateway.Paystack:
+		if req.PublicKey == "" || req.Secret == "" {
+			return ProviderPublic{}, ErrInvalidInput
+		}
+		publicCfg["public_key"] = req.PublicKey
+		secrets["secret_key"] = req.Secret
+		// dual-write legacy table for backward compat
+		_, _ = s.PutPaystack(ctx, orgID, actor, role, req.PublicKey, req.Secret)
+	case gateway.Monnify:
+		if req.APIKey == "" || req.SecretKey == "" || req.ContractCode == "" {
+			return ProviderPublic{}, ErrInvalidInput
+		}
+		publicCfg["api_key"] = req.APIKey
+		publicCfg["contract_code"] = req.ContractCode
+		secrets["secret_key"] = req.SecretKey
+	case gateway.Opay:
+		if req.MerchantID == "" || req.SecretKeyO == "" {
+			return ProviderPublic{}, ErrInvalidInput
+		}
+		publicCfg["merchant_id"] = req.MerchantID
+		if req.PublicKeyO != "" {
+			publicCfg["public_key"] = req.PublicKeyO
+		}
+		secrets["secret_key"] = req.SecretKeyO
+	}
+
+	secJSON, _ := json.Marshal(secrets)
+	secEnv, err := s.kms.Encrypt(secJSON)
+	if err != nil {
+		return ProviderPublic{}, err
+	}
+	token, err := randomToken(24)
+	if err != nil {
+		return ProviderPublic{}, err
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	pubJSON, _ := json.Marshal(publicCfg)
+
+	var (
+		pathToken string
+		updated   time.Time
+		en        bool
+		environ   string
+	)
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO payment_provider_credentials (
+			org_id, provider, enabled, environment, public_config,
+			secrets_ciphertext, secrets_dek_wrapped, secrets_kms_key_id, secrets_key_version,
+			webhook_path_token, updated_by_user_id, updated_at
+		) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,NOW())
+		ON CONFLICT (org_id, provider) DO UPDATE SET
+			enabled = EXCLUDED.enabled,
+			environment = EXCLUDED.environment,
+			public_config = EXCLUDED.public_config,
+			secrets_ciphertext = EXCLUDED.secrets_ciphertext,
+			secrets_dek_wrapped = EXCLUDED.secrets_dek_wrapped,
+			secrets_kms_key_id = EXCLUDED.secrets_kms_key_id,
+			secrets_key_version = EXCLUDED.secrets_key_version,
+			updated_by_user_id = EXCLUDED.updated_by_user_id,
+			updated_at = NOW()
+		RETURNING webhook_path_token, enabled, environment, updated_at
+	`, orgID, provider, enabled, env, string(pubJSON),
+		secEnv.Ciphertext, secEnv.DEKWrapped, secEnv.KeyID, secEnv.KeyVersion, token, actor,
+	).Scan(&pathToken, &en, &environ, &updated)
+	if err != nil {
+		return ProviderPublic{}, err
+	}
+	_, _ = s.pool.Exec(ctx, `
+		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+		VALUES ($1,$2,'user','payment_provider.update','payment_provider',$1,jsonb_build_object('provider',$3))
+	`, orgID, actor, provider)
+
+	return ProviderPublic{
+		Provider:     provider,
+		Enabled:      en,
+		Environment:  environ,
+		PublicConfig: publicCfg,
+		WebhookURL:   fmt.Sprintf("%s/v1/webhooks/%s/%s", trimSlash(s.publicAPIBase), provider, pathToken),
+		Configured:   true,
+		UpdatedAt:    updated,
+	}, nil
+}
+
+// PatchProviderEnabled toggles enabled without rotating secrets.
+func (s *Service) PatchProviderEnabled(ctx context.Context, orgID uuid.UUID, role auth.Role, provider string, enabled bool) (ProviderPublic, error) {
+	if !auth.CanManageCredentials(role) {
+		return ProviderPublic{}, ErrForbidden
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE payment_provider_credentials SET enabled = $3, updated_at = NOW()
+		WHERE org_id = $1 AND provider = $2
+	`, orgID, provider, enabled)
+	if err != nil {
+		return ProviderPublic{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return ProviderPublic{}, ErrNotFound
+	}
+	list, err := s.ListProviders(ctx, orgID)
+	if err != nil {
+		return ProviderPublic{}, err
+	}
+	for _, p := range list {
+		if p.Provider == provider {
+			return p, nil
+		}
+	}
+	return ProviderPublic{}, ErrNotFound
+}
+
+// DecryptProvider returns full credentials for checkout init (enabled only).
+func (s *Service) DecryptProvider(ctx context.Context, orgID uuid.UUID, provider string) (gateway.Credentials, error) {
+	return s.decryptProvider(ctx, orgID, provider, true)
+}
+
+// DecryptProviderForWebhook returns credentials even if the provider was disabled
+// so in-flight checkouts can still be fulfilled.
+func (s *Service) DecryptProviderForWebhook(ctx context.Context, orgID uuid.UUID, provider string) (gateway.Credentials, error) {
+	return s.decryptProvider(ctx, orgID, provider, false)
+}
+
+func (s *Service) decryptProvider(ctx context.Context, orgID uuid.UUID, provider string, requireEnabled bool) (gateway.Credentials, error) {
+	var (
+		envName string
+		pubJSON []byte
+		ct, dek []byte
+		keyID   string
+		ver     int
+		enabled bool
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT enabled, environment, public_config, secrets_ciphertext, secrets_dek_wrapped, secrets_kms_key_id, secrets_key_version
+		FROM payment_provider_credentials WHERE org_id = $1 AND provider = $2
+	`, orgID, provider).Scan(&enabled, &envName, &pubJSON, &ct, &dek, &keyID, &ver)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if provider == gateway.Paystack {
+			return s.decryptPaystackLegacyAsGateway(ctx, orgID)
+		}
+		return gateway.Credentials{}, ErrNotFound
+	}
+	if err != nil {
+		return gateway.Credentials{}, err
+	}
+	if requireEnabled && !enabled {
+		return gateway.Credentials{}, ErrNotFound
+	}
+	var public map[string]any
+	_ = json.Unmarshal(pubJSON, &public)
+	var secrets map[string]string
+	if len(ct) > 0 {
+		pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver})
+		if err != nil {
+			return gateway.Credentials{}, err
+		}
+		_ = json.Unmarshal(pt, &secrets)
+	}
+	if secrets == nil {
+		secrets = map[string]string{}
+	}
+	c := gateway.Credentials{
+		Provider:    provider,
+		Environment: envName,
+		SecretKey:   secrets["secret_key"],
+	}
+	if v, ok := public["public_key"].(string); ok {
+		c.PublicKey = v
+		c.PublicKeyO = v
+	}
+	if v, ok := public["api_key"].(string); ok {
+		c.APIKey = v
+	}
+	if v, ok := public["contract_code"].(string); ok {
+		c.ContractCode = v
+	}
+	if v, ok := public["merchant_id"].(string); ok {
+		c.MerchantID = v
+	}
+	return c, nil
+}
+
+// ResolveOrgByWebhookToken finds org for provider webhook path.
+func (s *Service) ResolveOrgByWebhookToken(ctx context.Context, provider, pathToken string) (uuid.UUID, error) {
+	var orgID uuid.UUID
+	err := s.pool.QueryRow(ctx, `
+		SELECT org_id FROM payment_provider_credentials
+		WHERE provider = $1 AND webhook_path_token = $2
+	`, provider, pathToken).Scan(&orgID)
+	if errors.Is(err, pgx.ErrNoRows) && provider == gateway.Paystack {
+		err = s.pool.QueryRow(ctx, `
+			SELECT org_id FROM paystack_credentials WHERE webhook_path_token = $1
+		`, pathToken).Scan(&orgID)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrNotFound
+	}
+	return orgID, err
+}
+
+// ListEnabledProvidersForOrg returns providers usable at checkout.
+func (s *Service) ListEnabledProvidersForOrg(ctx context.Context, orgID uuid.UUID) ([]ProviderPublic, error) {
+	all, err := s.ListProviders(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	var out []ProviderPublic
+	for _, p := range all {
+		if p.Enabled && p.Configured {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) decryptPaystackLegacyAsGateway(ctx context.Context, orgID uuid.UUID) (gateway.Credentials, error) {
+	var ct, dek []byte
+	var keyID, publicKey string
+	var ver int
+	err := s.pool.QueryRow(ctx, `
+		SELECT public_key, secret_ciphertext, secret_dek_wrapped, kms_key_id, key_version
+		FROM paystack_credentials WHERE org_id = $1
+	`, orgID).Scan(&publicKey, &ct, &dek, &keyID, &ver)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return gateway.Credentials{}, ErrNotFound
+	}
+	if err != nil {
+		return gateway.Credentials{}, err
+	}
+	pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver})
+	if err != nil {
+		return gateway.Credentials{}, err
+	}
+	return gateway.Credentials{
+		Provider: gateway.Paystack, Environment: envFromPK(publicKey),
+		PublicKey: publicKey, SecretKey: string(pt),
+	}, nil
+}
+
+func envFromPK(pk string) string {
+	if len(pk) > 8 && pk[:7] == "pk_live" {
+		return "live"
+	}
+	return "test"
 }
 
 func randomToken(n int) (string, error) {

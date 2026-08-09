@@ -54,31 +54,44 @@ Syntropy lets WISP and WiFi operators:
 
 ```
 /
-  apps/web/              # Next.js — Gate + admin/agent + Pulse (create-next-app)
-  services/api/          # Syntropy Core (Go/Chi API + worker stub + Ledger domain)
-  deploy/compose/        # local Postgres (port 5433)
-  deploy/radius/         # Syntropy Radius templates (Phase 0.5+)
-  deploy/wireguard/
+  apps/web/              # Next.js — Gate + admin/agent + Pulse
+  services/api/          # Syntropy Core (Go/Chi API + worker)
+  services/hub-agent/    # Edge peers + CoA + host WG apply
+  deploy/compose/        # Full stack: Caddy + web + api + radius + postgres
+  deploy/vps/            # One-command Contabo/VPS deploy
+  deploy/radius/         # FreeRADIUS image
+  deploy/wireguard/      # Host-native WireGuard init
   docs/                  # SDLC + brand
-  Makefile               # bootstrap, test, demo
-  scripts/phase0-demo.sh # org + encrypted credentials exit criteria
+  Makefile
 ```
 
 ## Quick start (recommended: Docker Compose)
 
 ```bash
 cp deploy/compose/.env.example deploy/compose/.env
-make compose-up    # builds & starts postgres, api, worker, hub-agent, web
+make compose-up    # Caddy + web + api + worker + postgres + radius + hub-agent
 
-# http://localhost:3000  — Gate / shell
-# http://localhost:8080  — Core API
-# http://localhost:8090  — Edge hub-agent
+# http://localhost/           — app (Caddy → web)
+# http://localhost/healthz    — API health (Caddy → api)
+# http://127.0.0.1:8090       — hub-agent (loopback)
+# UDP 1812/1813               — FreeRADIUS
 
+make compose-smoke
 make compose-logs
 make compose-down
 ```
 
-### Local processes (without full compose)
+### Production VPS (domain + Let's Encrypt)
+
+```bash
+cp deploy/vps/env.example deploy/compose/.env
+# set CADDY_SITE, CADDY_ACME_EMAIL, secrets, WG public key, PUBLIC_* https URLs
+./deploy/vps/deploy.sh root@YOUR_VPS_IP
+```
+
+See [`deploy/vps/README.md`](./deploy/vps/README.md) and [`docs/ops/2026-08-07-contabo-vps-install.md`](./docs/ops/2026-08-07-contabo-vps-install.md).
+
+### Local processes (API/web without full compose)
 
 ```bash
 cp .env.example .env
@@ -90,16 +103,15 @@ make demo && make demo1
 
 | Make target | What it does |
 | :--- | :--- |
-| `make up` | Docker Compose Postgres on **localhost:5433** |
-| `make hub` | Syntropy Edge hub-agent (peers + CoA stub) |
-| `make api` | Syntropy Core |
-| `make worker` | Provision + accounting sync worker |
-| `make web` | Next.js Gate / Pulse shell |
-| `make demo` | Phase 0: org + encrypted Paystack |
-| `make demo1` | Phase 1: bootstrap → intent → webhook → `e_*` login |
+| `make compose-up` | Full stack behind **Caddy** on **:80** (TLS when domain set) |
+| `make compose-smoke` | Health checks via Caddy + hub-agent |
+| `make up` | Postgres only on **localhost:5433** |
+| `make hub` / `api` / `worker` / `web` | Local process dev loop |
+| `make demo` / `demo1` | Phase demos against local API |
 | `make ci` | Local CI subset |
 
-**Portal URL (lab):** `http://localhost:3000/p/{portal_slug}`
+**Portal URL (compose):** `http://localhost/p/{portal_slug}`  
+**Get started:** `http://localhost/get-started`
 
 **Scaffolding note:** `apps/web` was generated with `create-next-app` (not hand-written). Do the same for future apps.
 

@@ -55,15 +55,18 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 		svcType    string
 		wgIP       *string
 		framedPool *string
+		expiresAt  time.Time
+		bytesLimit *int64
 	)
 	err = tx.QueryRow(ctx, `
 		SELECT e.router_id, e.package_snapshot, e.status, e.payment_intent_id, e.service_type,
+		       e.expires_at, e.bytes_limit,
 		       r.nas_identifier, r.hotspot_login_base_url, r.enforcement_mode, r.wg_allowed_ip::text
 		FROM entitlements e
 		LEFT JOIN routers r ON r.id = e.router_id
 		WHERE e.id = $1 AND e.org_id = $2
 		FOR UPDATE OF e
-	`, entitlementID, orgID).Scan(&routerID, &snap, &status, &intentID, &svcType, &nasIdent, &hotspot, &mode, &wgIP)
+	`, entitlementID, orgID).Scan(&routerID, &snap, &status, &intentID, &svcType, &expiresAt, &bytesLimit, &nasIdent, &hotspot, &mode, &wgIP)
 	if err != nil {
 		return err
 	}
@@ -75,6 +78,10 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 	}
 	if status == "active" {
 		_, _ = tx.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW() WHERE id = $1`, outboxID)
+		return tx.Commit(ctx)
+	}
+	if status == "expired" || status == "revoked" {
+		_, _ = tx.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'entitlement not provisionable' WHERE id = $1`, outboxID)
 		return tx.Commit(ctx)
 	}
 
@@ -91,19 +98,26 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 	var m map[string]any
 	_ = json.Unmarshal(snap, &m)
 	duration := 3600
-	if d, ok := m["duration_sec"].(float64); ok {
+	if d, ok := m["duration_sec"].(float64); ok && d > 0 {
 		duration = int(d)
 	}
 	rate := "1M/1M"
-	if r, ok := m["rate_limit"].(string); ok && r != "" {
+	if r, ok := m["rate_limit"].(string); ok && strings.TrimSpace(r) != "" {
 		rate = r
 	}
 	shared := 1
-	if s, ok := m["shared_users"].(float64); ok {
+	if s, ok := m["shared_users"].(float64); ok && s >= 1 {
 		shared = int(s)
 	}
 	if fp, ok := m["framed_pool"].(string); ok && fp != "" {
 		framedPool = &fp
+	}
+	// Prefer entitlement.bytes_limit; fall back to snapshot
+	if bytesLimit == nil {
+		if db, ok := m["data_bytes"].(float64); ok && db > 0 {
+			v := int64(db)
+			bytesLimit = &v
+		}
 	}
 
 	// Always store Cleartext-Password for once-only portal/admin reveal (radius + socket).
@@ -113,55 +127,59 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 	if err != nil {
 		return err
 	}
+	// Simultaneous-Use is enforced by FreeRADIUS when present in radcheck.
+	_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,'Simultaneous-Use',':=',$2)`, username, strconv.Itoa(shared))
+	// Absolute wall-clock end — prevents re-login after package time is exhausted.
+	if attr, op, val, ok := BuildExpirationCheck(expiresAt); ok {
+		_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,$2,$3,$4)`, username, attr, op, val)
+	}
 
+	rateNorm := NormalizeMikrotikRate(rate)
 	// Socket mode: provision via RouterOS API over WG; RADIUS path still writes radreply.
 	if mode == "socket" && p.socket != nil {
 		target := "10.66.0.2"
 		if wgIP != nil && *wgIP != "" {
 			target = strings.Split(*wgIP, "/")[0]
 		}
-		if err := p.socket.ProvisionUser(ctx, target, username, password, rate, duration); err != nil {
+		if err := p.socket.ProvisionUser(ctx, target, username, password, rateNorm, duration); err != nil {
 			return fmt.Errorf("socket provision: %w", err)
-		}
-	} else {
-		replies := [][2]string{
-			{"Session-Timeout", strconv.Itoa(duration)},
-			{"Acct-Interim-Interval", "120"},
-			{"Simultaneous-Use", strconv.Itoa(shared)},
-		}
-		if svcType == "pppoe" {
-			replies = append(replies,
-				[2]string{"Service-Type", "Framed-User"},
-				[2]string{"Framed-Protocol", "PPP"},
-			)
-			if framedPool != nil {
-				replies = append(replies, [2]string{"Framed-Pool", *framedPool})
-			}
-			// PPPoE rate limit still useful on MikroTik
-			if rate != "" {
-				replies = append(replies, [2]string{"Mikrotik-Rate-Limit", rate})
-			}
-		} else {
-			replies = append(replies, [2]string{"Mikrotik-Rate-Limit", rate})
-		}
-		if db, ok := m["data_bytes"].(float64); ok && db > 0 {
-			replies = append(replies, [2]string{"Mikrotik-Total-Limit", fmt.Sprintf("%d", int64(db))})
-		}
-		for _, rv := range replies {
-			if _, err := tx.Exec(ctx, `INSERT INTO radreply (username, attribute, op, value) VALUES ($1,$2,'=',$3)`, username, rv[0], rv[1]); err != nil {
-				return err
-			}
 		}
 	}
 
+	replies := BuildAccessReplyAttrs(duration, rateNorm, bytesLimit, shared, expiresAt)
+	if svcType == "pppoe" {
+		replies = append(replies,
+			[2]string{"Service-Type", "Framed-User"},
+			[2]string{"Framed-Protocol", "PPP"},
+		)
+		if framedPool != nil && *framedPool != "" {
+			replies = append(replies, [2]string{"Framed-Pool", *framedPool})
+		}
+	}
+	for _, rv := range replies {
+		if _, err := tx.Exec(ctx, `INSERT INTO radreply (username, attribute, op, value) VALUES ($1,$2,'=',$3)`, username, rv[0], rv[1]); err != nil {
+			return err
+		}
+	}
+
+	var nasID any
+	if routerID != uuid.Nil {
+		nasID = routerID
+	}
+	var coaIP any
+	if wgIP != nil && *wgIP != "" {
+		coaIP = strings.Split(*wgIP, "/")[0]
+	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO session_bindings (entitlement_id, nas_id, nas_identifier, radius_username, updated_at)
-		VALUES ($1,$2,$3,$4,NOW())
+		INSERT INTO session_bindings (entitlement_id, nas_id, nas_identifier, radius_username, wg_coa_target_ip, updated_at)
+		VALUES ($1,$2,$3,$4,$5::inet,NOW())
 		ON CONFLICT (entitlement_id) DO UPDATE SET
 			radius_username = EXCLUDED.radius_username,
 			nas_identifier = EXCLUDED.nas_identifier,
+			nas_id = COALESCE(EXCLUDED.nas_id, session_bindings.nas_id),
+			wg_coa_target_ip = COALESCE(EXCLUDED.wg_coa_target_ip, session_bindings.wg_coa_target_ip),
 			updated_at = NOW()
-	`, entitlementID, routerID, nasIdent, username)
+	`, entitlementID, nasID, nasIdent, username, coaIP)
 	if err != nil {
 		return err
 	}

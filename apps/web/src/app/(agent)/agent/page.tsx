@@ -183,44 +183,37 @@ export default function AgentConsole() {
   }
 
   function downloadPDFGrid() {
-    const w = window.open("", "_blank");
-    if (!w) return;
-    const cells = codes
-      .map(
-        (c) =>
-          `<div style="border:1px dashed #334155;padding:12px;font-family:ui-monospace,monospace;background:#0b1220;color:#f4f7fa">
-            <div style="font-size:14px;font-weight:700;letter-spacing:0.05em">${c.code}</div>
-            <div style="font-size:11px;color:#94a3b8;margin-top:4px">₦${(c.price_kobo / 100).toFixed(0)}</div>
-          </div>`,
-      )
-      .join("");
-    w.document.write(
-      `<!doctype html><html><head><title>Syntropy Vouchers</title></head>
-      <body style="background:#070a0f;color:#f4f7fa;font-family:system-ui;padding:24px">
-      <h3 style="margin:0 0 16px">Syntropy Vouchers</h3>
-      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">${cells}</div>
-      <script>window.onload=()=>window.print()</script></body></html>`,
-    );
-    w.document.close();
+    void import("@/lib/voucher-print").then(({ openVoucherPrintWindow }) => {
+      openVoucherPrintWindow(
+        codes.map((c) => ({
+          code: c.code,
+          price_kobo: c.price_kobo,
+          package_name: "Wi‑Fi access",
+          expires_label: "90 days",
+        })),
+      );
+    });
   }
 
   async function blePrint() {
     setError(null);
     try {
-      const nav = navigator as Navigator & {
-        bluetooth?: {
-          requestDevice: (o: unknown) => Promise<{ name?: string }>;
-        };
-      };
-      if (!nav.bluetooth) {
-        setError("Web Bluetooth is not available in this browser.");
-        return;
-      }
-      const device = await nav.bluetooth.requestDevice({
-        acceptAllDevices: true,
-        optionalServices: ["000018f0-0000-1000-8000-00805f9b34fb"],
+      const { buildVoucherEscPos, printThermalEscPos } = await import(
+        "@/lib/ble-thermal"
+      );
+      const payload = buildVoucherEscPos({
+        title: "Syntropy Voucher",
+        codes: codes.map((c) => c.code),
+        footer: "Syntropy POS",
       });
-      toast.message(`Printer selected: ${device.name || "unknown"}`);
+      const result = await printThermalEscPos(payload);
+      if (result.written) {
+        toast.success(`Printed on ${result.deviceName}`);
+      } else {
+        toast.message(
+          `Printer: ${result.deviceName}${result.note ? ` — ${result.note}` : ""}`,
+        );
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "BLE connection cancelled");
     }

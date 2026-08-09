@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
@@ -12,12 +13,19 @@ import (
 
 // Handler serves org routes.
 type Handler struct {
-	svc *Service
+	svc  *Service
+	auth *auth.Service
 }
 
 // NewHandler constructs org Handler.
 func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
+}
+
+// WithAuth attaches auth service for multi-org switcher endpoints.
+func (h *Handler) WithAuth(a *auth.Service) *Handler {
+	h.auth = a
+	return h
 }
 
 // Create handles POST /v1/orgs.
@@ -153,4 +161,67 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusCreated, m)
+}
+
+// ListMemberships handles GET /v1/auth/memberships.
+func (h *Handler) ListMemberships(w http.ResponseWriter, r *http.Request) {
+	if h.auth == nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "auth service not configured")
+		return
+	}
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	items, err := h.auth.ListMemberships(r.Context(), c.UserID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list memberships failed")
+		return
+	}
+	if items == nil {
+		items = []auth.OrgMembership{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "current_org_id": c.OrgID})
+}
+
+// SwitchOrg handles POST /v1/auth/switch-org.
+func (h *Handler) SwitchOrg(w http.ResponseWriter, r *http.Request) {
+	if h.auth == nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "auth service not configured")
+		return
+	}
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	var req struct {
+		OrgID string `json:"org_id"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil || req.OrgID == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "org_id is required")
+		return
+	}
+	orgID, err := uuid.Parse(req.OrgID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "invalid org_id")
+		return
+	}
+	pair, err := h.auth.SwitchOrg(r.Context(), c.UserID, orgID, c.Email)
+	if err != nil {
+		if errors.Is(err, auth.ErrMemberInactive) {
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Not a member of that organization")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "switch org failed")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"access_token":  pair.AccessToken,
+		"token_type":    "Bearer",
+		"expires_in":    pair.ExpiresIn,
+		"refresh_token": pair.RefreshToken,
+		"member":        pair.Member,
+	})
 }

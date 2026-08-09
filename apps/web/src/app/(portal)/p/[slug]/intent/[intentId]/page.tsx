@@ -2,32 +2,61 @@
 
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Wifi } from "lucide-react";
 import { apiBase, formatNaira, getIntent } from "@/lib/api";
 import { CredentialsCard } from "@/components/portal/credentials-card";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
 type Intent = {
   id: string;
   status: string;
   amount_kobo: number;
+  provider?: string;
+  provider_reference?: string;
   paystack_reference: string;
   authorization_url?: string;
+  checkout_url?: string;
   entitlement_id?: string;
   service_type?: string;
-  package_snapshot?: { service_type?: string };
+  package_snapshot?: { service_type?: string; name?: string };
 };
+
+const ACCENT = "#0f766e";
+
+function providerLabel(id?: string): string {
+  switch (id) {
+    case "monnify":
+      return "Monnify";
+    case "opay":
+      return "OPay";
+    case "paystack":
+    default:
+      return id ? id.charAt(0).toUpperCase() + id.slice(1) : "Paystack";
+  }
+}
+
+function statusLabel(s: string): string {
+  switch (s) {
+    case "fulfilled":
+      return "Ready";
+    case "fulfillment_pending":
+      return "Activating";
+    case "pending":
+    case "awaiting_payment":
+      return "Awaiting payment";
+    case "failed":
+      return "Failed";
+    default:
+      return s;
+  }
+}
 
 export default function IntentStatusPage() {
   const params = useParams<{ slug: string; intentId: string }>();
+  const search =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search)
+      : null;
+  const linkLogin = search?.get("link-login") || "";
   const [intent, setIntent] = useState<Intent | null>(null);
   const [login, setLogin] = useState<{
     username: string;
@@ -103,79 +132,111 @@ export default function IntentStatusPage() {
     intent?.status === "fulfilled" || intent?.status === "fulfillment_pending";
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col bg-background px-4 py-8 text-foreground">
-      <p className="font-mono text-[10px] font-semibold tracking-widest text-primary uppercase">
-        Gate
-      </p>
-      <h1 className="mt-2 text-2xl font-semibold tracking-tight">
-        Payment status
-      </h1>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Stay on this page until access is ready.
-      </p>
+    <div className="min-h-dvh w-full bg-zinc-100 text-zinc-900">
+      <div
+        className="border-b border-black/5"
+        style={{ backgroundColor: ACCENT }}
+      >
+        <div className="mx-auto flex w-full max-w-md items-center gap-3 px-4 py-5">
+          <div className="flex size-12 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25">
+            <Wifi className="size-6 text-white" aria-hidden />
+          </div>
+          <div className="text-white">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-white/80">
+              Payment
+            </p>
+            <h1 className="text-xl font-bold tracking-tight">Access status</h1>
+          </div>
+        </div>
+      </div>
 
-      {error && (
-        <Alert variant="destructive" className="mt-6">
-          <AlertTitle>Error</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
+      <div className="mx-auto w-full max-w-md px-4 py-6">
+        <p className="text-sm text-zinc-600">
+          Stay on this page until your access is ready.
+        </p>
 
-      <Card className="mt-6" size="sm">
-        <CardHeader>
+        {error && (
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800"
+          >
+            {error}
+          </div>
+        )}
+
+        <div className="mt-5 rounded-xl border border-zinc-200 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between gap-2">
-            <CardTitle className="normal-case tracking-tight text-base">
-              Intent
-            </CardTitle>
+            <h2 className="text-sm font-bold text-zinc-900">Order</h2>
             {intent ? (
-              <Badge
-                variant={done ? "default" : "secondary"}
-                className={done ? "text-success" : undefined}
+              <span
+                className="rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white"
+                style={{
+                  backgroundColor: done ? ACCENT : "#a1a1aa",
+                }}
               >
-                {intent.status}
-              </Badge>
+                {statusLabel(intent.status)}
+              </span>
             ) : (
-              <Loader2 className="size-4 animate-spin text-muted-foreground" />
+              <Loader2 className="size-4 animate-spin text-zinc-400" />
             )}
           </div>
-          <CardDescription>
-            We poll Core every few seconds after Paystack confirms payment.
-          </CardDescription>
-        </CardHeader>
-        {intent && (
-          <CardContent className="space-y-3 text-sm">
-            <Row label="Amount" value={formatNaira(intent.amount_kobo)} />
-            <Row label="Reference" value={intent.paystack_reference} mono />
-            {intent.authorization_url && (
-              <a
-                href={intent.authorization_url}
-                className="inline-flex min-h-11 items-center text-primary underline-offset-4 hover:underline"
-              >
-                Open Paystack checkout
-              </a>
-            )}
-          </CardContent>
-        )}
-      </Card>
-
-      {login && (
-        <div className="mt-4">
-          <CredentialsCard
-            title={
-              login.kind === "pppoe" ? "PPPoE credentials" : "Hotspot login"
-            }
-            description={
-              login.kind === "pppoe"
-                ? "Password is shown once. Configure on the CPE or client dialer."
-                : "Password is shown once. Use these on the MikroTik login page."
-            }
-            username={login.username}
-            password={login.password}
-            restoreToken={restore}
-            framedPool={login.framed_pool}
-          />
+          {intent && (
+            <dl className="mt-4 space-y-2.5 text-sm">
+              {intent.package_snapshot?.name && (
+                <Row label="Plan" value={intent.package_snapshot.name} />
+              )}
+              <Row label="Amount" value={formatNaira(intent.amount_kobo)} />
+              <Row label="Method" value={providerLabel(intent.provider)} />
+              <Row
+                label="Reference"
+                value={
+                  intent.provider_reference ||
+                  intent.paystack_reference ||
+                  "—"
+                }
+                mono
+              />
+              {(intent.checkout_url || intent.authorization_url) &&
+                !done && (
+                  <a
+                    href={intent.checkout_url || intent.authorization_url}
+                    className="mt-2 flex h-11 items-center justify-center rounded-lg text-sm font-semibold text-white"
+                    style={{ backgroundColor: ACCENT }}
+                  >
+                    Open {providerLabel(intent.provider)} checkout
+                  </a>
+                )}
+            </dl>
+          )}
+          {intent && !done && !login && (
+            <p className="mt-4 flex items-center gap-2 text-xs text-zinc-500">
+              <Loader2 className="size-3.5 animate-spin" aria-hidden />
+              Waiting for payment confirmation…
+            </p>
+          )}
         </div>
-      )}
+
+        {login && (
+          <div className="mt-4">
+            <CredentialsCard
+              title={
+                login.kind === "pppoe" ? "PPPoE credentials" : "Hotspot login"
+              }
+              description={
+                login.kind === "pppoe"
+                  ? "Password is shown once. Configure on the CPE or dialer."
+                  : "Tap Connect to finish authentication on the router."
+              }
+              username={login.username}
+              password={login.password}
+              restoreToken={restore}
+              framedPool={login.framed_pool}
+              accent={ACCENT}
+              linkLogin={linkLogin || null}
+            />
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -191,10 +252,16 @@ function Row({
 }) {
   return (
     <div className="flex justify-between gap-3">
-      <span className="text-muted-foreground">{label}</span>
-      <span className={mono ? "break-all text-right font-mono text-xs" : ""}>
+      <dt className="text-zinc-500">{label}</dt>
+      <dd
+        className={
+          mono
+            ? "break-all text-right font-mono text-xs text-zinc-900"
+            : "text-right font-semibold text-zinc-900"
+        }
+      >
         {value}
-      </span>
+      </dd>
     </div>
   );
 }

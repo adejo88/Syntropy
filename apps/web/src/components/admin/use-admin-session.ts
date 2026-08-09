@@ -28,16 +28,16 @@ export function useAdminSession() {
   useEffect(() => {
     if (!token) return;
 
-    if (isTokenExpired(token)) {
-      logout("Session expired. Please log in again.");
-      return;
-    }
-
-    const interval = setInterval(() => {
+    const checkExpired = () => {
       if (isTokenExpired(token)) {
         logout("Session expired. Please log in again.");
       }
-    }, 10000);
+    };
+
+    // Defer initial expiry check so setState is not sync inside the effect body.
+    const t = window.setTimeout(checkExpired, 0);
+
+    const interval = setInterval(checkExpired, 10000);
 
     const handleExpiredEvent = () => {
       logout("Session expired or unauthorized. Please log in again.");
@@ -46,6 +46,7 @@ export function useAdminSession() {
     window.addEventListener("syntropy_auth_expired", handleExpiredEvent);
 
     return () => {
+      window.clearTimeout(t);
       clearInterval(interval);
       window.removeEventListener("syntropy_auth_expired", handleExpiredEvent);
     };

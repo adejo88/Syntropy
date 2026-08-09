@@ -25,9 +25,29 @@ Application migrations create FreeRADIUS tables in the same DB:
 
 Core workers write `e_<uuid>` rows into `radcheck` (Cleartext-Password).
 
-## Lab secret
+## Clients / shared secret (critical)
 
-`clients.conf` uses **`testing123`** for the compose catch-all client. Production must use dual-store org secrets + SQL `nas` only — never a world-open client.
+| Source | Role |
+| :--- | :--- |
+| SQL `nas` table (`read_clients = yes`) | **Production** MikroTik clients |
+| `clients.conf` localhost + docker_net | Lab/`radtest` only |
+
+On router bootstrap, Core dual-stores:
+
+| Column | Value |
+| :--- | :--- |
+| `nasname` | **`0.0.0.0/0`** (match any source IP — required for CGNAT) |
+| `shortname` | MikroTik NAS-Identifier (`syn-…`) |
+| `secret` | Org RADIUS secret (same string as MikroTik `/radius secret=`) |
+
+**Never** put NAS-Identifier in `nasname` — FreeRADIUS matches **source IP**, not NAS-ID.  
+**Never** ship a world-open `clients.conf` client with secret `testing123` — it steals all packets and drops MikroTik AAA with “Shared secret is incorrect”.
+
+After changing `nas` rows, **restart FreeRADIUS** so SQL clients reload:
+
+```bash
+docker restart syntropy-radius
+```
 
 ## Run
 

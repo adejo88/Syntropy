@@ -32,13 +32,22 @@ export function CreateRouterSheet({
   token,
   sites,
   onSuccess,
+  defaultSiteId,
+  triggerLabel,
+  triggerVariant = "default",
+  triggerSize = "sm",
 }: {
   token: string;
   sites: Site[];
   onSuccess: () => void;
+  /** Pre-select site when adding a router under a specific site. */
+  defaultSiteId?: string;
+  triggerLabel?: string;
+  triggerVariant?: "default" | "outline" | "secondary" | "ghost";
+  triggerSize?: "default" | "sm" | "xs" | "lg" | "icon" | "icon-sm";
 }) {
   const [open, setOpen] = useState(false);
-  const [siteId, setSiteId] = useState("");
+  const [siteId, setSiteId] = useState(defaultSiteId ?? "");
   const [name, setName] = useState("");
   const [portalSlug, setPortalSlug] = useState("");
   const [enforcementMode, setEnforcementMode] = useState<"radius" | "socket">("radius");
@@ -107,11 +116,21 @@ export function CreateRouterSheet({
     "h-10 rounded-none border-0 border-b border-border/60 bg-transparent px-0 text-sm text-foreground placeholder:text-muted-foreground/50 focus-visible:border-b-primary focus-visible:ring-0 focus-visible:ring-offset-0 focus:outline-none shadow-none";
 
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next && defaultSiteId) setSiteId(defaultSiteId);
+      }}
+    >
       <SheetTrigger>
-        <Button size="sm" disabled={sites.length === 0}>
+        <Button
+          size={triggerSize}
+          variant={triggerVariant}
+          disabled={sites.length === 0}
+        >
           <Plus className="size-4" />
-          Add Router
+          {triggerLabel ?? "Add router"}
         </Button>
       </SheetTrigger>
       <SheetContent side="right" className="w-full sm:max-w-md flex flex-col justify-between p-8 bg-background border-l border-border overflow-y-auto">

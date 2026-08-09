@@ -61,18 +61,18 @@ up:
 down:
 	docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down
 
-## Full stack (api, worker, hub-agent, web, postgres)
+## Full stack: Caddy (TLS/HTTP) → web + api, postgres, radius, hub-agent
 compose-up:
 	@test -f deploy/compose/.env || cp deploy/compose/.env.example deploy/compose/.env
-	# free common host ports used by the stack
-	-@for p in 3000 8080 8090; do lsof -tiTCP:$$p -sTCP:LISTEN 2>/dev/null | xargs -r kill 2>/dev/null; done; true
+	# free ports Caddy / hub / radius may need
+	-@for p in 80 443 8090; do lsof -tiTCP:$$p -sTCP:LISTEN 2>/dev/null | xargs -r kill 2>/dev/null; done; true
 	$(COMPOSE) up -d --build
 	@echo "Stack starting…"; sleep 3; $(MAKE) compose-ps
-	@echo "API     http://localhost:8080/healthz"
-	@echo "Web     http://localhost:3000"
-	@echo "Hub     http://localhost:8090/healthz"
-	@echo "Radius  UDP :1812 auth / :1813 acct  (container syntropy-radius)"
-	@echo "Admin   http://localhost:3000/admin  (seed: admin@lab.syntropy.io)"
+	@echo "App     http://localhost/          (Caddy → web)"
+	@echo "API     http://localhost/healthz   (Caddy → api)"
+	@echo "Hub     http://127.0.0.1:8090/healthz"
+	@echo "Radius  UDP :1812 / :1813"
+	@echo "Get started: http://localhost/get-started"
 
 compose-down:
 	$(COMPOSE) down

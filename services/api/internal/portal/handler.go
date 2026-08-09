@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sync"
@@ -9,7 +10,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
+	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/grace"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/payments"
@@ -22,6 +25,7 @@ type Handler struct {
 	fleet   *fleet.Service
 	pkgs    *packages.Service
 	pay     *payments.Service
+	creds   *credentials.Service
 	grace   GraceStarter
 	restore Restorer
 	rl      *rateLimiter
@@ -40,6 +44,70 @@ type Restorer interface {
 // NewHandler constructs portal Handler.
 func NewHandler(fl *fleet.Service, pkgs *packages.Service, pay *payments.Service, gr GraceStarter, rst Restorer) *Handler {
 	return &Handler{fleet: fl, pkgs: pkgs, pay: pay, grace: gr, restore: rst, rl: newRateLimiter(60, time.Minute)}
+}
+
+// WithCredentials attaches credentials for payment-method listing.
+func (h *Handler) WithCredentials(c *credentials.Service) *Handler {
+	h.creds = c
+	return h
+}
+
+// ListPaymentMethods GET /v1/portal/{routerSlug}/payment-methods
+func (h *Handler) ListPaymentMethods(w http.ResponseWriter, r *http.Request) {
+	slug := chi.URLParam(r, "routerSlug")
+	if !h.rl.allow("pm:" + r.RemoteAddr + ":" + slug) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+		return
+	}
+	if h.creds == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"items": []map[string]any{{
+				"provider": gateway.Paystack, "label": "Paystack", "environment": "test",
+			}},
+		})
+		return
+	}
+	rt, _, err := h.fleet.ResolveRouterBySlug(r.Context(), slug)
+	if err != nil {
+		if errors.Is(err, fleet.ErrNotFound) {
+			httpx.WriteError(w, http.StatusNotFound, "PORTAL_NOT_FOUND", "Router not found")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "lookup failed")
+		return
+	}
+	enabled, err := h.creds.ListEnabledProvidersForOrg(r.Context(), rt.OrgID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list methods failed")
+		return
+	}
+	type item struct {
+		Provider    string `json:"provider"`
+		Label       string `json:"label"`
+		Environment string `json:"environment"`
+	}
+	out := make([]item, 0, len(enabled))
+	for _, p := range enabled {
+		out = append(out, item{
+			Provider:    p.Provider,
+			Label:       providerLabel(p.Provider),
+			Environment: p.Environment,
+		})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func providerLabel(id string) string {
+	switch id {
+	case gateway.Paystack:
+		return "Paystack"
+	case gateway.Monnify:
+		return "Monnify"
+	case gateway.Opay:
+		return "OPay"
+	default:
+		return id
+	}
 }
 
 // ListPackages GET /v1/portal/{routerSlug}/packages
@@ -63,26 +131,40 @@ func (h *Handler) ListPackages(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list packages failed")
 		return
 	}
+	// Load site branding for captive portal theme.
+	var branding any
+	if site, err := h.fleet.GetSite(r.Context(), rt.OrgID, rt.SiteID); err == nil && len(site.Branding) > 0 {
+		_ = json.Unmarshal(site.Branding, &branding)
+	}
 	type item struct {
-		ID          uuid.UUID `json:"id"`
-		Name        string    `json:"name"`
-		ServiceType string    `json:"service_type"`
-		PriceKobo   int64     `json:"price_kobo"`
-		Currency    string    `json:"currency"`
-		DurationSec int       `json:"duration_sec"`
-		DataBytes   *int64    `json:"data_bytes"`
-		RateLimit   string    `json:"rate_limit"`
+		ID           uuid.UUID `json:"id"`
+		Name         string    `json:"name"`
+		ServiceType  string    `json:"service_type"`
+		PriceKobo    int64     `json:"price_kobo"`
+		Currency     string    `json:"currency"`
+		DurationSec  int       `json:"duration_sec"`
+		DataBytes    *int64    `json:"data_bytes"`
+		RateLimit    string    `json:"rate_limit"`
+		SharedUsers  int       `json:"shared_users"`
+		PromoCode    *string   `json:"promo_code,omitempty"`
+		PromoPercent *int      `json:"promo_percent,omitempty"`
 	}
 	out := make([]item, 0, len(items))
 	for _, p := range items {
+		shared := p.SharedUsers
+		if shared <= 0 {
+			shared = 1
+		}
 		out = append(out, item{
 			ID: p.ID, Name: p.Name, ServiceType: p.ServiceType, PriceKobo: p.PriceKobo,
 			Currency: "NGN", DurationSec: p.DurationSec, DataBytes: p.DataBytes, RateLimit: p.RateLimit,
+			SharedUsers: shared, PromoCode: p.PromoCode, PromoPercent: p.PromoPercent,
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"router_slug": slug,
 		"site_name":   siteName,
+		"branding":    branding,
 		"items":       out,
 	})
 }
@@ -96,6 +178,7 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PackageID         string `json:"package_id"`
 		RouterSlug        string `json:"router_slug"`
+		Provider          string `json:"provider"`
 		ChannelPreference string `json:"channel_preference"`
 		Phone             string `json:"phone"`
 		Email             string `json:"email"`
@@ -113,16 +196,17 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	idem := r.Header.Get("Idempotency-Key")
 	view, err := h.pay.CreateIntent(r.Context(), payments.CreateIntentRequest{
-		PackageID: pkgID, RouterSlug: req.RouterSlug, ChannelPreference: req.ChannelPreference,
+		PackageID: pkgID, RouterSlug: req.RouterSlug, Provider: req.Provider,
+		ChannelPreference: req.ChannelPreference,
 		Phone: req.Phone, Email: req.Email, MacAddress: req.MacAddress, ClientIP: req.ClientIP,
 		IdempotencyKey: idem,
 	})
 	if err != nil {
 		switch {
-		case errors.Is(err, payments.ErrNoPaystack):
-			httpx.WriteError(w, http.StatusUnprocessableEntity, "PAY_NOT_CONFIGURED", "Paystack not configured for this org")
+		case errors.Is(err, payments.ErrNoPaystack), errors.Is(err, payments.ErrNoProvider):
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "PAY_NOT_CONFIGURED", "Selected payment method is not configured")
 		case errors.Is(err, payments.ErrInvalidInput), errors.Is(err, fleet.ErrNotFound), errors.Is(err, packages.ErrNotFound):
-			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid package or router")
+			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid package, router, or provider")
 		default:
 			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "create intent failed")
 		}

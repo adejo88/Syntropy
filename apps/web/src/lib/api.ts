@@ -1,10 +1,28 @@
 import { isTokenExpired, setAdminToken } from "@/lib/auth-storage";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_SYNTROPY_API_BASE ?? "http://localhost:8080";
+/**
+ * Public API origin for browser calls.
+ * - unset / "same-origin" / "" → same host as the Next app (proxied via next.config rewrites)
+ * - absolute URL → direct cross-origin calls to Core
+ * - local default when neither is set: http://localhost:8080
+ */
+function resolveApiBase(): string {
+  const raw = process.env.NEXT_PUBLIC_SYNTROPY_API_BASE;
+  if (raw === undefined) {
+    // Local dev default when .env is missing
+    return "http://localhost:8080";
+  }
+  const v = raw.trim();
+  if (v === "" || v === "same-origin" || v === "/") {
+    return "";
+  }
+  return v.replace(/\/$/, "");
+}
+
+const API_BASE = resolveApiBase();
 
 export function apiBase() {
-  return API_BASE.replace(/\/$/, "");
+  return API_BASE;
 }
 
 export type PortalPackage = {
@@ -12,19 +30,36 @@ export type PortalPackage = {
   name: string;
   service_type: string;
   price_kobo: number;
-  currency: string;
+  currency?: string;
   duration_sec: number;
   data_bytes: number | null;
   rate_limit: string;
   shared_users?: number;
   active?: boolean;
   framed_pool?: string | null;
+  fup_rate_limit?: string | null;
+  fup_threshold_bytes?: number | null;
+  promo_code?: string | null;
+  promo_percent?: number | null;
+  promo_max_redemptions?: number | null;
+  promo_expires_at?: string | null;
+};
+
+export type PortalBranding = {
+  logo_url?: string | null;
+  primary_color?: string | null;
+  welcome_message?: string | null;
+  support_phone?: string | null;
+  support_whatsapp?: string | null;
+  terms_url?: string | null;
+  background_url?: string | null;
 };
 
 export type Site = {
   id: string;
   name: string;
   timezone?: string;
+  branding?: PortalBranding | Record<string, unknown> | null;
 };
 
 export type Router = {
@@ -35,12 +70,209 @@ export type Router = {
   nas_identifier: string;
   enforcement_mode: "radius" | "socket";
   hotspot_login_base_url?: string;
+  location?: string | null;
+  description?: string | null;
+  hotspot_dns_name?: string | null;
+  wan_interface?: string;
+  setup_state?: string;
+  allow_offline_config?: boolean;
+  wg_allowed_ip?: string | null;
+  last_apply_report?: ApplyReportItem[];
+  setup_completed_at?: string | null;
 };
+
+export type RouterStatus = {
+  router_id: string;
+  status?: string;
+  last_handshake_at?: string | null;
+  wg_allowed_ip?: string | null;
+  online: boolean;
+  cpu_load_pct?: number | null;
+  memory_used_pct?: number | null;
+  uptime_sec?: number | null;
+  temperature_c?: number | null;
+  tx_bps?: number | null;
+  rx_bps?: number | null;
+  telemetry_at?: string | null;
+};
+
+export type ApplyReportItem = {
+  code: string;
+  message: string;
+  ok: boolean;
+};
+
+export type RouterSetupState = {
+  router_id: string;
+  setup_state: string;
+  online: boolean;
+  allow_offline_config: boolean;
+  can_configure_network: boolean;
+  step_hint: "details" | "provisioning" | "network" | "done" | string;
+  name: string;
+  portal_slug: string;
+  location?: string | null;
+  description?: string | null;
+  hotspot_dns_name?: string | null;
+  wan_interface: string;
+  nas_identifier: string;
+  wg_allowed_ip?: string | null;
+  last_handshake_at?: string | null;
+  desired_network_config?: Record<string, unknown> | null;
+  last_apply_report?: ApplyReportItem[];
+  guidance?: string[];
+};
+
+export type RouterInterface = {
+  name: string;
+  type: string;
+  running: boolean;
+  is_wan_candidate: boolean;
+  bridge?: string | null;
+  disabled: boolean;
+  source: string;
+};
+
+export type RouterInterfacesResponse = {
+  router_id: string;
+  online: boolean;
+  source: string;
+  wan_interface: string;
+  items: RouterInterface[];
+  detected_at: string;
+  message?: string;
+};
+
+export type NetworkConfigJob = {
+  id: string;
+  router_id: string;
+  status: string;
+  result_report?: ApplyReportItem[];
+  error_message?: string | null;
+  apply_rsc?: string;
+  zero_touch?: {
+    command: string;
+    fetch_only?: string;
+    url: string;
+    expires_at?: string;
+  };
+  created_at: string;
+  finished_at?: string | null;
+};
+
+export type LiveSession = {
+  entitlement_id: string;
+  radius_username: string;
+  display_name?: string;
+  package_name?: string;
+  mac_address?: string | null;
+  framed_ip?: string | null;
+  nas_identifier?: string | null;
+  acct_session_id?: string | null;
+  phone?: string | null;
+  service_type?: string;
+  source?: string;
+  status: string;
+  expires_at?: string;
+  bytes_used?: number;
+  bytes_limit?: number | null;
+  router_name?: string | null;
+  site_name?: string | null;
+  session_time_sec?: number | null;
+  input_octets?: number | null;
+  output_octets?: number | null;
+  total_octets?: number;
+  online?: boolean;
+  acct_start_time?: string | null;
+};
+
+export type OrgMembership = {
+  org_id: string;
+  org_name: string;
+  role: string;
+  status: string;
+};
+
+export type EntitlementStatus =
+  | "active"
+  | "expired"
+  | "revoked"
+  | "pending"
+  | "pending_fulfillment"
+  | "grace";
+
+export type Entitlement = {
+  id: string;
+  org_id?: string;
+  router_id?: string | null;
+  service_type?: string;
+  source?: "payment" | "voucher" | "grace" | "admin" | "recharge" | string;
+  status: EntitlementStatus | string;
+  package_name?: string;
+  display_name?: string;
+  package_snapshot?: {
+    name?: string;
+    price_kobo?: number;
+    duration_sec?: number;
+    rate_limit?: string;
+  } | null;
+  starts_at?: string;
+  expires_at?: string | null;
+  bytes_limit?: number | null;
+  bytes_used?: number;
+  phone?: string | null;
+  pppoe_username?: string | null;
+  radius_username?: string | null;
+  credentials_delivered_at?: string | null;
+  created_at?: string;
+  router_name?: string | null;
+  site_name?: string | null;
+};
+
+export type GracePolicy = {
+  enabled: boolean;
+  max_duration_sec: number;
+  payment_intent_ttl_sec: number;
+  late_fulfill_days: number;
+};
+
+export type CommsCredentialsPublic = {
+  termii_sender_id?: string | null;
+  termii_configured?: boolean;
+  whatsapp_configured?: boolean;
+  telegram_chat_id?: string | null;
+  telegram_configured?: boolean;
+  telegram_webhook_url?: string | null;
+  updated_at?: string;
+};
+
+export type PaymentIntentStatus = {
+  intent_id: string;
+  status: string;
+  amount_kobo?: number;
+  currency?: string;
+  provider?: string;
+  provider_reference?: string;
+  paystack_reference?: string;
+  checkout_url?: string;
+  channel?: string | null;
+  entitlement_id?: string | null;
+  provision_status?: string;
+  grace_access_until?: string | null;
+  payment_intent_expires_at?: string;
+  package_snapshot?: {
+    name?: string;
+    price_kobo?: number;
+  } | null;
+};
+
+export type RevenueGroupBy = "day" | "site" | "package" | "channel";
 
 export type RouterBootstrap = {
   router_id: string;
   nas_identifier: string;
   portal_slug: string;
+  mode?: "full" | "vpn_only";
   rsc: string;
   wireguard: {
     private_key_once?: string;
@@ -57,7 +289,21 @@ export type RouterBootstrap = {
     nas_identifier: string;
   };
   hotspot_login_base_url?: string;
+  secrets_delivered?: boolean;
+  sections?: string[];
+  ports?: string[];
+  checklist?: string[];
   warnings?: string[];
+  download_url?: string;
+  expires_at?: string;
+  max_downloads?: number;
+  artifact_id?: string;
+  zero_touch?: {
+    command: string;
+    fetch_only: string;
+    url: string;
+    expires_at: string;
+  };
 };
 
 export type Expense = {
@@ -75,8 +321,13 @@ export type PnlReport = {
   to: string;
   currency: string;
   revenue_kobo: number;
+  gateway_revenue_kobo?: number;
+  agent_topup_kobo?: number;
+  voucher_redeemed_kobo?: number;
   expenses_kobo: number;
-  pnl_kobo: number;
+  pnl_kobo?: number;
+  profit_kobo?: number;
+  revenue_policy?: string;
 };
 
 export type RevenueReport = {
@@ -103,13 +354,33 @@ export type Agent = {
 export type OrgProfile = {
   id: string;
   name: string;
+  status?: string;
   owner_email?: string;
-  grace_policy?: {
-    enabled: boolean;
-    max_duration_sec: number;
-    payment_intent_ttl_sec: number;
-    late_fulfill_days: number;
-  };
+  grace_policy?: GracePolicy;
+};
+
+export type PaystackPublic = {
+  public_key?: string;
+  webhook_url?: string;
+  updated_at?: string;
+};
+
+export type PaymentProviderId = "paystack" | "monnify" | "opay";
+
+export type PaymentProviderPublic = {
+  provider: PaymentProviderId | string;
+  enabled: boolean;
+  environment: string;
+  public_config: Record<string, unknown>;
+  webhook_url?: string;
+  configured: boolean;
+  updated_at?: string;
+};
+
+export type PortalPaymentMethod = {
+  provider: PaymentProviderId | string;
+  label: string;
+  environment: string;
 };
 
 export type OrgMember = {
@@ -122,11 +393,17 @@ export type OrgMember = {
 
 export type AuditLog = {
   id: string;
-  actor_user_id: string;
+  actor_user_id?: string | null;
+  actor_type?: string;
   action: string;
-  target_type: string;
-  target_id: string;
+  /** API field */
+  entity_type?: string | null;
+  entity_id?: string | null;
+  metadata?: Record<string, unknown> | null;
   created_at: string;
+  /** @deprecated aliases kept for older UI */
+  target_type?: string;
+  target_id?: string;
   details?: Record<string, unknown>;
 };
 
@@ -165,6 +442,7 @@ export async function authFetch(
 export async function fetchPackages(slug: string): Promise<{
   router_slug: string;
   site_name: string;
+  branding?: PortalBranding | null;
   items: PortalPackage[];
 }> {
   const res = await fetch(`${apiBase()}/v1/portal/${slug}/packages`, {
@@ -176,11 +454,31 @@ export async function fetchPackages(slug: string): Promise<{
   return res.json();
 }
 
+export async function fetchPaymentMethods(
+  slug: string,
+): Promise<{ items: PortalPaymentMethod[] }> {
+  const res = await fetch(
+    `${apiBase()}/v1/portal/${slug}/payment-methods`,
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    // Older API: assume Paystack only
+    if (res.status === 404) {
+      return { items: [{ provider: "paystack", label: "Paystack", environment: "test" }] };
+    }
+    throw new Error(`payment-methods ${res.status}`);
+  }
+  return res.json();
+}
+
 export async function createIntent(body: {
   package_id: string;
   router_slug: string;
+  provider?: string;
   phone?: string;
   email?: string;
+  mac_address?: string;
+  client_ip?: string;
 }) {
   const res = await fetch(`${apiBase()}/v1/portal/intents`, {
     method: "POST",
@@ -190,6 +488,45 @@ export async function createIntent(body: {
   if (!res.ok) {
     const t = await res.text();
     throw new Error(t || `intent ${res.status}`);
+  }
+  return res.json();
+}
+
+/** Redeem an agent-issued voucher code on the captive portal. */
+export async function redeemVoucher(body: {
+  code: string;
+  router_slug: string;
+}): Promise<{ entitlement_id: string; status: string }> {
+  const res = await fetch(`${apiBase()}/v1/portal/redeem`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = `redeem ${res.status}`;
+    try {
+      const j = await res.json();
+      msg = j?.error?.message || j?.message || msg;
+    } catch {
+      /* keep */
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function fetchHotspotLogin(entitlementId: string): Promise<{
+  username?: string;
+  password?: string;
+  restore_token?: string | null;
+  hotspot_login?: { username: string; password: string };
+}> {
+  const res = await fetch(
+    `${apiBase()}/v1/portal/entitlements/${entitlementId}/hotspot_login`,
+    { cache: "no-store" },
+  );
+  if (!res.ok) {
+    throw new Error(`credentials ${res.status}`);
   }
   return res.json();
 }
@@ -217,4 +554,65 @@ export function formatDuration(sec: number): string {
   if (sec < 3600) return `${Math.round(sec / 60)}m`;
   if (sec < 86400) return `${Math.round(sec / 3600)}h`;
   return `${Math.round(sec / 86400)}d`;
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes == null || bytes <= 0) return "—";
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(gb >= 10 ? 0 : 1)} GB`;
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(mb >= 10 ? 0 : 1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+/** Fetch router online status for many routers with bounded concurrency. */
+export async function fetchRouterStatuses(
+  token: string,
+  routerIds: string[],
+  concurrency = 5,
+): Promise<Map<string, RouterStatus>> {
+  const result = new Map<string, RouterStatus>();
+  let index = 0;
+
+  async function worker() {
+    while (index < routerIds.length) {
+      const i = index++;
+      const id = routerIds[i];
+      try {
+        const res = await authFetch(`/v1/routers/${id}/status`, token);
+        if (res.ok) {
+          const body = (await res.json()) as RouterStatus;
+          result.set(id, {
+            router_id: id,
+            status: body.status,
+            last_handshake_at: body.last_handshake_at,
+            wg_allowed_ip: body.wg_allowed_ip,
+            online: Boolean(body.online ?? body.status === "online"),
+            cpu_load_pct: body.cpu_load_pct ?? null,
+            memory_used_pct: body.memory_used_pct ?? null,
+            uptime_sec: body.uptime_sec ?? null,
+            temperature_c: body.temperature_c ?? null,
+            tx_bps: body.tx_bps ?? null,
+            rx_bps: body.rx_bps ?? null,
+            telemetry_at: body.telemetry_at ?? null,
+          });
+        } else {
+          result.set(id, { router_id: id, online: false, status: "unknown" });
+        }
+      } catch {
+        result.set(id, { router_id: id, online: false, status: "unknown" });
+      }
+    }
+  }
+
+  const workers = Array.from(
+    { length: Math.min(concurrency, Math.max(routerIds.length, 1)) },
+    () => worker(),
+  );
+  await Promise.all(workers);
+  return result;
+}
+
+export function newIdempotencyKey(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }

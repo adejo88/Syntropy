@@ -19,6 +19,24 @@ type AdminHandler struct {
 // NewAdminHandler constructs AdminHandler.
 func NewAdminHandler(svc *Service) *AdminHandler { return &AdminHandler{svc: svc} }
 
+// ListRecent GET /v1/payments/recent
+func (h *AdminHandler) ListRecent(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	items, err := h.svc.ListRecentPayments(r.Context(), c.OrgID, 20)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list payments failed")
+		return
+	}
+	if items == nil {
+		items = []RecentPayment{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 // VerifyPaystack POST /v1/payments/verify
 func (h *AdminHandler) VerifyPaystack(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())

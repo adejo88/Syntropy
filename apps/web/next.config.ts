@@ -1,7 +1,38 @@
 import type { NextConfig } from "next";
 
+/**
+ * Proxy Core API under the web origin so the browser never needs a separate
+ * CORS/API host. Destination is resolved at build time (standalone).
+ *
+ * Prefer SYNTROPY_API_PROXY_TARGET (private or public Core URL).
+ * Fall back to NEXT_PUBLIC_SYNTROPY_API_BASE when it is an absolute URL.
+ */
+function apiProxyTarget(): string {
+  const proxy = process.env.SYNTROPY_API_PROXY_TARGET?.trim();
+  if (proxy) return proxy.replace(/\/$/, "");
+
+  const pub = process.env.NEXT_PUBLIC_SYNTROPY_API_BASE?.trim();
+  if (pub && pub !== "same-origin" && pub !== "/" && /^https?:\/\//i.test(pub)) {
+    return pub.replace(/\/$/, "");
+  }
+
+  return "http://localhost:8080";
+}
+
+const apiTarget = apiProxyTarget();
+
 const nextConfig: NextConfig = {
   output: "standalone",
+  async rewrites() {
+    return [
+      { source: "/v1/:path*", destination: `${apiTarget}/v1/:path*` },
+      { source: "/healthz", destination: `${apiTarget}/healthz` },
+      { source: "/readyz", destination: `${apiTarget}/readyz` },
+      { source: "/docs", destination: `${apiTarget}/docs` },
+      { source: "/docs/:path*", destination: `${apiTarget}/docs/:path*` },
+      { source: "/openapi/:path*", destination: `${apiTarget}/openapi/:path*` },
+    ];
+  },
 };
 
 export default nextConfig;

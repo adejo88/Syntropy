@@ -20,11 +20,11 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "Syntropy — Order in the network.",
+    default: "Syntropy — Turn WiFi into revenue | MikroTik Hotspot & BYOK Payments",
     template: "%s · Syntropy",
   },
   description:
-    "The unified engine for network commerce. Edge hardware, RADIUS, and payments in one high-performance control plane. By Salanium Technologies.",
+    "Hotspot billing control plane for Nigerian operators: MikroTik, FreeRADIUS, WireGuard, vouchers, agent wallets, and BYOK Paystack/Monnify/OPay. Order in the network. By Salanium Technologies.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

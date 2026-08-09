@@ -52,10 +52,12 @@ func main() {
 
 	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
 	hub := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
+	fleetSvc := fleet.NewService(pool, kmsProvider, hub, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).
+		WithWGSubnet(cfg.WGSubnet)
 	cm := comms.NewService(pool, kmsProvider, true) // mock SMS/WA/TG by default in lab
 	gr := grace.NewService(pool)
-	runner := outbox.NewRunner(pool, prov, hub, cm, gr)
-	slog.Info("syntropy worker started", "component", "worker")
+	runner := outbox.NewRunner(pool, prov, hub, cm, gr).WithFleet(fleetSvc)
+	slog.Info("syntropy worker started", "component", "worker", "hub", cfg.HubAgentBaseURL != "")
 	runner.Run(ctx)
 	slog.Info("worker stopped")
 }

@@ -49,6 +49,59 @@ type TokenPair struct {
 	Member       MemberInfo
 }
 
+// OrgMembership is a user↔org membership for the multi-org switcher.
+type OrgMembership struct {
+	OrgID   uuid.UUID `json:"org_id"`
+	OrgName string    `json:"org_name"`
+	Role    Role      `json:"role"`
+	Status  string    `json:"status"`
+}
+
+// ListMemberships returns active org memberships for a user.
+func (s *Service) ListMemberships(ctx context.Context, userID uuid.UUID) ([]OrgMembership, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT om.org_id, o.name, om.role, om.status
+		FROM org_members om
+		JOIN organizations o ON o.id = om.org_id
+		WHERE om.user_id = $1 AND om.status = 'active' AND o.status = 'active'
+		ORDER BY o.name
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OrgMembership
+	for rows.Next() {
+		var m OrgMembership
+		if err := rows.Scan(&m.OrgID, &m.OrgName, &m.Role, &m.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// IssueForMember issues access+refresh for a known membership (post-onboarding).
+func (s *Service) IssueForMember(ctx context.Context, userID, orgID uuid.UUID, role Role, email string) (TokenPair, error) {
+	return s.issuePair(ctx, userID, orgID, role, email)
+}
+
+// SwitchOrg re-issues tokens scoped to another org the user belongs to.
+func (s *Service) SwitchOrg(ctx context.Context, userID, targetOrgID uuid.UUID, email string) (TokenPair, error) {
+	var role Role
+	err := s.pool.QueryRow(ctx, `
+		SELECT role FROM org_members
+		WHERE user_id = $1 AND org_id = $2 AND status = 'active'
+	`, userID, targetOrgID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TokenPair{}, ErrMemberInactive
+	}
+	if err != nil {
+		return TokenPair{}, err
+	}
+	return s.issuePair(ctx, userID, targetOrgID, role, email)
+}
+
 // Login authenticates email/password and returns tokens for the user's primary active membership.
 // If multiple orgs, prefers the most recently joined; Phase 0 assumes single-org onboarding.
 func (s *Service) Login(ctx context.Context, email, password string) (TokenPair, error) {

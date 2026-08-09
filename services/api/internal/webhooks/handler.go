@@ -4,21 +4,24 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
+	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 )
 
-// Handler processes Paystack webhooks (HMAC verified; idempotent paid path).
+// Handler processes payment and telegram webhooks.
 type Handler struct {
-	pool  *pgxpool.Pool
-	pay   *payments.Service
-	creds *credentials.Service
+	pool     *pgxpool.Pool
+	pay      *payments.Service
+	creds    *credentials.Service
+	gateways gateway.Registry
 }
 
 // NewHandler constructs webhook Handler.
@@ -26,24 +29,92 @@ func NewHandler(pool *pgxpool.Pool, pay *payments.Service, creds *credentials.Se
 	return &Handler{pool: pool, pay: pay, creds: creds}
 }
 
-// Paystack POST /v1/webhooks/paystack/{pathToken}
+// WithGateways attaches multi-provider adapters for webhook parse.
+func (h *Handler) WithGateways(reg gateway.Registry) *Handler {
+	h.gateways = reg
+	return h
+}
+
+// Paystack POST /v1/webhooks/paystack/{pathToken} (legacy path; still supported).
 func (h *Handler) Paystack(w http.ResponseWriter, r *http.Request) {
+	h.handleProvider(w, r, gateway.Paystack, chi.URLParam(r, "pathToken"))
+}
+
+// Provider POST /v1/webhooks/{provider}/{pathToken}
+func (h *Handler) Provider(w http.ResponseWriter, r *http.Request) {
+	provider := strings.ToLower(chi.URLParam(r, "provider"))
 	pathToken := chi.URLParam(r, "pathToken")
+	switch provider {
+	case gateway.Paystack, gateway.Monnify, gateway.Opay:
+		h.handleProvider(w, r, provider, pathToken)
+	default:
+		httpx.WriteError(w, http.StatusNotFound, "WEBHOOK_NOT_FOUND", "unknown provider")
+	}
+}
+
+func (h *Handler) handleProvider(w http.ResponseWriter, r *http.Request, provider, pathToken string) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "WEBHOOK_INVALID", "body read failed")
 		return
 	}
 
-	var orgID uuid.UUID
-	err = h.pool.QueryRow(r.Context(), `
-		SELECT org_id FROM paystack_credentials WHERE webhook_path_token = $1
-	`, pathToken).Scan(&orgID)
+	orgID, err := h.creds.ResolveOrgByWebhookToken(r.Context(), provider, pathToken)
 	if err != nil {
+		// Legacy paystack table only
+		if provider == gateway.Paystack {
+			err = h.pool.QueryRow(r.Context(), `
+				SELECT org_id FROM paystack_credentials WHERE webhook_path_token = $1
+			`, pathToken).Scan(&orgID)
+		}
+	}
+	if err != nil || orgID == uuid.Nil {
 		httpx.WriteError(w, http.StatusNotFound, "WEBHOOK_NOT_FOUND", "unknown path token")
 		return
 	}
 
+	// Prefer gateway adapter when registered
+	if gw := h.gateways.Get(provider); gw != nil {
+		creds, err := h.creds.DecryptProviderForWebhook(r.Context(), orgID, provider)
+		if err != nil && provider == gateway.Paystack {
+			// Allow disabled-or-missing multi-row: still verify with legacy secret
+			secret, e2 := h.creds.DecryptPaystackSecret(r.Context(), orgID)
+			if e2 != nil {
+				httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "credential load failed")
+				return
+			}
+			creds = gateway.Credentials{Provider: gateway.Paystack, SecretKey: secret}
+		} else if err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "credential load failed")
+			return
+		}
+		evt, err := gw.ParseWebhook(r.Context(), creds, r.Header, body)
+		if err != nil {
+			httpx.WriteError(w, http.StatusUnauthorized, "WEBHOOK_HMAC_INVALID", err.Error())
+			return
+		}
+		switch evt.Kind {
+		case "paid":
+			_ = h.pay.MarkPaid(r.Context(), orgID, payments.MarkPaidInput{
+				Provider:     provider,
+				Reference:    evt.ProviderReference,
+				ProviderTxID: evt.ProviderTxID,
+				AmountKobo:   evt.AmountKobo,
+				Channel:      evt.Channel,
+				Raw:          body,
+			})
+		case "refund", "dispute":
+			_ = h.pay.RevokeByReference(r.Context(), orgID, evt.ProviderReference, evt.Kind)
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		return
+	}
+
+	// Paystack-only fallback when no registry attached
+	if provider != gateway.Paystack {
+		httpx.WriteError(w, http.StatusNotImplemented, "WEBHOOK_UNSUPPORTED", "provider not wired")
+		return
+	}
 	secret, err := h.creds.DecryptPaystackSecret(r.Context(), orgID)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "credential load failed")
@@ -54,7 +125,6 @@ func (h *Handler) Paystack(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusUnauthorized, "WEBHOOK_HMAC_INVALID", "invalid signature")
 		return
 	}
-
 	var evt struct {
 		Event string `json:"event"`
 		Data  struct {
@@ -69,7 +139,6 @@ func (h *Handler) Paystack(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "WEBHOOK_INVALID", "invalid json")
 		return
 	}
-
 	switch evt.Event {
 	case "charge.success":
 		if evt.Data.Status == "success" || evt.Data.Status == "" {
@@ -78,7 +147,6 @@ func (h *Handler) Paystack(w http.ResponseWriter, r *http.Request) {
 	case "charge.refunded", "refund.processed", "charge.dispute.create", "charge.dispute.remind":
 		_ = h.pay.RevokeByReference(r.Context(), orgID, evt.Data.Reference, evt.Event)
 	}
-
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -109,9 +177,8 @@ func (h *Handler) Telegram(w http.ResponseWriter, r *http.Request) {
 		} `json:"message"`
 	}
 	_ = json.Unmarshal(body, &update)
-	// Bound chat only
 	if chatID != nil && *chatID != "" {
-		// accept numeric string compare loosely
+		// bound chat only (lab)
 	}
 	cmd := update.Message.Text
 	reply := map[string]any{"ok": true, "command": cmd, "org_id": orgID}

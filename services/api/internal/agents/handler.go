@@ -198,6 +198,74 @@ func (h *Handler) IssueVouchers(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// IssueOrgVouchers POST /v1/vouchers/batches — owner/manager issue without agent wallet debit.
+func (h *Handler) IssueOrgVouchers(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	if c.Typ != "member" || !auth.CanWriteOrg(c.Role) {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+		return
+	}
+	var req struct {
+		PackageID      string `json:"package_id"`
+		Quantity       int    `json:"quantity"`
+		UnitPriceKobo  int64  `json:"unit_price_kobo"`
+		IdempotencyKey string `json:"idempotency_key"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid json")
+		return
+	}
+	pkgID, err := uuid.Parse(req.PackageID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "package_id required")
+		return
+	}
+	if req.IdempotencyKey == "" {
+		req.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	}
+	by := c.UserID
+	batchID, codes, err := h.svc.IssueOrgBatch(r.Context(), c.OrgID, pkgID, req.Quantity, req.UnitPriceKobo, &by, req.IdempotencyKey)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) {
+			writeAgentErr(w, err)
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
+		"batch_id": batchID,
+		"vouchers": codes,
+		"print": map[string]any{
+			"format": "escpos_lines",
+			"lines":  printLines(codes),
+		},
+	})
+}
+
+// ListVouchers GET /v1/vouchers
+func (h *Handler) ListVouchers(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	status := r.URL.Query().Get("status")
+	items, err := h.svc.ListVouchers(r.Context(), c.OrgID, status, 100)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list vouchers failed")
+		return
+	}
+	if items == nil {
+		items = []VoucherListItem{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 // PrintBatch GET /v1/voucher-batches/{batchId}/print — hints only after first issue
 func (h *Handler) PrintBatch(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())

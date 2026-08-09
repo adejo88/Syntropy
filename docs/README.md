@@ -89,6 +89,9 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | **Data model** | [`design/2026-08-03-syntropy-data-model.md`](./design/2026-08-03-syntropy-data-model.md) | Migration-ready schema |
 | **LLD critical modules** | [`design/lld/2026-08-03-syntropy-lld-critical-modules.md`](./design/lld/2026-08-03-syntropy-lld-critical-modules.md) | Algorithms, packages |
 | **Security design** | [`design/2026-08-03-syntropy-security-design.md`](./design/2026-08-03-syntropy-security-design.md) | Threat model, auth matrix |
+| **Router setup system** | [`design/2026-08-07-router-setup-system.md`](./design/2026-08-07-router-setup-system.md) | Guided MikroTik onboarding: wait-for-online, Phase A/B config, ports/DNS/DHCP/Hotspot/PPPoE |
+| **VPS edge plane + org inventory** | [`design/2026-08-07-vps-edge-plane-org-provisioning.md`](./design/2026-08-07-vps-edge-plane-org-provisioning.md) | Single VPS; host WG; Docker core+edge via deploy script; org create = DB inventory only |
+| **Contabo / VPS install** | [`ops/2026-08-07-contabo-vps-install.md`](./ops/2026-08-07-contabo-vps-install.md) | `deploy/vps/deploy.sh` one-command deploy |
 
 ### 4. Domain language
 
@@ -115,6 +118,7 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | ADR-0005 Money + outbox | [`adr/0005-money-kobo-outbox.md`](./adr/0005-money-kobo-outbox.md) |
 | ADR-0006 Entitlement ID | [`adr/0006-entitlement-identity.md`](./adr/0006-entitlement-identity.md) |
 | ADR-0007 WireGuard fleet | [`adr/0007-wireguard-cgnat-fleet.md`](./adr/0007-wireguard-cgnat-fleet.md) |
+| ADR-0008 VPS edge plane (UDP) | [`adr/0008-vps-edge-plane-udp.md`](./adr/0008-vps-edge-plane-udp.md) |
 
 ### 7. Quality & operations
 

@@ -106,10 +106,16 @@ func (h *Handler) Revenue(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
 		return
 	}
-	items, err := h.svc.RevenueByDay(r.Context(), c.OrgID, 30)
+	from := r.URL.Query().Get("from")
+	to := r.URL.Query().Get("to")
+	groupBy := r.URL.Query().Get("group_by")
+	if groupBy == "" {
+		groupBy = "day"
+	}
+	rep, err := h.svc.RevenueGrouped(r.Context(), c.OrgID, from, to, groupBy)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "revenue failed")
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	httpx.WriteJSON(w, http.StatusOK, rep)
 }

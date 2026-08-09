@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -21,26 +23,162 @@ func NewHubClient(base, token string) *HubClient {
 	return &HubClient{
 		base:   stringsTrimSlash(base),
 		token:  token,
-		client: &http.Client{Timeout: 5 * time.Second},
+		client: &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
 // Enabled reports whether hub-agent is configured.
 func (c *HubClient) Enabled() bool { return c != nil && c.base != "" }
 
-// UpsertPeer PUT /internal/v1/peers/{publicKey}
+// UpsertPeer PUT /internal/v1/peers with public_key in the JSON body.
+// Path-based keys are unsafe: WireGuard base64 public keys often contain '/'.
 func (c *HubClient) UpsertPeer(ctx context.Context, publicKey, allowedIP, routerID, orgID string) error {
 	if !c.Enabled() {
 		return nil
 	}
 	body := map[string]any{
+		"public_key":           publicKey,
 		"allowed_ip":           allowedIP,
 		"persistent_keepalive": 25,
 		"router_id":            routerID,
 		"org_id":               orgID,
 	}
 	b, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.base+"/internal/v1/peers/"+publicKey, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.base+"/internal/v1/peers", bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Hub-Token", c.token)
+	res, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("hub-agent upsert peer: %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return fmt.Errorf("hub-agent upsert peer: status %d: %s", res.StatusCode, stringsTrimSpace(string(msg)))
+	}
+	return nil
+}
+
+// LivePeer is a host WireGuard peer with handshake metadata.
+type LivePeer struct {
+	PublicKey         string     `json:"public_key"`
+	Endpoint          string     `json:"endpoint,omitempty"`
+	AllowedIPs        string     `json:"allowed_ips,omitempty"`
+	LastHandshakeAt   *time.Time `json:"last_handshake_at,omitempty"`
+	LastHandshakeUnix int64      `json:"last_handshake_unix"`
+	Online            bool       `json:"online"`
+}
+
+// ROSResource is live hardware metrics from RouterOS API.
+type ROSResource struct {
+	CPULoadPct    float64 `json:"cpu_load_pct"`
+	MemoryUsedPct float64 `json:"memory_used_pct"`
+	UptimeSec     int64   `json:"uptime_sec"`
+	FreeMemory    int64   `json:"free_memory"`
+	TotalMemory   int64   `json:"total_memory"`
+	Version       string  `json:"version,omitempty"`
+	BoardName     string  `json:"board_name,omitempty"`
+}
+
+// FetchResource POST /internal/v1/ros/resource — pull metrics via WireGuard + RouterOS API.
+func (c *HubClient) FetchResource(ctx context.Context, peerIP, user, password string) (ROSResource, error) {
+	if !c.Enabled() {
+		return ROSResource{}, fmt.Errorf("hub-agent not configured")
+	}
+	body, _ := json.Marshal(map[string]string{
+		"peer_ip": peerIP, "user": user, "password": password,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/internal/v1/ros/resource", bytes.NewReader(body))
+	if err != nil {
+		return ROSResource{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Hub-Token", c.token)
+	res, err := c.client.Do(req)
+	if err != nil {
+		return ROSResource{}, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return ROSResource{}, fmt.Errorf("hub ros resource: status %d: %s", res.StatusCode, string(b))
+	}
+	var out struct {
+		Resource ROSResource `json:"resource"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return ROSResource{}, err
+	}
+	return out.Resource, nil
+}
+
+// ListLivePeers GET /internal/v1/wg/peers
+func (c *HubClient) ListLivePeers(ctx context.Context) ([]LivePeer, error) {
+	if !c.Enabled() {
+		return nil, fmt.Errorf("hub-agent not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/internal/v1/wg/peers", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Hub-Token", c.token)
+	res, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return nil, fmt.Errorf("hub wg peers: status %d: %s", res.StatusCode, string(body))
+	}
+	var out struct {
+		Items []LivePeer `json:"items"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+// ListInterfaces GET /internal/v1/ros/interfaces?peer_ip=
+func (c *HubClient) ListInterfaces(ctx context.Context, peerIP string) ([]RouterInterface, error) {
+	if !c.Enabled() {
+		return nil, fmt.Errorf("hub-agent not configured")
+	}
+	u := c.base + "/internal/v1/ros/interfaces?peer_ip=" + url.QueryEscape(peerIP)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Hub-Token", c.token)
+	res, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return nil, fmt.Errorf("hub interfaces: status %d: %s", res.StatusCode, string(body))
+	}
+	var out struct {
+		Items []RouterInterface `json:"items"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+// ApplyRSC POST /internal/v1/ros/apply
+func (c *HubClient) ApplyRSC(ctx context.Context, peerIP, rsc string) error {
+	if !c.Enabled() {
+		return fmt.Errorf("hub-agent not configured")
+	}
+	body, _ := json.Marshal(map[string]string{"peer_ip": peerIP, "rsc": rsc})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/internal/v1/ros/apply", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -52,13 +190,28 @@ func (c *HubClient) UpsertPeer(ctx context.Context, publicKey, allowedIP, router
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
-		return fmt.Errorf("hub-agent upsert peer: status %d", res.StatusCode)
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return fmt.Errorf("hub apply: status %d: %s", res.StatusCode, string(b))
 	}
 	return nil
 }
 
 func stringsTrimSlash(s string) string {
 	for len(s) > 0 && s[len(s)-1] == '/' {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+func stringsTrimSpace(s string) string {
+	for len(s) > 0 && (s[0] == ' ' || s[0] == '\n' || s[0] == '\r' || s[0] == '\t') {
+		s = s[1:]
+	}
+	for len(s) > 0 {
+		c := s[len(s)-1]
+		if c != ' ' && c != '\n' && c != '\r' && c != '\t' {
+			break
+		}
 		s = s[:len(s)-1]
 	}
 	return s

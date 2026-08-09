@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
@@ -101,6 +102,99 @@ func (h *Handler) PutComms(w http.ResponseWriter, r *http.Request) {
 		default:
 			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to store comms credentials")
 		}
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// ListPaymentProviders GET /v1/orgs/me/payment-providers
+func (h *Handler) ListPaymentProviders(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	items, err := h.svc.ListProviders(r.Context(), c.OrgID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list providers failed")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// PutPaymentProvider PUT /v1/orgs/me/payment-providers/{provider}
+func (h *Handler) PutPaymentProvider(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	provider := chi.URLParam(r, "provider")
+	var req struct {
+		Enabled      *bool  `json:"enabled"`
+		Environment  string `json:"environment"`
+		PublicKey    string `json:"public_key"`
+		Secret       string `json:"secret"`
+		APIKey       string `json:"api_key"`
+		SecretKey    string `json:"secret_key"`
+		ContractCode string `json:"contract_code"`
+		MerchantID   string `json:"merchant_id"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "CRED_INVALID_REQUEST", "Invalid JSON body")
+		return
+	}
+	// Normalize secret field names
+	secret := req.Secret
+	if secret == "" {
+		secret = req.SecretKey
+	}
+	out, err := h.svc.PutProvider(r.Context(), c.OrgID, c.UserID, c.Role, provider, PutProviderRequest{
+		Enabled: req.Enabled, Environment: req.Environment,
+		PublicKey: req.PublicKey, Secret: secret,
+		APIKey: req.APIKey, SecretKey: secret, ContractCode: req.ContractCode,
+		MerchantID: req.MerchantID, PublicKeyO: req.PublicKey, SecretKeyO: secret,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrForbidden):
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+		case errors.Is(err, ErrInvalidInput):
+			httpx.WriteError(w, http.StatusBadRequest, "CRED_INVALID_REQUEST", "missing required credentials for provider")
+		default:
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to store credentials")
+		}
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// PatchPaymentProvider PATCH /v1/orgs/me/payment-providers/{provider}
+func (h *Handler) PatchPaymentProvider(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	provider := chi.URLParam(r, "provider")
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil || req.Enabled == nil {
+		httpx.WriteError(w, http.StatusBadRequest, "CRED_INVALID_REQUEST", "enabled required")
+		return
+	}
+	out, err := h.svc.PatchProviderEnabled(r.Context(), c.OrgID, c.Role, provider, *req.Enabled)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			httpx.WriteError(w, http.StatusNotFound, "CRED_NOT_FOUND", "Configure credentials first")
+			return
+		}
+		if errors.Is(err, ErrForbidden) {
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "patch failed")
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)

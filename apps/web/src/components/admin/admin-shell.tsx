@@ -14,6 +14,12 @@ import {
   Settings,
   Users,
   Menu,
+  UserCheck,
+  CreditCard,
+  Activity,
+  History,
+  Database,
+  ScrollText,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -28,14 +34,22 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { apiBase } from "@/lib/api";
+import { OrgSwitcher } from "@/components/admin/org-switcher";
+import { useAdminSession } from "@/components/admin/use-admin-session";
 
 const nav = [
   { href: "/admin", label: "Overview", icon: LayoutDashboard, exact: true },
   { href: "/admin/sites", label: "Sites & routers", icon: Radio },
+  { href: "/admin/sessions", label: "Live sessions", icon: Activity },
   { href: "/admin/packages", label: "Packages", icon: Package },
+  { href: "/admin/vouchers", label: "Vouchers", icon: CreditCard },
+  { href: "/admin/entitlements", label: "Subscribers", icon: UserCheck },
+  { href: "/admin/radius/radcheck", label: "RADIUS users", icon: Database },
+  { href: "/admin/radius/radacct", label: "RADIUS accounting", icon: ScrollText },
   { href: "/admin/pnl", label: "Financial P&L", icon: Receipt },
   { href: "/admin/agents", label: "Agents & POS", icon: Users },
-  { href: "/admin/settings", label: "Org & settings", icon: Settings },
+  { href: "/admin/settings", label: "Settings", icon: Settings },
+  { href: "/admin/audit", label: "Audit log", icon: History },
   { href: "/agent", label: "Agent desk", icon: Wallet },
 ];
 
@@ -98,6 +112,7 @@ export function AdminShell({
   children,
 }: AdminShellProps) {
   const pathname = usePathname();
+  const { token } = useAdminSession();
 
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground md:flex-row">
@@ -154,6 +169,7 @@ export function AdminShell({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {token ? <OrgSwitcher token={token} /> : null}
             <ThemeToggle />
             <Button type="button" variant="outline" size="sm" onClick={onLogout}>
               <LogOut className="size-4" aria-hidden />

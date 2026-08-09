@@ -18,10 +18,15 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/docsapi"
+	"github.com/salanium/syntropy/services/api/internal/entitlements"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
+	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/grace"
 	"github.com/salanium/syntropy/services/api/internal/health"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/monnify"
+	"github.com/salanium/syntropy/services/api/internal/opay"
+	"github.com/salanium/syntropy/services/api/internal/onboard"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/payments"
@@ -31,10 +36,12 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/portal"
+	"github.com/salanium/syntropy/services/api/internal/radiusops"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/reports"
 	"github.com/salanium/syntropy/services/api/internal/restore"
 	"github.com/salanium/syntropy/services/api/internal/seed"
+	"github.com/salanium/syntropy/services/api/internal/sessions"
 	"github.com/salanium/syntropy/services/api/internal/socket"
 	"github.com/salanium/syntropy/services/api/internal/webhooks"
 	"github.com/salanium/syntropy/services/api/migrations"
@@ -71,42 +78,75 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := seed.Admin(ctx, pool, kmsProvider, seed.AdminConfig{
-		Email:       cfg.SeedAdminEmail,
-		Password:    cfg.SeedAdminPassword,
-		OrgName:     cfg.SeedAdminOrgName,
-		DisplayName: cfg.SeedAdminDisplayName,
-	}); err != nil {
-		slog.Error("seed admin", "error", err)
-		os.Exit(1)
+	// Lab-only seed: skipped when email/password empty (production VPS: no seed org).
+	if cfg.SeedAdminEmail != "" && cfg.SeedAdminPassword != "" {
+		if err := seed.Admin(ctx, pool, kmsProvider, seed.AdminConfig{
+			Email:       cfg.SeedAdminEmail,
+			Password:    cfg.SeedAdminPassword,
+			OrgName:     cfg.SeedAdminOrgName,
+			DisplayName: cfg.SeedAdminDisplayName,
+		}); err != nil {
+			slog.Error("seed admin", "error", err)
+			os.Exit(1)
+		}
+	} else {
+		slog.Info("seed admin skipped (no SYNTROPY_SEED_ADMIN_EMAIL/PASSWORD)")
 	}
 
 	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
 	authSvc := auth.NewService(pool, tokenSvc)
 	orgSvc := orgs.NewService(pool, kmsProvider)
+	onboardSvc := onboard.NewService(pool, kmsProvider, orgSvc, authSvc, onboard.EdgeConfig{
+		PublicHost:      cfg.PublicHost,
+		WGEndpoint:      cfg.WGHubEndpoint,
+		WGHubPublicKey:  cfg.WGHubPublicKey,
+		WGSubnet:        cfg.WGSubnet,
+		RadiusHost:      cfg.RadiusHost,
+		RadiusAuthPort:  cfg.RadiusAuthPort,
+		RadiusAcctPort:  cfg.RadiusAcctPort,
+		HubAgentURL:     firstNonEmpty(cfg.HubAgentBaseURL, "http://127.0.0.1:8090"),
+		HubAgentToken:   cfg.HubAgentToken,
+		RequireComplete: cfg.ProvisionStrict, // only fail signup if platform edge env incomplete
+	})
+	onboardH := onboard.NewHandler(onboardSvc)
 	credSvc := credentials.NewService(pool, kmsProvider, cfg.PublicAPIBase)
 	hubClient := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
-	fleetSvc := fleet.NewService(pool, kmsProvider, hubClient, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase)
+	fleetSvc := fleet.NewService(pool, kmsProvider, hubClient, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).
+		WithRadiusPorts(cfg.RadiusAuthPort, cfg.RadiusAcctPort).
+		WithBootstrapEnvFallback(cfg.BootstrapAllowEnvFallback).
+		WithWGSubnet(cfg.WGSubnet)
 	pkgSvc := packages.NewService(pool)
 	psClient := paystack.NewClient(cfg.PaystackMock)
-	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase)
+	// Multi-gateway registry (BYOK Paystack / Monnify / OPay)
+	gwReg := gateway.Registry{
+		gateway.Paystack: paystack.NewAdapter(psClient),
+		gateway.Monnify:  monnify.NewClient(cfg.PaystackMock), // reuse mock flag for lab
+		gateway.Opay:     opay.NewClient(cfg.PaystackMock),
+	}
+	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase).WithGateways(gwReg)
 	graceSvc := grace.NewService(pool)
 	restoreSvc := restore.NewService(pool)
 	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
 	agentSvc := agents.NewService(pool, tokenSvc)
 	reportSvc := reports.NewService(pool)
+	entSvc := entitlements.NewService(pool)
+	radiusOpsSvc := radiusops.NewService(pool)
 
 	authH := auth.NewHandler(authSvc)
-	orgH := orgs.NewHandler(orgSvc)
+	orgH := orgs.NewHandler(orgSvc).WithAuth(authSvc)
 	credH := credentials.NewHandler(credSvc)
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
-	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc)
-	whH := webhooks.NewHandler(pool, paySvc, credSvc)
+	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc)
+	whH := webhooks.NewHandler(pool, paySvc, credSvc).WithGateways(gwReg)
 	payAdminH := payments.NewAdminHandler(paySvc)
 	auditH := audit.NewHandler(pool)
 	agentH := agents.NewHandler(agentSvc)
 	reportH := reports.NewHandler(reportSvc)
+	sessionSvc := sessions.NewService(pool)
+	sessionH := sessions.NewHandler(sessionSvc)
+	entH := entitlements.NewHandler(entSvc)
+	radiusOpsH := radiusops.NewHandler(radiusOpsSvc)
 	healthH := health.NewHandler(pool)
 	docsH := docsapi.NewHandler()
 
@@ -125,6 +165,8 @@ func main() {
 
 	r.Get("/healthz", healthH.Live)
 	r.Get("/readyz", healthH.Ready)
+	// MikroTik captive portal login.html (fetched by bootstrap .rsc onto the router)
+	r.Get("/hotspot/{slug}/login.html", fleet.ServeHotspotLogin(cfg.PublicPortalBase))
 	// OpenAPI + Scalar API Reference (PR-29 surface)
 	r.Get("/openapi.yaml", docsH.OpenAPI)
 	r.Get("/openapi.json", docsH.OpenAPI) // same YAML payload; clients may request either path
@@ -140,6 +182,7 @@ func main() {
 		r.Post("/orgs", orgH.Create)
 
 		r.Get("/portal/{routerSlug}/packages", portalH.ListPackages)
+		r.Get("/portal/{routerSlug}/payment-methods", portalH.ListPaymentMethods)
 		r.Post("/portal/intents", portalH.CreateIntent)
 		r.Get("/portal/intents/{intentId}", portalH.GetIntent)
 		r.Post("/portal/intents/{intentId}/grace", portalH.StartGrace)
@@ -207,41 +250,90 @@ func main() {
 			}
 			httpx.WriteJSON(w, http.StatusOK, out)
 		})
+		// Specific webhook paths before the generic {provider} matcher
 		r.Post("/webhooks/paystack/{pathToken}", whH.Paystack)
 		r.Post("/webhooks/telegram/{pathToken}", whH.Telegram)
+		r.Post("/webhooks/{provider}/{pathToken}", whH.Provider)
+
+		// Zero-touch bootstrap: router fetches .rsc by unguessable path token (no JWT)
+		r.Get("/bootstrap/{token}/rsc", fleetH.FetchBootstrapRSC)
+		// Phase-B network config script download (public path token)
+		r.Get("/network-config/{token}/rsc", fleetH.FetchNetworkConfigRSC)
+		// Router edge telemetry (path token; GET query from MikroTik /tool fetch)
+		r.Get("/edge/telemetry/{token}", fleetH.EdgeTelemetry)
+		r.Post("/edge/telemetry/{token}", fleetH.EdgeTelemetry)
+
+		// Public org onboarding (Get started → provision job)
+		r.Post("/onboarding/organizations", onboardH.CreateOrganization)
+		r.Get("/onboarding/jobs/{jobId}", onboardH.GetJob)
+		r.Post("/onboarding/jobs/{jobId}/retry", onboardH.RetryJob)
+		r.Post("/onboarding/jobs/{jobId}/complete", onboardH.Complete)
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Authenticate(tokenSvc))
 
+			r.Get("/auth/memberships", orgH.ListMemberships)
+			r.Post("/auth/switch-org", orgH.SwitchOrg)
+
 			r.Get("/orgs/me", orgH.GetMe)
 			r.Patch("/orgs/me", orgH.PatchMe)
+			r.Get("/orgs/me/network-profile", onboardH.GetNetworkProfile)
 			r.Get("/orgs/me/members", orgH.ListMembers)
 			r.Post("/orgs/me/members", orgH.InviteMember)
 			r.Get("/orgs/me/audit-logs", auditH.List)
 
 			r.Put("/orgs/me/paystack", credH.PutPaystack)
 			r.Get("/orgs/me/paystack", credH.GetPaystack)
+			r.Get("/orgs/me/payment-providers", credH.ListPaymentProviders)
+			r.Put("/orgs/me/payment-providers/{provider}", credH.PutPaymentProvider)
+			r.Patch("/orgs/me/payment-providers/{provider}", credH.PatchPaymentProvider)
 			r.Put("/orgs/me/comms", credH.PutComms)
 			r.Get("/orgs/me/comms", credH.GetComms)
 
 			r.Get("/sites", fleetH.ListSites)
 			r.Post("/sites", fleetH.CreateSite)
+			r.Get("/sites/{siteId}", fleetH.GetSite)
+			r.Put("/sites/{siteId}/branding", fleetH.PutSiteBranding)
 			r.Get("/routers", fleetH.ListRouters)
 			r.Post("/routers", fleetH.CreateRouter)
 			r.Get("/routers/{routerId}", fleetH.GetRouter)
+			r.Patch("/routers/{routerId}", fleetH.PatchRouter)
 			r.Post("/routers/{routerId}/bootstrap", fleetH.Bootstrap)
+			r.Get("/routers/{routerId}/status", fleetH.GetRouterStatus)
+			r.Get("/routers/{routerId}/metrics-enable-rsc", fleetH.MetricsEnableScript)
+			r.Get("/routers/{routerId}/setup-state", fleetH.GetSetupState)
+			r.Get("/routers/{routerId}/interfaces", fleetH.ListInterfaces)
+			r.Post("/routers/{routerId}/network-config", fleetH.ApplyNetworkConfig)
+			r.Get("/routers/{routerId}/network-config/jobs/{jobId}", fleetH.GetConfigJob)
+			r.Post("/routers/{routerId}/telemetry", fleetH.ReportTelemetry)
 
 			r.Get("/packages", pkgH.List)
 			r.Post("/packages", pkgH.Create)
 			r.Get("/packages/{packageId}", pkgH.Get)
+			r.Patch("/packages/{packageId}", pkgH.Patch)
 			r.Delete("/packages/{packageId}", pkgH.Delete)
 
+			r.Get("/sessions", sessionH.List)
+			r.Post("/sessions/{entitlementId}/kick", sessionH.Kick)
+
+			r.Get("/entitlements", entH.List)
+			r.Post("/entitlements/grant", entH.ManualGrant)
+			r.Post("/entitlements/{id}/revoke", entH.Revoke)
+			r.Post("/entitlements/{id}/extend", entH.Extend)
+			r.Post("/entitlements/{id}/regenerate-credentials", entH.RegenerateCredentials)
+
+			r.Get("/radius/radcheck", radiusOpsH.ListRadcheck)
+			r.Get("/radius/radacct", radiusOpsH.ListRadacct)
+
+			r.Get("/payments/recent", payAdminH.ListRecent)
 			r.Post("/payments/verify", payAdminH.VerifyPaystack)
 
 			r.Get("/agents", agentH.List)
 			r.Post("/agents", agentH.Create)
 			r.Post("/agents/{agentId}/wallet/topup", agentH.TopUp)
 			r.Post("/agents/{agentId}/vouchers/batches", agentH.IssueVouchers)
+			r.Post("/vouchers/batches", agentH.IssueOrgVouchers)
+			r.Get("/vouchers", agentH.ListVouchers)
 			r.Get("/voucher-batches/{batchId}/print", agentH.PrintBatch)
 
 			r.Get("/expenses", reportH.ListExpenses)
@@ -281,4 +373,13 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	slog.Info("shutdown complete")
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

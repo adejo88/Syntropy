@@ -1,15 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { DollarSign, Loader2, Receipt, RefreshCw, Trash2, TrendingUp } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  DollarSign,
+  Loader2,
+  Receipt,
+  RefreshCw,
+  Trash2,
+  TrendingUp,
+} from "lucide-react";
 import { toast } from "sonner";
-import { AdminLogin } from "@/components/admin/admin-login";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAdminSession } from "@/components/admin/use-admin-session";
+import Link from "next/link";
 import { CreateExpenseSheet } from "@/components/admin/create-expense-sheet";
-import { PaystackKeySheet } from "@/components/admin/paystack-key-sheet";
-import { authFetch, formatNaira, type Expense, type PnlReport } from "@/lib/api";
-import { Button } from "@/components/ui/button";
+import {
+  authFetch,
+  formatNaira,
+  type Expense,
+  type PnlReport,
+  type RevenueGroupBy,
+  type RevenueReport,
+} from "@/lib/api";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -28,10 +42,25 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+
+function monthBounds(): { from: string; to: string } {
+  const now = new Date();
+  const from = new Date(now.getFullYear(), now.getMonth(), 1);
+  const to = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  return { from: fmt(from), to: fmt(to) };
+}
 
 export default function AdminPnLPage() {
-  const { token, login, logout, isAuthed } = useAdminSession();
+  const { token, logout } = useAdminSession();
+  const defaults = useMemo(() => monthBounds(), []);
+  const [from, setFrom] = useState(defaults.from);
+  const [to, setTo] = useState(defaults.to);
+  const [groupBy, setGroupBy] = useState<RevenueGroupBy>("day");
   const [pnl, setPnl] = useState<PnlReport | null>(null);
+  const [revenue, setRevenue] = useState<RevenueReport | null>(null);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,32 +69,43 @@ export default function AdminPnLPage() {
     setLoading(true);
     setError(null);
     try {
-      const [pnlRes, expRes] = await Promise.all([
-        authFetch("/v1/reports/pnl", token),
+      const qs = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+      const [pnlRes, expRes, revRes] = await Promise.all([
+        authFetch(`/v1/reports/pnl?${qs}`, token),
         authFetch("/v1/expenses", token),
+        authFetch(
+          `/v1/reports/revenue?${qs}&group_by=${encodeURIComponent(groupBy)}`,
+          token,
+        ),
       ]);
 
       if (pnlRes.ok) {
         setPnl(await pnlRes.json());
+      } else {
+        setPnl(null);
       }
       if (expRes.ok) {
         const expData = await expRes.json();
         setExpenses(expData.items ?? expData ?? []);
+      }
+      if (revRes.ok) {
+        setRevenue(await revRes.json());
+      } else {
+        setRevenue(null);
       }
     } catch {
       setError("Failed to load P&L financial data.");
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, from, to, groupBy]);
 
   useEffect(() => {
-    if (!isAuthed) return;
     const t = window.setTimeout(() => {
       void loadData();
     }, 0);
     return () => window.clearTimeout(t);
-  }, [isAuthed, loadData]);
+  }, [loadData]);
 
   const voidExpense = async (expenseId: string) => {
     if (!confirm("Are you sure you want to void this expense?")) return;
@@ -84,12 +124,18 @@ export default function AdminPnLPage() {
     }
   };
 
-  if (!isAuthed) {
-    return <AdminLogin onSuccess={login} />;
-  }
+  const profitKobo = pnl
+    ? (pnl.pnl_kobo ?? pnl.revenue_kobo - pnl.expenses_kobo)
+    : 0;
+  const marginPct =
+    pnl && pnl.revenue_kobo > 0
+      ? Math.round((profitKobo / pnl.revenue_kobo) * 100)
+      : 0;
 
-  const profitKobo = pnl ? pnl.pnl_kobo ?? (pnl.revenue_kobo - pnl.expenses_kobo) : 0;
-  const marginPct = pnl && pnl.revenue_kobo > 0 ? Math.round((profitKobo / pnl.revenue_kobo) * 100) : 0;
+  const maxRowAmount = Math.max(
+    1,
+    ...(revenue?.rows ?? []).map((r) => r.amount_kobo),
+  );
 
   return (
     <AdminShell
@@ -98,16 +144,47 @@ export default function AdminPnLPage() {
       onLogout={logout}
     >
       <div className="w-full space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="text-2xl font-bold tracking-tight">Financial Performance</h2>
+            <h2 className="text-2xl font-bold tracking-tight">
+              Financial Performance
+            </h2>
             <p className="text-sm text-muted-foreground">
-              Gross revenue from Paystack/agents minus operating expenses (bandwidth, diesel, rent).
+              Gateway + agent top-ups + owner voucher redemptions − expenses.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="pnl-from" className="text-xs">
+                From
+              </Label>
+              <Input
+                id="pnl-from"
+                type="date"
+                value={from}
+                onChange={(e) => setFrom(e.target.value)}
+                className="h-9 w-36"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="pnl-to" className="text-xs">
+                To
+              </Label>
+              <Input
+                id="pnl-to"
+                type="date"
+                value={to}
+                onChange={(e) => setTo(e.target.value)}
+                className="h-9 w-36"
+              />
+            </div>
             <CreateExpenseSheet token={token} onSuccess={() => void loadData()} />
-            <PaystackKeySheet token={token} onSuccess={() => void loadData()} />
+            <Link
+              href="/admin/settings?tab=payments"
+              className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
+            >
+              Paystack settings
+            </Link>
             <Button
               type="button"
               variant="outline"
@@ -134,7 +211,6 @@ export default function AdminPnLPage() {
           </Alert>
         )}
 
-        {/* P&L Board Strip */}
         <div className="grid gap-4 sm:grid-cols-4">
           <Card size="sm" className="border-primary/20">
             <CardHeader className="pb-2">
@@ -146,7 +222,9 @@ export default function AdminPnLPage() {
               </CardTitle>
               <p className="text-[11px] text-muted-foreground flex items-center gap-1">
                 <DollarSign className="size-3 text-primary" />
-                Total collections
+                Gate {formatNaira(pnl?.gateway_revenue_kobo ?? 0)} · Agent{" "}
+                {formatNaira(pnl?.agent_topup_kobo ?? 0)} · Voucher{" "}
+                {formatNaira(pnl?.voucher_redeemed_kobo ?? 0)}
               </p>
             </CardHeader>
           </Card>
@@ -196,7 +274,84 @@ export default function AdminPnLPage() {
           </Card>
         </div>
 
-        {/* Expenses Table Card */}
+        <Card size="sm">
+          <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <CardTitle className="normal-case tracking-tight text-base flex items-center gap-2">
+                <TrendingUp className="size-4 text-primary" />
+                Revenue breakdown
+              </CardTitle>
+              <CardDescription>
+                Total{" "}
+                <strong className="font-mono text-foreground">
+                  {formatNaira(revenue?.total_kobo ?? 0)}
+                </strong>
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(["day", "site", "package", "channel"] as RevenueGroupBy[]).map(
+                (g) => (
+                  <Button
+                    key={g}
+                    type="button"
+                    size="xs"
+                    variant={groupBy === g ? "default" : "outline"}
+                    onClick={() => setGroupBy(g)}
+                    className="uppercase"
+                  >
+                    {g}
+                  </Button>
+                ),
+              )}
+            </div>
+          </CardHeader>
+          <CardContent>
+            {loading && !revenue ? (
+              <Skeleton className="h-24 w-full" />
+            ) : !revenue?.rows || revenue.rows.length === 0 ? (
+              <p className="text-xs text-muted-foreground py-6 text-center">
+                No revenue rows for this range / group.
+              </p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Key ({groupBy})</TableHead>
+                    <TableHead>Count</TableHead>
+                    <TableHead>Share</TableHead>
+                    <TableHead className="text-right">Amount</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {revenue.rows.map((row) => (
+                    <TableRow key={row.key}>
+                      <TableCell className="font-mono text-xs">
+                        {row.key}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {row.count}
+                      </TableCell>
+                      <TableCell className="w-[40%]">
+                        <div className="h-2 rounded-full bg-muted overflow-hidden">
+                          <div
+                            className="h-full bg-primary/80"
+                            style={{
+                              width: `${Math.max(4, (row.amount_kobo / maxRowAmount) * 100)}%`,
+                            }}
+                          />
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs font-semibold text-primary">
+                        {formatNaira(row.amount_kobo)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+
         <Card size="sm">
           <CardHeader>
             <CardTitle className="normal-case tracking-tight text-base flex items-center gap-2">
@@ -204,7 +359,7 @@ export default function AdminPnLPage() {
               Recorded Operating Expenses ({expenses.length})
             </CardTitle>
             <CardDescription>
-              Log transit bandwidth, generator fuel, site rent, and maintenance expenses for profit calculation.
+              Log transit bandwidth, generator fuel, site rent, and maintenance.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -212,7 +367,7 @@ export default function AdminPnLPage() {
               <Skeleton className="h-32 w-full" />
             ) : expenses.length === 0 ? (
               <p className="text-xs text-muted-foreground py-6 text-center">
-                No operating expenses recorded yet. Click &quot;Log Expense&quot; above to add your bandwidth or fuel cost.
+                No operating expenses recorded yet.
               </p>
             ) : (
               <Table>
@@ -227,17 +382,29 @@ export default function AdminPnLPage() {
                 </TableHeader>
                 <TableBody>
                   {expenses.map((e) => (
-                    <TableRow key={e.id} className={e.voided_at ? "opacity-40 line-through" : ""}>
-                      <TableCell className="font-mono text-xs">{e.expense_date}</TableCell>
+                    <TableRow
+                      key={e.id}
+                      className={e.voided_at ? "opacity-40 line-through" : ""}
+                    >
+                      <TableCell className="font-mono text-xs">
+                        {e.expense_date}
+                      </TableCell>
                       <TableCell>
-                        <Badge variant="outline" className="capitalize text-[10px]">
+                        <Badge
+                          variant="outline"
+                          className="capitalize text-[10px]"
+                        >
                           {e.category.replace(/_/g, " ")}
                         </Badge>
                       </TableCell>
                       <TableCell className="font-medium">
                         <div>
                           <p>{e.title}</p>
-                          {e.notes && <p className="text-[11px] text-muted-foreground font-normal">{e.notes}</p>}
+                          {e.notes && (
+                            <p className="text-[11px] text-muted-foreground font-normal">
+                              {e.notes}
+                            </p>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs font-semibold text-destructive">

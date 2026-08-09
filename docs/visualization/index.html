@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Syntropy — System Architecture & Interfaces</title>
+  
+  <!-- Google Fonts & Font Awesome Icons -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+  <style>
+    :root {
+      --bg-dark: #070b14;
+      --panel-bg: #0d1424;
+      --panel-border: rgba(255, 255, 255, 0.12);
+      --accent: #00e5ff;
+      --accent-glow: rgba(0, 229, 255, 0.2);
+      --accent-indigo: #6366f1;
+      --accent-emerald: #10b981;
+      --accent-amber: #f59e0b;
+      --accent-rose: #f43f5e;
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --font-main: 'Inter', sans-serif;
+      --font-heading: 'Outfit', sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    body {
+      background-color: var(--bg-dark);
+      color: var(--text-main);
+      font-family: var(--font-main);
+      overflow: hidden;
+      height: 100vh;
+      width: 100vw;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Header */
+    header {
+      z-index: 10;
+      background: var(--panel-bg);
+      border-bottom: 1px solid var(--panel-border);
+      padding: 12px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-logo {
+      width: 34px;
+      height: 34px;
+      background: var(--accent);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #000;
+      font-size: 16px;
+      box-shadow: 0 0 12px var(--accent-glow);
+    }
+
+    .brand-text h1 {
+      font-family: var(--font-heading);
+      font-size: 17px;
+      font-weight: 700;
+      color: #fff;
+    }
+
+    .brand-text p {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* Main Workspace */
+    .workspace {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    /* SVG Canvas Viewport */
+    .arch-viewport {
+      flex: 1;
+      overflow: auto;
+      padding: 20px;
+      position: relative;
+      background: radial-gradient(circle at 50% 30%, rgba(13, 20, 36, 0.6) 0%, var(--bg-dark) 100%);
+    }
+
+    .arch-svg {
+      min-width: 1350px;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Inspector Drawer */
+    .inspector-drawer {
+      width: 380px;
+      background: var(--panel-bg);
+      border-left: 1px solid var(--panel-border);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+    }
+
+    .panel-title {
+      font-family: var(--font-heading);
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--panel-border);
+    }
+
+    .info-card {
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--panel-border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .info-label {
+      font-size: 10px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .info-value {
+      font-size: 12px;
+      color: var(--text-main);
+      line-height: 1.45;
+    }
+
+    .code-block {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      background: #050811;
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      padding: 10px;
+      color: #a7f3d0;
+      white-space: pre-wrap;
+      word-break: break-all;
+      overflow-x: auto;
+    }
+
+    .badge-tag {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      background: rgba(0, 229, 255, 0.12);
+      color: var(--accent);
+      border: 1px solid rgba(0, 229, 255, 0.3);
+      margin: 2px 2px 2px 0;
+    }
+
+    .badge-tag.tb {
+      background: rgba(245, 158, 11, 0.15);
+      color: var(--accent-amber);
+      border-color: rgba(245, 158, 11, 0.3);
+    }
+
+    /* Modal Overlay */
+    .modal-overlay {
+      position: absolute;
+      top: 0; left: 0; width: 100%; height: 100%;
+      z-index: 30;
+      background: rgba(0, 0, 0, 0.75);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .modal-card {
+      background: #0f172a;
+      border: 1px solid var(--accent);
+      border-radius: 14px;
+      width: 520px; max-width: 90vw;
+      padding: 24px;
+      display: flex; flex-direction: column; gap: 14px;
+      box-shadow: 0 0 30px var(--accent-glow);
+    }
+
+    .modal-header { display: flex; justify-content: space-between; align-items: center; }
+    .node-title-group { display: flex; align-items: center; gap: 12px; }
+    .node-icon-badge { width: 42px; height: 42px; border-radius: 8px; background: rgba(0, 229, 255, 0.12); border: 1px solid var(--accent); display: flex; align-items: center; justify-content: center; color: var(--accent); font-size: 18px; }
+    .node-name { font-family: var(--font-heading); font-size: 18px; font-weight: 700; color: #fff; }
+    .btn-close { background: rgba(255, 255, 255, 0.08); border: none; color: var(--text-muted); width: 28px; height: 28px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all 0.2s ease; }
+    .btn-close:hover { background: var(--accent-rose); color: #fff; }
+  </style>
+</head>
+<body>
+
+  <!-- Header -->
+  <header>
+    <div class="brand">
+      <div class="brand-logo"><i class="fa-solid fa-sitemap"></i></div>
+      <div class="brand-text">
+        <h1>Syntropy System Architecture Topology</h1>
+        <p>Salanium Technologies · High-Level System Specification (HLD)</p>
+      </div>
+    </div>
+
+    <div style="font-size: 12px; color: var(--text-muted);">
+      <i class="fa-solid fa-mouse-pointer" style="color: var(--accent);"></i> Click any component or connection line to inspect specification details
+    </div>
+  </header>
+
+  <!-- Workspace -->
+  <div class="workspace">
+    
+    <!-- SVG Viewport -->
+    <div class="arch-viewport">
+      <svg class="arch-svg" id="arch-svg" xmlns="http://www.w3.org/2000/svg">
+        <!-- SVG content rendered via JS -->
+      </svg>
+    </div>
+
+    <!-- Inspector Drawer -->
+    <div class="inspector-drawer">
+      <div class="panel-title">
+        <i class="fa-solid fa-microchip"></i> Interface & Component Inspector
+      </div>
+
+      <div class="info-card">
+        <div class="info-label"><i class="fa-solid fa-link"></i> Selected Entity</div>
+        <div class="info-value" id="insp-name" style="font-weight: 700; color: var(--accent);">Syntropy Go API (C-API)</div>
+      </div>
+
+      <div class="info-card">
+        <div class="info-label"><i class="fa-solid fa-arrow-right-arrow-left"></i> Connection Direction / Layer</div>
+        <div class="info-value" id="insp-direction">Core Service Façade</div>
+      </div>
+
+      <div class="info-card">
+        <div class="info-label"><i class="fa-solid fa-network-wired"></i> Transport & Protocol</div>
+        <div class="info-value" id="insp-protocol"><span class="badge-tag">HTTPS REST</span> <span class="badge-tag">PostgreSQL SQL</span></div>
+      </div>
+
+      <div class="info-card">
+        <div class="info-label"><i class="fa-solid fa-shield-halved"></i> Security & Trust Boundary</div>
+        <div class="info-value" id="insp-security">System of record. Only service façade allowed to execute Paystack secret API calls and DB mutations.</div>
+      </div>
+
+      <div class="info-card">
+        <div class="info-label"><i class="fa-solid fa-code"></i> Interface Payload / Details</div>
+        <div class="code-block" id="insp-code">// Select an interface or component to inspect payload contract</div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Component Detail Modal -->
+  <div class="modal-overlay" id="node-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="node-title-group">
+          <div class="node-icon-badge" id="modal-icon"><i class="fa-solid fa-server"></i></div>
+          <div>
+            <div class="node-name" id="modal-name">Component Name</div>
+            <div style="font-size: 11px; color: var(--text-muted);" id="modal-type">Runtime Layer</div>
+          </div>
+        </div>
+        <button class="btn-close" onclick="closeModal()"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div class="info-card">
+        <div class="info-label"><i class="fa-solid fa-gears"></i> Architectural Responsibility (Must)</div>
+        <div class="info-value" id="modal-must">Responsibilities...</div>
+      </div>
+
+      <div class="info-card">
+        <div class="info-label"><i class="fa-solid fa-ban"></i> Architectural Boundaries (Must Not)</div>
+        <div class="info-value" id="modal-mustnot">Prohibited operations...</div>
+      </div>
+
+      <div class="info-card">
+        <div class="info-label"><i class="fa-solid fa-circle-nodes"></i> Connected Master Interfaces</div>
+        <div class="info-value" id="modal-interfaces">IF-* interfaces</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /* ========================================================================
+       1. SPACIOUS GRID TOPOLOGY & COMPONENT DEFINITIONS (Clean Layout)
+       ======================================================================== */
+    const SUBSYSTEMS = {
+      EDGE: { name: 'User & Access Edge', bounds: { x: 30, y: 30, w: 250, h: 680 } },
+      ROUTERS: { name: 'Network Access Fleet', bounds: { x: 310, y: 30, w: 250, h: 680 } },
+      CLOUD: { name: 'Syntropy Cloud Platform', bounds: { x: 590, y: 30, w: 490, h: 680 } },
+      EXT: { name: 'External Gateways & KMS', bounds: { x: 1110, y: 30, w: 260, h: 680 } }
+    };
+
+    // Card dimensions: Width = 200px, Height = 54px (Zero text truncation)
+    const COMPONENTS = {
+      BROWSER: { id: 'BROWSER', name: 'User Device (Browser)', tier: 'EDGE', pos: { x: 55, y: 90 }, icon: 'fa-mobile-screen-button', must: 'Renders Captive Portal (gate.*) and submits checkout forms.', mustnot: 'Hold secrets or execute RADIUS logic.', interfaces: ['IF-BROWSER-PORTAL', 'IF-BROWSER-HS'] },
+      AGENT: { id: 'AGENT', name: 'Agent POS App', tier: 'EDGE', pos: { x: 55, y: 330 }, icon: 'fa-cash-register', must: 'Requests voucher batches and prints thermal receipts via Web Bluetooth.', mustnot: 'Bypass wallet balance checks.', interfaces: ['IF-WEB-API'] },
+      CPE: { id: 'CPE', name: 'PPPoE Home CPE', tier: 'EDGE', pos: { x: 55, y: 560 }, icon: 'fa-router', must: 'Initiates PPPoE LCP/PAP WAN connection to WISP.', mustnot: 'Mutate payment state.', interfaces: ['IF-NET-PPPOE'] },
+
+      NAS: { id: 'NAS', name: 'MikroTik NAS Fleet', tier: 'ROUTERS', pos: { x: 335, y: 330 }, icon: 'fa-wifi', must: 'Enforces Hotspot & PPPoE sessions, Session-Timeout, and Mikrotik-Rate-Limit.', mustnot: 'Be system of record for payments.', interfaces: ['IF-NAS-RADIUS', 'IF-WG-NAS', 'IF-WRK-COA', 'IF-API-ROSAPI', 'IF-BROWSER-HS'] },
+
+      // Cloud Tier - 2 Distinct Spaced Columns (Left x=610, Right x=850)
+      WEB: { id: 'WEB', name: 'Next.js App (C-WEB)', tier: 'CLOUD', pos: { x: 610, y: 90 }, icon: 'fa-window-maximize', must: 'Serves gate.* portal, app.* admin, agent console, and Pulse monitoring UI.', mustnot: 'Connect to PostgreSQL directly or hold Paystack secrets.', interfaces: ['IF-BROWSER-PORTAL', 'IF-WEB-API'] },
+      API: { id: 'API', name: 'Syntropy Go API (C-API)', tier: 'CLOUD', pos: { x: 610, y: 330 }, icon: 'fa-server', must: 'System of record. Multi-tenant REST API, HMAC webhook validation, KMS envelope encryption.', mustnot: 'Embed product UI or accept unauthenticated money mutations.', interfaces: ['IF-WEB-API', 'IF-API-PG', 'IF-PAYSTACK-API', 'IF-PAYSTACK-WH', 'IF-API-WG', 'IF-API-KMS'] },
+      WRK: { id: 'WRK', name: 'Background Workers (C-WRK)', tier: 'CLOUD', pos: { x: 610, y: 560 }, icon: 'fa-gears', must: 'Outbox dispatch, FreeRADIUS SQL writer, CoA triggers, radacct sync, Termii/WA/TG comms.', mustnot: 'Accept unauthenticated public traffic.', interfaces: ['IF-WRK-OUTBOX', 'IF-API-RADIUS-SQL', 'IF-WRK-COA', 'IF-WRK-ACCT', 'IF-API-TERMII', 'IF-API-WA', 'IF-API-TG'] },
+
+      FR: { id: 'FR', name: 'FreeRADIUS Server (C-FR)', tier: 'CLOUD', pos: { x: 850, y: 90 }, icon: 'fa-shield-halved', must: 'Auth 1812 / Acct 1813 UDP server querying PostgreSQL SQL tables.', mustnot: 'Own business pricing logic.', interfaces: ['IF-NAS-RADIUS', 'IF-API-RADIUS-SQL'] },
+      HUB: { id: 'HUB', name: 'WireGuard Hub (C-HUB)', tier: 'CLOUD', pos: { x: 850, y: 330 }, icon: 'fa-network-wired', must: 'Terminates CGNAT reverse tunnels. Egresses RADIUS CoA UDP 1700 to NAS over WG.', mustnot: 'Route customer internet traffic.', interfaces: ['IF-WG-NAS', 'IF-WRK-COA', 'IF-API-WG'] },
+      PG: { id: 'PG', name: 'PostgreSQL 16 DB', tier: 'CLOUD', pos: { x: 850, y: 560 }, icon: 'fa-database', must: 'ACID storage for app data, double-entry ledgers, outbox, and FreeRADIUS SQL tables.', mustnot: 'Store secrets in plain text.', interfaces: ['IF-API-PG', 'IF-API-RADIUS-SQL', 'IF-WRK-OUTBOX', 'IF-WRK-ACCT'] },
+
+      // External Tier
+      PAY: { id: 'PAY', name: 'Paystack Gateway', tier: 'EXT', pos: { x: 1140, y: 90 }, icon: 'fa-credit-card', must: 'BYOK Merchant payment processing (Card, USSD, NIBSS Bank Transfer).', mustnot: 'N/A', interfaces: ['IF-PAYSTACK-API', 'IF-PAYSTACK-WH'] },
+      TERMII: { id: 'TERMII', name: 'Termii DND SMS API', tier: 'EXT', pos: { x: 1140, y: 210 }, icon: 'fa-paper-plane', must: 'Transactional DND SMS receipts and OTP restore links.', mustnot: 'N/A', interfaces: ['IF-API-TERMII'] },
+      WA: { id: 'WA', name: 'WhatsApp Business API', tier: 'EXT', pos: { x: 1140, y: 330 }, icon: 'fa-brands fa-whatsapp', must: 'Receipts and session expiry alerts.', mustnot: 'N/A', interfaces: ['IF-API-WA'] },
+      TG: { id: 'TG', name: 'Telegram Bot API', tier: 'EXT', pos: { x: 1140, y: 450 }, icon: 'fa-brands fa-telegram', must: 'WISP owner P&L alerts and bot commands.', mustnot: 'N/A', interfaces: ['IF-API-TG'] },
+      KMS: { id: 'KMS', name: 'Cloud KMS / Vault', tier: 'EXT', pos: { x: 1140, y: 570 }, icon: 'fa-key', must: 'Master key envelope encryption/decryption of tenant Paystack secrets.', mustnot: 'N/A', interfaces: ['IF-API-KMS'] }
+    };
+
+    /* ========================================================================
+       2. MASTER INTERFACE SPECIFICATIONS (IF-*)
+       ======================================================================== */
+    const INTERFACES = [
+      { id: 'IF-WEB-API', src: 'WEB', dst: 'API', name: 'Next.js ↔ Go API REST', transport: 'HTTPS REST JSON', auth: 'Bearer JWT (Admin/Agent) / Portal Token', boundary: 'TB-1 Public Web Edge', payload: 'POST /v1/portal/intents\nHeader: Authorization: Bearer <jwt>\nHeader: Idempotency-Key: <uuid>' },
+      { id: 'IF-API-PG', src: 'API', dst: 'PG', name: 'Go API ↔ PostgreSQL SQL', transport: 'SQL (PgBouncer 5432)', auth: 'PostgreSQL DB Role Permissions', boundary: 'TB-3 Private Data Layer', payload: 'BEGIN;\nINSERT INTO payment_intents (...);\nINSERT INTO outbox_events (...);\nCOMMIT;' },
+      { id: 'IF-API-RADIUS-SQL', src: 'WRK', dst: 'FR', name: 'Worker RADIUS SQL Writer', transport: 'SQL Write (radcheck/radreply)', auth: 'Internal DB Writer Role', boundary: 'TB-3 Private Data Layer', payload: 'INSERT INTO radreply (username, attribute, op, value)\nVALUES ("e_uuid", "Mikrotik-Rate-Limit", ":=", "10M/10M");' },
+      { id: 'IF-NAS-RADIUS', src: 'NAS', dst: 'FR', name: 'MikroTik RADIUS Auth/Acct', transport: 'RADIUS UDP 1812 / 1813', auth: 'Shared Secret + NAS-Identifier', boundary: 'TB-4 AAA Auth/Acct Public UDP Edge', payload: 'Access-Request:\n  User-Name = "e_uuid"\n  NAS-Identifier = "router_01"' },
+      { id: 'IF-WRK-COA', src: 'WRK', dst: 'HUB', name: 'RADIUS CoA / DM Egress', transport: 'RADIUS CoA UDP 1700 over WG', auth: 'mTLS to Hub-Agent + NAS Secret', boundary: 'TB-5 Reverse WG Tunnel', payload: 'CoA-Request:\n  User-Name = "e_uuid"\n  Mikrotik-Rate-Limit = "20M/20M"' },
+      { id: 'IF-WG-NAS', src: 'NAS', dst: 'HUB', name: 'Reverse WireGuard Tunnel', transport: 'WireGuard UDP 51820', auth: 'WireGuard Curve25519 Keypair', boundary: 'TB-6 Reverse Tunnel', payload: 'PersistentKeepalive = 25s\nCGNAT Reverse Egress Tunnel' },
+      { id: 'IF-API-WG', src: 'API', dst: 'HUB', name: 'API Hub-Agent mTLS', transport: 'HTTPS mTLS (Port 8090)', auth: 'mTLS Client Certificate', boundary: 'TB-6 Private Cloud Mesh', payload: 'POST /v1/hub/coa\n{"router_id":"r1", "payload":"..."}' },
+      { id: 'IF-PAYSTACK-API', src: 'API', dst: 'PAY', name: 'Paystack BYOK API', transport: 'HTTPS REST', auth: 'Bearer Tenant Secret Key', boundary: 'External Payment Network', payload: 'POST /transaction/initialize\nAmount: int64 kobo' },
+      { id: 'IF-PAYSTACK-WH', src: 'PAY', dst: 'API', name: 'Paystack Webhook Ingress', transport: 'HTTPS POST Webhook', auth: 'Path Token + HMAC-SHA512 Signature', boundary: 'TB-2 Webhook Ingress Edge', payload: 'Header: x-paystack-signature\nBody: {"event":"charge.success", ...}' },
+      { id: 'IF-API-TERMII', src: 'WRK', dst: 'TERMII', name: 'Termii Transactional SMS', transport: 'HTTPS REST API', auth: 'Termii API Key', boundary: 'External SMS Gateway', payload: 'POST /api/v1/sms/send\nchannel: "dnd"' },
+      { id: 'IF-API-WA', src: 'WRK', dst: 'WA', name: 'WhatsApp Business Receipts', transport: 'HTTPS REST API', auth: 'WhatsApp Bearer Token', boundary: 'External Comms Network', payload: 'POST /v1/messages\nreceipt & expiry alert' },
+      { id: 'IF-API-TG', src: 'WRK', dst: 'TG', name: 'Telegram WISP Owner Bot', transport: 'HTTPS REST + Inbound Webhook', auth: 'Telegram Bot Token', boundary: 'External Messaging Network', payload: 'POST /sendMessage\nOwner revenue & alert pings' },
+      { id: 'IF-API-KMS', src: 'API', dst: 'KMS', name: 'KMS Envelope Encryption', transport: 'HTTPS REST / SDK', auth: 'Cloud IAM / Vault Role', boundary: 'TB-7 Key Management Boundary', payload: 'POST /kms/decrypt\nwrapped_dek -> plaintext_dek' },
+      { id: 'IF-WRK-OUTBOX', src: 'WRK', dst: 'PG', name: 'Outbox Event Dispatch', transport: 'SQL Claim Lock', auth: 'Worker DB Role', boundary: 'TB-3 Private Data Layer', payload: 'SELECT * FROM outbox_events WHERE status=\'pending\' FOR UPDATE SKIP LOCKED;' },
+      { id: 'IF-WRK-ACCT', src: 'WRK', dst: 'PG', name: 'Accounting Sync Sweeper', transport: 'SQL radacct Poll', auth: 'Worker DB Role', boundary: 'TB-3 Private Data Layer', payload: 'UPDATE session_bindings SET bytes_used = radacct.acctinputoctets...' },
+      { id: 'IF-BROWSER-HS', src: 'BROWSER', dst: 'NAS', name: 'MikroTik Hotspot Login Form', transport: 'HTTP POST PAP Form', auth: 'Hotspot Username / Password', boundary: 'Walled Garden Edge', payload: 'POST http://10.5.50.1/login\nusername=e_uuid&password=...' },
+      { id: 'IF-BROWSER-PORTAL', src: 'BROWSER', dst: 'WEB', name: 'Captive Portal Browsing', transport: 'HTTPS Web Pages', auth: 'Public Rate-Limited', boundary: 'TB-1 Public Web Edge', payload: 'GET https://gate.syntropy.io/l/router-slug' }
+    ];
+
+    let selectedCompKey = 'API';
+    let selectedIfaceId = null;
+
+    /* ========================================================================
+       3. CLEAN SVG RENDER ENGINE (Uncluttered, Curved Lines, Zero Badge Overlaps)
+       ======================================================================== */
+    function renderTopology() {
+      const svg = document.getElementById('arch-svg');
+      svg.innerHTML = '';
+
+      const width = 1420;
+      const height = 710;
+      svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+
+      // 1. Render Subsystem Tier Boxes
+      Object.keys(SUBSYSTEMS).forEach(key => {
+        const sub = SUBSYSTEMS[key];
+        const b = sub.bounds;
+
+        const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+
+        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        rect.setAttribute('x', b.x); rect.setAttribute('y', b.y);
+        rect.setAttribute('width', b.w); rect.setAttribute('height', b.h);
+        rect.setAttribute('rx', 12);
+        rect.setAttribute('fill', 'rgba(15, 23, 42, 0.35)');
+        rect.setAttribute('stroke', '#1e293b');
+        rect.setAttribute('stroke-width', '1.5');
+        rect.setAttribute('stroke-dasharray', '6 6');
+        g.appendChild(rect);
+
+        const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        text.setAttribute('x', b.x + 16); text.setAttribute('y', b.y + 26);
+        text.setAttribute('fill', '#94a3b8');
+        text.setAttribute('font-size', '11px');
+        text.setAttribute('font-weight', '700');
+        text.setAttribute('font-family', 'Outfit, sans-serif');
+        text.setAttribute('letter-spacing', '0.8px');
+        text.textContent = sub.name.toUpperCase();
+        g.appendChild(text);
+
+        svg.appendChild(g);
+      });
+
+      // 2. Render Clean Connection Curved Lines
+      INTERFACES.forEach((iface) => {
+        const srcNode = COMPONENTS[iface.src];
+        const dstNode = COMPONENTS[iface.dst];
+        if (!srcNode || !dstNode) return;
+
+        const isSelected = selectedIfaceId === iface.id || (selectedCompKey && (iface.src === selectedCompKey || iface.dst === selectedCompKey));
+
+        const p1 = { x: srcNode.pos.x + 100, y: srcNode.pos.y + 27 };
+        const p2 = { x: dstNode.pos.x + 100, y: dstNode.pos.y + 27 };
+
+        const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        g.style.cursor = 'pointer';
+        g.onclick = () => selectInterface(iface.id);
+
+        // Smooth Bezier Curve
+        const midX = (p1.x + p2.x) / 2;
+        const d = `M ${p1.x} ${p1.y} C ${midX} ${p1.y}, ${midX} ${p2.y}, ${p2.x} ${p2.y}`;
+
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', d);
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', isSelected ? '#00e5ff' : '#334155');
+        path.setAttribute('stroke-width', isSelected ? '2.5' : '1.5');
+        path.setAttribute('stroke-opacity', isSelected ? '1.0' : '0.4');
+        g.appendChild(path);
+
+        svg.appendChild(g);
+      });
+
+      // 3. Render Component Cards (Card Width = 200px, Height = 54px - Full legibility!)
+      Object.keys(COMPONENTS).forEach(key => {
+        const comp = COMPONENTS[key];
+        const p = comp.pos;
+        const isSelected = selectedCompKey === key;
+
+        const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        g.style.cursor = 'pointer';
+        g.onclick = () => selectComponent(key);
+
+        const card = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        card.setAttribute('x', p.x); card.setAttribute('y', p.y);
+        card.setAttribute('width', 200); card.setAttribute('height', 54);
+        card.setAttribute('rx', 10);
+        card.setAttribute('fill', isSelected ? '#1e293b' : '#0f172a');
+        card.setAttribute('stroke', isSelected ? '#00e5ff' : '#334155');
+        card.setAttribute('stroke-width', isSelected ? '2' : '1.5');
+        if (isSelected) card.setAttribute('box-shadow', '0 0 15px rgba(0, 229, 255, 0.4)');
+        g.appendChild(card);
+
+        // Icon Badge
+        const iconBg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        iconBg.setAttribute('x', p.x + 10); iconBg.setAttribute('y', p.y + 11);
+        iconBg.setAttribute('width', 32); iconBg.setAttribute('height', 32);
+        iconBg.setAttribute('rx', 6);
+        iconBg.setAttribute('fill', 'rgba(0, 229, 255, 0.1)');
+        g.appendChild(iconBg);
+
+        const icon = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        icon.setAttribute('x', p.x + 26); icon.setAttribute('y', p.y + 32);
+        icon.setAttribute('text-anchor', 'middle');
+        icon.setAttribute('fill', '#00e5ff');
+        icon.setAttribute('font-size', '15px');
+        icon.setAttribute('font-family', 'FontAwesome');
+        icon.textContent = getFontAwesomeUnicode(comp.icon);
+        g.appendChild(icon);
+
+        // Full Component Name (No Truncation)
+        const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        text.setAttribute('x', p.x + 50); text.setAttribute('y', p.y + 32);
+        text.setAttribute('fill', isSelected ? '#00e5ff' : '#f8fafc');
+        text.setAttribute('font-size', '11.5px');
+        text.setAttribute('font-weight', '700');
+        text.setAttribute('font-family', 'Inter, sans-serif');
+        text.textContent = comp.name;
+        g.appendChild(text);
+
+        svg.appendChild(g);
+      });
+    }
+
+    function getFontAwesomeUnicode(iconClass) {
+      const map = {
+        'fa-mobile-screen-button': '\uf3cd',
+        'fa-cash-register': '\uf788',
+        'fa-router': '\uf8e8',
+        'fa-wifi': '\uf1eb',
+        'fa-window-maximize': '\uf2d0',
+        'fa-network-wired': '\uf6ff',
+        'fa-server': '\uf233',
+        'fa-key': '\uf084',
+        'fa-database': '\uf1c0',
+        'fa-credit-card': '\uf09d',
+        'fa-paper-plane': '\uf1d8',
+        'fa-gears': '\uf085',
+        'fa-shield-halved': '\uf3ed',
+        'fa-brands fa-whatsapp': '\uf232',
+        'fa-brands fa-telegram': '\uf2c6'
+      };
+      return map[iconClass] || '\uf233';
+    }
+
+    /* ========================================================================
+       4. CONTROLLER & INSPECTOR SELECTION
+       ======================================================================== */
+    function selectComponent(key) {
+      selectedCompKey = key;
+      selectedIfaceId = null;
+      renderTopology();
+
+      const comp = COMPONENTS[key];
+      if (!comp) return;
+
+      document.getElementById('insp-name').innerText = comp.name;
+      document.getElementById('insp-direction').innerText = `Tier: ${SUBSYSTEMS[comp.tier].name}`;
+      document.getElementById('insp-protocol').innerHTML = `<span class="badge-tag">${comp.tier} Layer</span>`;
+      document.getElementById('insp-security').innerText = comp.must;
+      
+      const ifacesHTML = comp.interfaces.map(i => `<span class="badge-tag" onclick="selectInterface('${i}')" style="cursor:pointer;">${i}</span>`).join(' ');
+      document.getElementById('insp-code').innerHTML = `Connected Master Interfaces:\n\n${ifacesHTML}`;
+    }
+
+    function selectInterface(ifaceId) {
+      selectedIfaceId = ifaceId;
+      renderTopology();
+
+      const iface = INTERFACES.find(i => i.id === ifaceId);
+      if (!iface) return;
+
+      const srcName = COMPONENTS[iface.src] ? COMPONENTS[iface.src].name : iface.src;
+      const dstName = COMPONENTS[iface.dst] ? COMPONENTS[iface.dst].name : iface.dst;
+
+      document.getElementById('insp-name').innerText = `${iface.id}: ${iface.name}`;
+      document.getElementById('insp-direction').innerText = `${srcName} ➔ ${dstName}`;
+      document.getElementById('insp-protocol').innerHTML = `<span class="badge-tag">${iface.transport}</span>`;
+      document.getElementById('insp-security').innerHTML = `<span class="badge-tag tb">${iface.boundary}</span><br/>${iface.auth}`;
+      document.getElementById('insp-code').innerText = iface.payload;
+    }
+
+    function openComponentModal(key) {
+      const comp = COMPONENTS[key];
+      if (!comp) return;
+
+      document.getElementById('modal-name').innerText = comp.name;
+      document.getElementById('modal-type').innerText = `Subsystem Tier: ${SUBSYSTEMS[comp.tier].name}`;
+      document.getElementById('modal-icon').innerHTML = `<i class="fa-solid ${comp.icon}"></i>`;
+      document.getElementById('modal-must').innerText = comp.must;
+      document.getElementById('modal-mustnot').innerText = comp.mustnot;
+
+      const ifacesHTML = comp.interfaces.map(i => `<span class="badge-tag">${i}</span>`).join(' ');
+      document.getElementById('modal-interfaces').innerHTML = ifacesHTML;
+
+      document.getElementById('node-modal').style.display = 'flex';
+    }
+
+    function closeModal() {
+      document.getElementById('node-modal').style.display = 'none';
+    }
+
+    window.onload = () => {
+      renderTopology();
+      selectComponent('API');
+    };
+  </script>
+</body>
+</html>
