@@ -2,15 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import {
-  CheckCircle2,
-  DollarSign,
-  Radio,
-  TrendingUp,
-  Wallet,
-  Zap,
-  CreditCard,
-} from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAdminSession } from "@/components/admin/use-admin-session";
 import { CreateSiteSheet } from "@/components/admin/create-site-sheet";
@@ -22,6 +13,11 @@ import {
   type FleetRouterRow,
 } from "@/components/admin/router-fleet-card";
 import {
+  SectionCards,
+  type OverviewTelemetry,
+} from "@/components/admin/section-cards";
+import { RevenueChart } from "@/components/admin/revenue-chart";
+import {
   authFetch,
   fetchRouterStatuses,
   formatNaira,
@@ -30,32 +26,11 @@ import {
 } from "@/lib/api";
 import { buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-
-type TelemetryData = {
-  revenueKobo: number;
-  activeEntitlementsCount: number;
-  routersTotal: number;
-  routersOnline: number;
-  agentFloatKobo: number;
-};
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import { createDataTableColumns } from "@/components/data-table/features";
 
 type RecentPayment = {
   id: string;
@@ -69,9 +44,88 @@ type RecentPayment = {
   paid_at?: string | null;
 };
 
+const paymentCols = createDataTableColumns<RecentPayment>();
+
+function payStatusBadge(s: string) {
+  const ok = ["fulfilled", "paid", "success"].includes(s);
+  const pending = ["pending", "awaiting_payment", "fulfillment_pending"].includes(
+    s,
+  );
+  return (
+    <Badge
+      variant="outline"
+      className={cn(
+        "font-mono text-[10px] uppercase",
+        ok && "border-emerald-500/40 text-emerald-600",
+        pending && "border-amber-500/40 text-amber-600",
+        !ok && !pending && "text-muted-foreground",
+      )}
+    >
+      {s}
+    </Badge>
+  );
+}
+
+const paymentColumns = paymentCols.columns([
+  paymentCols.accessor("package_name", {
+    header: ({ column }) => (
+      <DataTableColumnHeader column={column} title="Plan" />
+    ),
+    cell: ({ row }) => (
+      <div className="text-sm font-medium">
+        {row.original.package_name || "—"}
+        {row.original.phone ? (
+          <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground">
+            {row.original.phone}
+          </span>
+        ) : null}
+      </div>
+    ),
+  }),
+  paymentCols.accessor("amount_kobo", {
+    header: ({ column }) => (
+      <DataTableColumnHeader column={column} title="Amount" />
+    ),
+    cell: ({ row }) => (
+      <span className="font-mono text-sm">
+        {formatNaira(row.original.amount_kobo)}
+      </span>
+    ),
+  }),
+  paymentCols.accessor("provider", {
+    header: ({ column }) => (
+      <DataTableColumnHeader column={column} title="Provider" />
+    ),
+    cell: ({ row }) => (
+      <span className="font-mono text-xs uppercase">{row.original.provider}</span>
+    ),
+  }),
+  paymentCols.accessor("status", {
+    header: ({ column }) => (
+      <DataTableColumnHeader column={column} title="Status" />
+    ),
+    cell: ({ row }) => payStatusBadge(row.original.status),
+  }),
+  paymentCols.accessor("created_at", {
+    header: ({ column }) => (
+      <DataTableColumnHeader column={column} title="When" />
+    ),
+    cell: ({ row }) => (
+      <span className="font-mono text-xs text-muted-foreground">
+        {new Date(row.original.created_at).toLocaleString([], {
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        })}
+      </span>
+    ),
+  }),
+]);
+
 export default function AdminHome() {
   const { token, logout } = useAdminSession();
-  const [telemetry, setTelemetry] = useState<TelemetryData | null>(null);
+  const [telemetry, setTelemetry] = useState<OverviewTelemetry | null>(null);
   const [fleet, setFleet] = useState<FleetRouterRow[]>([]);
   const [payments, setPayments] = useState<RecentPayment[]>([]);
   const [sites, setSites] = useState<Site[]>([]);
@@ -176,24 +230,6 @@ export default function AdminHome() {
     };
   }, [loadData]);
 
-  function payStatusBadge(s: string) {
-    const ok = ["fulfilled", "paid", "success"].includes(s);
-    const pending = ["pending", "awaiting_payment", "fulfillment_pending"].includes(s);
-    return (
-      <Badge
-        variant="outline"
-        className={cn(
-          "font-mono text-[10px] uppercase",
-          ok && "border-emerald-500/40 text-emerald-600",
-          pending && "border-amber-500/40 text-amber-600",
-          !ok && !pending && "text-muted-foreground",
-        )}
-      >
-        {s}
-      </Badge>
-    );
-  }
-
   return (
     <AdminShell
       title={orgName}
@@ -201,29 +237,6 @@ export default function AdminHome() {
       onLogout={logout}
     >
       <div className="w-full space-y-6">
-        <div className="flex w-full flex-wrap items-center justify-end gap-2.5 border-b border-border pb-4">
-          <Link
-            href="/admin/entitlements"
-            className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
-          >
-            Subscribers
-          </Link>
-          <Link
-            href="/admin/vouchers"
-            className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
-          >
-            Vouchers
-          </Link>
-          <CreateSiteSheet token={token} onSuccess={() => void loadData()} />
-          <CreateRouterSheet
-            token={token}
-            sites={sites}
-            onSuccess={() => void loadData()}
-          />
-          <CreatePackageSheet token={token} onSuccess={() => void loadData()} />
-          <CreateExpenseSheet token={token} onSuccess={() => void loadData()} />
-        </div>
-
         {error && (
           <Alert variant="destructive">
             <AlertTitle>API Error</AlertTitle>
@@ -231,100 +244,8 @@ export default function AdminHome() {
           </Alert>
         )}
 
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Card size="sm" className="border-primary/30 bg-card/60">
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Gross Revenue
-              </CardTitle>
-              <div className="rounded-md bg-primary/10 p-1.5 text-primary">
-                <DollarSign className="size-4" />
-              </div>
-            </CardHeader>
-            <CardContent>
-              {loading && !telemetry ? (
-                <Skeleton className="h-8 w-28" />
-              ) : (
-                <div className="font-mono text-2xl font-bold tracking-tight">
-                  {formatNaira(telemetry?.revenueKobo ?? 0)}
-                </div>
-              )}
-              <div className="mt-2 flex items-center text-xs font-medium text-emerald-500">
-                <TrendingUp className="mr-1 size-3" />
-                All gateways
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card size="sm" className="bg-card/60">
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Active Sessions
-              </CardTitle>
-              <div className="rounded-md bg-amber-500/10 p-1.5 text-amber-500">
-                <Zap className="size-4" />
-              </div>
-            </CardHeader>
-            <CardContent>
-              {loading && !telemetry ? (
-                <Skeleton className="h-8 w-20" />
-              ) : (
-                <div className="font-mono text-2xl font-bold tracking-tight">
-                  {telemetry?.activeEntitlementsCount ?? 0}
-                </div>
-              )}
-              <p className="mt-2 text-xs text-muted-foreground">Subscribers online</p>
-            </CardContent>
-          </Card>
-
-          <Card size="sm" className="bg-card/60">
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                NAS Online
-              </CardTitle>
-              <div className="rounded-md bg-emerald-500/10 p-1.5 text-emerald-500">
-                <Radio className="size-4" />
-              </div>
-            </CardHeader>
-            <CardContent>
-              {loading && !telemetry ? (
-                <Skeleton className="h-8 w-24" />
-              ) : (
-                <div className="flex items-baseline gap-2 font-mono">
-                  <span className="text-2xl font-bold">
-                    {telemetry?.routersOnline ?? 0}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    / {telemetry?.routersTotal ?? 0}
-                  </span>
-                </div>
-              )}
-              <p className="mt-2 text-xs text-muted-foreground">WireGuard peers</p>
-            </CardContent>
-          </Card>
-
-          <Card size="sm" className="bg-card/60">
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Agent Float
-              </CardTitle>
-              <div className="rounded-md bg-indigo-500/10 p-1.5 text-indigo-500">
-                <Wallet className="size-4" />
-              </div>
-            </CardHeader>
-            <CardContent>
-              {loading && !telemetry ? (
-                <Skeleton className="h-8 w-28" />
-              ) : (
-                <div className="font-mono text-2xl font-bold tracking-tight">
-                  {formatNaira(telemetry?.agentFloatKobo ?? 0)}
-                </div>
-              )}
-              <p className="mt-2 text-xs text-muted-foreground">Prepaid agent capital</p>
-            </CardContent>
-          </Card>
-        </div>
-
+        <SectionCards telemetry={telemetry} loading={loading} />
+        <RevenueChart token={token} />
         <RouterFleetCard
           rows={fleet}
           loading={loading && fleet.length === 0}
@@ -332,81 +253,60 @@ export default function AdminHome() {
           onRefresh={() => void loadData()}
         />
 
-        {/* Recent payments only — no audit/health clutter */}
-        <Card size="sm">
-          <CardHeader className="flex flex-row items-start justify-between gap-3">
-            <div>
-              <CardTitle className="flex items-center gap-2 text-base font-semibold normal-case tracking-tight">
-                <CreditCard className="size-4 text-primary" />
-                Recent payments
-              </CardTitle>
-              <CardDescription>
-                Live checkout activity across Paystack, Monnify, and OPay
-              </CardDescription>
+        <DataTable
+          columns={paymentColumns}
+          data={payments}
+          loading={loading && payments.length === 0}
+          searchKeys={["package_name", "phone", "provider", "status"]}
+          searchPlaceholder="Search plan, phone, provider…"
+          facets={[
+            {
+              columnId: "status",
+              title: "Status",
+              options: [
+                { label: "Paid", value: "paid" },
+                { label: "Fulfilled", value: "fulfilled" },
+                { label: "Pending", value: "pending" },
+                { label: "Success", value: "success" },
+              ],
+            },
+            {
+              columnId: "provider",
+              title: "Provider",
+              options: [
+                { label: "Paystack", value: "paystack" },
+                { label: "Monnify", value: "monnify" },
+                { label: "OPay", value: "opay" },
+              ],
+            },
+          ]}
+          getRowId={(p) => p.id}
+          emptyMessage="When customers buy plans on the captive portal, intents appear here."
+          toolbarExtra={
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                href="/admin/entitlements"
+                className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
+              >
+                Subscribers
+              </Link>
+              <Link
+                href="/admin/vouchers"
+                className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
+              >
+                Vouchers
+              </Link>
+              <CreateSiteSheet token={token} onSuccess={() => void loadData()} />
+              <CreateRouterSheet
+                token={token}
+                sites={sites}
+                onSuccess={() => void loadData()}
+              />
+              <CreatePackageSheet token={token} onSuccess={() => void loadData()} />
+              <CreateExpenseSheet token={token} onSuccess={() => void loadData()} />
             </div>
-            <Link
-              href="/admin/settings?tab=payments"
-              className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
-            >
-              Gateways
-            </Link>
-          </CardHeader>
-          <CardContent>
-            {loading && payments.length === 0 ? (
-              <Skeleton className="h-32 w-full" />
-            ) : payments.length === 0 ? (
-              <div className="flex flex-col items-center py-10 text-center">
-                <CheckCircle2 className="size-8 text-muted-foreground/40" />
-                <p className="mt-3 text-sm font-medium">No payments yet</p>
-                <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-                  When customers buy plans on the captive portal, intents appear
-                  here with status, amount, and provider.
-                </p>
-              </div>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Plan</TableHead>
-                    <TableHead>Amount</TableHead>
-                    <TableHead>Provider</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">When</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {payments.map((p) => (
-                    <TableRow key={p.id}>
-                      <TableCell className="text-sm font-medium">
-                        {p.package_name || "—"}
-                        {p.phone ? (
-                          <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground">
-                            {p.phone}
-                          </span>
-                        ) : null}
-                      </TableCell>
-                      <TableCell className="font-mono text-sm">
-                        {formatNaira(p.amount_kobo)}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs uppercase">
-                        {p.provider}
-                      </TableCell>
-                      <TableCell>{payStatusBadge(p.status)}</TableCell>
-                      <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                        {new Date(p.created_at).toLocaleString([], {
-                          month: "short",
-                          day: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </CardContent>
-        </Card>
+          }
+        />
       </div>
     </AdminShell>
   );

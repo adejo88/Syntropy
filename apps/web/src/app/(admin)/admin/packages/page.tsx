@@ -23,23 +23,15 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { cn } from "@/lib/utils";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import { createDataTableColumns } from "@/components/data-table/features";
 
-type ServiceFilter = "" | "hotspot" | "pppoe";
+const cols = createDataTableColumns<PortalPackage>();
 
 export default function AdminPackagesPage() {
   const { token, logout } = useAdminSession();
   const [items, setItems] = useState<PortalPackage[]>([]);
-  const [serviceFilter, setServiceFilter] = useState<ServiceFilter>("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,10 +39,7 @@ export default function AdminPackagesPage() {
     setLoading(true);
     setError(null);
     try {
-      const qs = serviceFilter
-        ? `?service_type=${encodeURIComponent(serviceFilter)}`
-        : "";
-      const res = await authFetch(`/v1/packages${qs}`, token);
+      const res = await authFetch("/v1/packages", token);
       if (!res.ok) {
         setError(await res.text());
         return;
@@ -62,7 +51,7 @@ export default function AdminPackagesPage() {
     } finally {
       setLoading(false);
     }
-  }, [token, serviceFilter]);
+  }, [token]);
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -105,18 +94,6 @@ export default function AdminPackagesPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {(["", "hotspot", "pppoe"] as ServiceFilter[]).map((f) => (
-              <Button
-                key={f || "all"}
-                type="button"
-                size="sm"
-                variant={serviceFilter === f ? "default" : "outline"}
-                onClick={() => setServiceFilter(f)}
-                className={cn("uppercase text-xs")}
-              >
-                {f || "All"}
-              </Button>
-            ))}
             <CreatePackageSheet token={token} onSuccess={() => void load()} />
             <Button
               type="button"
@@ -155,105 +132,142 @@ export default function AdminPackagesPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {loading && items.length === 0 ? (
-              <Skeleton className="h-32 w-full" />
-            ) : items.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-6 text-center">
-                No package tariffs created yet. Click &quot;Create Package&quot;
-                above to define your first tariff plan.
-              </p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Package Name</TableHead>
-                    <TableHead>Type</TableHead>
-                    <TableHead>Price (NGN)</TableHead>
-                    <TableHead>Duration</TableHead>
-                    <TableHead>Speed Limit</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((p) => (
-                    <TableRow key={p.id}>
-                      <TableCell className="font-medium">
-                        <div>
-                          <p>{p.name}</p>
-                          <div className="flex flex-wrap gap-1 mt-0.5">
-                            {p.framed_pool ? (
-                              <span className="font-mono text-[10px] text-muted-foreground">
-                                pool: {p.framed_pool}
-                              </span>
-                            ) : null}
-                            {p.fup_rate_limit ? (
-                              <Badge variant="outline" className="text-[9px]">
-                                FUP {p.fup_rate_limit}
-                              </Badge>
-                            ) : null}
-                            {p.promo_code ? (
-                              <Badge variant="secondary" className="text-[9px]">
-                                {p.promo_code}
-                                {p.promo_percent != null
-                                  ? ` −${p.promo_percent}%`
-                                  : ""}
-                              </Badge>
-                            ) : null}
-                          </div>
+            <DataTable
+              columns={cols.columns([
+                cols.accessor("name", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Package Name" />
+                  ),
+                  cell: ({ row }) => {
+                    const p = row.original;
+                    return (
+                      <div>
+                        <p className="font-medium">{p.name}</p>
+                        <div className="mt-0.5 flex flex-wrap gap-1">
+                          {p.framed_pool ? (
+                            <span className="font-mono text-[10px] text-muted-foreground">
+                              pool: {p.framed_pool}
+                            </span>
+                          ) : null}
+                          {p.fup_rate_limit ? (
+                            <Badge variant="outline" className="text-[9px]">
+                              FUP {p.fup_rate_limit}
+                            </Badge>
+                          ) : null}
+                          {p.promo_code ? (
+                            <Badge variant="secondary" className="text-[9px]">
+                              {p.promo_code}
+                              {p.promo_percent != null
+                                ? ` −${p.promo_percent}%`
+                                : ""}
+                            </Badge>
+                          ) : null}
                         </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={
-                            p.service_type === "pppoe" ? "default" : "secondary"
-                          }
-                          className="uppercase text-[10px]"
-                        >
-                          {p.service_type}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs font-semibold text-primary">
-                        {formatNaira(p.price_kobo)}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {formatDuration(p.duration_sec)}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        <Badge variant="outline" className="font-mono">
-                          {p.rate_limit}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={p.active !== false ? "default" : "outline"}
-                          className="text-[10px]"
-                        >
-                          {p.active !== false ? "Active" : "Disabled"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-1">
-                          <EditPackageSheet
-                            token={token}
-                            pkg={p}
-                            onSuccess={() => void load()}
-                          />
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => void handleDelete(p.id)}
-                            className="text-muted-foreground hover:text-destructive"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+                      </div>
+                    );
+                  },
+                }),
+                cols.accessor("service_type", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Type" />
+                  ),
+                  cell: ({ row }) => (
+                    <Badge
+                      variant={
+                        row.original.service_type === "pppoe"
+                          ? "default"
+                          : "secondary"
+                      }
+                      className="text-[10px] uppercase"
+                    >
+                      {row.original.service_type}
+                    </Badge>
+                  ),
+                }),
+                cols.accessor("price_kobo", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Price (NGN)" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs font-semibold text-primary">
+                      {formatNaira(row.original.price_kobo)}
+                    </span>
+                  ),
+                }),
+                cols.accessor("duration_sec", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Duration" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs">
+                      {formatDuration(row.original.duration_sec)}
+                    </span>
+                  ),
+                }),
+                cols.accessor("rate_limit", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Speed Limit" />
+                  ),
+                  cell: ({ row }) => (
+                    <Badge variant="outline" className="font-mono">
+                      {row.original.rate_limit}
+                    </Badge>
+                  ),
+                }),
+                cols.accessor("active", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Status" />
+                  ),
+                  cell: ({ row }) => (
+                    <Badge
+                      variant={row.original.active !== false ? "default" : "outline"}
+                      className="text-[10px]"
+                    >
+                      {row.original.active !== false ? "Active" : "Disabled"}
+                    </Badge>
+                  ),
+                }),
+                cols.display({
+                  id: "actions",
+                  header: () => <div className="text-right">Action</div>,
+                  enableSorting: false,
+                  enableHiding: false,
+                  cell: ({ row }) => (
+                    <div className="flex items-center justify-end gap-1">
+                      <EditPackageSheet
+                        token={token}
+                        pkg={row.original}
+                        onSuccess={() => void load()}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => void handleDelete(row.original.id)}
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </div>
+                  ),
+                }),
+              ])}
+              data={items}
+              loading={loading && items.length === 0}
+              searchKeys={["name", "service_type", "rate_limit"]}
+              searchPlaceholder="Search packages…"
+              facets={[
+                {
+                  columnId: "service_type",
+                  title: "Type",
+                  options: [
+                    { label: "Hotspot", value: "hotspot" },
+                    { label: "PPPoE", value: "pppoe" },
+                  ],
+                },
+              ]}
+              getRowId={(p) => p.id}
+              emptyMessage="No package tariffs created yet. Click Create Package to define your first plan."
+            />
           </CardContent>
         </Card>
       </div>

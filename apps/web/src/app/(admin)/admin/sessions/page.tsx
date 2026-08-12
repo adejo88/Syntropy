@@ -27,14 +27,11 @@ import {
 } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import { createDataTableColumns } from "@/components/data-table/features";
+
+const sessionCols = createDataTableColumns<LiveSession>();
 
 function formatUptime(sec?: number | null): string {
   if (sec == null || sec < 0) return "—";
@@ -165,112 +162,147 @@ export default function AdminSessionsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {loading && items.length === 0 ? (
-              <Skeleton className="h-32 w-full" />
-            ) : items.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-6 text-center">
-                No active or grace entitlements right now.
-              </p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>User</TableHead>
-                    <TableHead>Link</TableHead>
-                    <TableHead>Site / Router</TableHead>
-                    <TableHead>Uptime</TableHead>
-                    <TableHead>Traffic</TableHead>
-                    <TableHead>Expires</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((s) => (
-                    <TableRow key={s.entitlement_id}>
-                      <TableCell>
-                        <div className="space-y-0.5">
-                          <p className="text-sm font-semibold">
-                            {s.display_name ||
-                              s.phone ||
-                              s.package_name ||
-                              "Guest"}
-                          </p>
-                          <p className="font-mono text-[10px] text-muted-foreground">
-                            {s.radius_username || "—"}
-                          </p>
-                          <div className="flex flex-wrap gap-1">
-                            <Badge
-                              variant="outline"
-                              className="uppercase text-[10px]"
-                            >
-                              {s.service_type || "—"}
-                            </Badge>
-                            {s.package_name ? (
-                              <Badge
-                                variant="secondary"
-                                className="text-[10px] normal-case"
-                              >
-                                {s.package_name}
-                              </Badge>
-                            ) : null}
-                            <Badge
-                              variant={s.online ? "default" : "outline"}
-                              className="text-[10px]"
-                            >
-                              {s.online ? "online" : s.status}
-                            </Badge>
-                          </div>
-                        </div>
-                      </TableCell>
-                      <TableCell className="font-mono text-[10px]">
-                        <div>{s.framed_ip || "—"}</div>
-                        <div className="text-muted-foreground">
-                          {s.mac_address || ""}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        <p>{s.site_name || "—"}</p>
-                        <p className="text-muted-foreground font-mono text-[10px]">
-                          {s.router_name || s.nas_identifier || ""}
+            <DataTable
+              columns={sessionCols.columns([
+                sessionCols.accessor("radius_username", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="User" />
+                  ),
+                  cell: ({ row }) => {
+                    const s = row.original;
+                    return (
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-semibold">
+                          {s.display_name || s.phone || s.package_name || "Guest"}
                         </p>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {formatUptime(s.session_time_sec)}
-                      </TableCell>
-                      <TableCell className="font-mono text-[10px]">
-                        ↓{formatBytes(s.input_octets)} · ↑
-                        {formatBytes(s.output_octets)}
-                        <div className="text-muted-foreground">
-                          Σ {formatBytes(s.total_octets ?? s.bytes_used)}
+                        <p className="font-mono text-[10px] text-muted-foreground">
+                          {s.radius_username || "—"}
+                        </p>
+                        <div className="flex flex-wrap gap-1">
+                          <Badge variant="outline" className="text-[10px] uppercase">
+                            {s.service_type || "—"}
+                          </Badge>
+                          {s.package_name ? (
+                            <Badge variant="secondary" className="text-[10px] normal-case">
+                              {s.package_name}
+                            </Badge>
+                          ) : null}
+                          <Badge
+                            variant={s.online ? "default" : "outline"}
+                            className="text-[10px]"
+                          >
+                            {s.online ? "online" : s.status}
+                          </Badge>
                         </div>
-                      </TableCell>
-                      <TableCell className="font-mono text-[10px]">
-                        {s.expires_at
-                          ? new Date(s.expires_at).toLocaleString()
-                          : "—"}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          disabled={kicking === s.entitlement_id}
-                          className="text-muted-foreground hover:text-destructive"
-                          onClick={() => void kick(s.entitlement_id)}
-                        >
-                          {kicking === s.entitlement_id ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : (
-                            <ShieldOff className="size-3.5" />
-                          )}
-                          Kick
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+                      </div>
+                    );
+                  },
+                }),
+                sessionCols.accessor("framed_ip", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Link" />
+                  ),
+                  cell: ({ row }) => (
+                    <div className="font-mono text-[10px]">
+                      <div>{row.original.framed_ip || "—"}</div>
+                      <div className="text-muted-foreground">
+                        {row.original.mac_address || ""}
+                      </div>
+                    </div>
+                  ),
+                }),
+                sessionCols.accessor("site_name", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Site / Router" />
+                  ),
+                  cell: ({ row }) => (
+                    <div className="text-xs">
+                      <p>{row.original.site_name || "—"}</p>
+                      <p className="font-mono text-[10px] text-muted-foreground">
+                        {row.original.router_name || row.original.nas_identifier || ""}
+                      </p>
+                    </div>
+                  ),
+                }),
+                sessionCols.accessor("session_time_sec", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Uptime" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs">
+                      {formatUptime(row.original.session_time_sec)}
+                    </span>
+                  ),
+                }),
+                sessionCols.accessor("total_octets", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Traffic" />
+                  ),
+                  cell: ({ row }) => (
+                    <div className="font-mono text-[10px]">
+                      ↓{formatBytes(row.original.input_octets)} · ↑
+                      {formatBytes(row.original.output_octets)}
+                      <div className="text-muted-foreground">
+                        Σ {formatBytes(row.original.total_octets ?? row.original.bytes_used)}
+                      </div>
+                    </div>
+                  ),
+                }),
+                sessionCols.accessor("expires_at", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Expires" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-[10px]">
+                      {row.original.expires_at
+                        ? new Date(row.original.expires_at).toLocaleString()
+                        : "—"}
+                    </span>
+                  ),
+                }),
+                sessionCols.display({
+                  id: "actions",
+                  header: () => <div className="text-right">Action</div>,
+                  enableSorting: false,
+                  enableHiding: false,
+                  cell: ({ row }) => (
+                    <div className="text-right">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={kicking === row.original.entitlement_id}
+                        className="text-muted-foreground hover:text-destructive"
+                        onClick={() => void kick(row.original.entitlement_id)}
+                      >
+                        {kicking === row.original.entitlement_id ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <ShieldOff className="size-3.5" />
+                        )}
+                        Kick
+                      </Button>
+                    </div>
+                  ),
+                }),
+              ])}
+              data={items}
+              loading={loading && items.length === 0}
+              searchKeys={["radius_username", "display_name", "phone", "mac_address", "site_name"]}
+              searchPlaceholder="Search user, MAC, site…"
+              facets={[
+                {
+                  columnId: "status",
+                  title: "Status",
+                  options: [
+                    { label: "Active", value: "active" },
+                    { label: "Grace", value: "grace" },
+                  ],
+                },
+              ]}
+              getRowId={(s) => s.entitlement_id}
+              emptyMessage="No active or grace entitlements right now."
+            />
           </CardContent>
         </Card>
 

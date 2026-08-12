@@ -3,38 +3,44 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
 import { apiBase } from "@/lib/api";
 import { setAdminToken } from "@/lib/auth-storage";
+import { loginSchema, type LoginValues } from "@/lib/validation/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  Form,
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "@/components/ui/form";
 
 export default function LoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const form = useForm<LoginValues>({
+    resolver: zodResolver(loginSchema),
+    defaultValues: { email: "", password: "" },
+  });
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
+  async function onValid(values: LoginValues) {
+    setApiError(null);
     try {
       const res = await fetch(`${apiBase()}/v1/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: email.trim().toLowerCase(),
-          password,
-        }),
+        body: JSON.stringify(values),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(
+        setApiError(
           body.error?.message ||
             "Invalid credentials. Need an account? Use Get started.",
         );
@@ -43,59 +49,73 @@ export default function LoginPage() {
       setAdminToken(body.access_token as string);
       router.push("/admin");
     } catch {
-      setError("Network error. Is the API running?");
-    } finally {
-      setLoading(false);
+      setApiError("Network error. Is the API running?");
     }
-  };
+  }
 
   return (
     <AuthShell
       title="Sign in"
       description="Access your organization control center."
     >
-      <form onSubmit={submit} className="space-y-4">
-        {error && (
-          <Alert variant="destructive">
-            <AlertDescription className="text-xs">{error}</AlertDescription>
-          </Alert>
-        )}
-        <div className="space-y-2">
-          <Label htmlFor="email">Email</Label>
-          <Input
-            id="email"
-            type="email"
-            required
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
+      <Form {...form}>
+        <form onSubmit={form.handleSubmit(onValid)} className="space-y-4">
+          {apiError && (
+            <Alert variant="destructive">
+              <AlertDescription className="text-xs">{apiError}</AlertDescription>
+            </Alert>
+          )}
+          <FormField
+            control={form.control}
+            name="email"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Email</FormLabel>
+                <FormControl>
+                  <Input type="email" autoComplete="email" {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
           />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="password">Password</Label>
-          <Input
-            id="password"
-            type="password"
-            required
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
+          <FormField
+            control={form.control}
+            name="password"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Password</FormLabel>
+                <FormControl>
+                  <Input
+                    type="password"
+                    autoComplete="current-password"
+                    {...field}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
           />
-        </div>
-        <Button type="submit" className="w-full" disabled={loading}>
-          {loading ? <Loader2 className="size-4 animate-spin" /> : null}
-          Sign in
-        </Button>
-        <p className="text-center text-xs text-muted-foreground">
-          New here?{" "}
-          <Link
-            href="/get-started"
-            className="text-primary underline-offset-4 hover:underline"
+          <Button
+            type="submit"
+            className="w-full"
+            disabled={form.formState.isSubmitting}
           >
-            Get started
-          </Link>
-        </p>
-      </form>
+            {form.formState.isSubmitting ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : null}
+            Sign in
+          </Button>
+          <p className="text-center text-xs text-muted-foreground">
+            New here?{" "}
+            <Link
+              href="/get-started"
+              className="text-primary underline-offset-4 hover:underline"
+            >
+              Get started
+            </Link>
+          </p>
+        </form>
+      </Form>
     </AuthShell>
   );
 }

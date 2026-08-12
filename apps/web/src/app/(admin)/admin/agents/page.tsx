@@ -36,16 +36,13 @@ import {
 } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import { createDataTableColumns } from "@/components/data-table/features";
+
+const agentCols = createDataTableColumns<Agent>();
 
 export default function AdminAgentsPage() {
   const { token, logout } = useAdminSession();
@@ -221,78 +218,107 @@ export default function AdminAgentsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {loading && agents.length === 0 ? (
-              <Skeleton className="h-32 w-full" />
-            ) : agents.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-6 text-center">
-                No agents created yet. Click &quot;Add Agent&quot; above to
-                register your first POS retail kiosk.
-              </p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Agent / Kiosk</TableHead>
-                    <TableHead>Phone</TableHead>
-                    <TableHead>Commission</TableHead>
-                    <TableHead>Wallet Float</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {agents.map((ag) => (
-                    <TableRow key={ag.id}>
-                      <TableCell className="font-medium">{ag.name}</TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {ag.phone}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        <Badge variant="outline">{ag.commission_rate}%</Badge>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs font-semibold text-primary">
-                        {formatNaira(ag.wallet_balance_kobo ?? 0)}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={
-                            ag.status === "active" ? "default" : "outline"
-                          }
-                          className="text-[10px]"
+            <DataTable
+              columns={agentCols.columns([
+                agentCols.accessor("name", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Agent / Kiosk" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-medium">{row.original.name}</span>
+                  ),
+                }),
+                agentCols.accessor("phone", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Phone" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs">{row.original.phone}</span>
+                  ),
+                }),
+                agentCols.accessor("commission_rate", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Commission" />
+                  ),
+                  cell: ({ row }) => (
+                    <Badge variant="outline">{row.original.commission_rate}%</Badge>
+                  ),
+                }),
+                agentCols.accessor("wallet_balance_kobo", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Wallet Float" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs font-semibold text-primary">
+                      {formatNaira(row.original.wallet_balance_kobo ?? 0)}
+                    </span>
+                  ),
+                }),
+                agentCols.accessor("status", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Status" />
+                  ),
+                  cell: ({ row }) => (
+                    <Badge
+                      variant={
+                        row.original.status === "active" ? "default" : "outline"
+                      }
+                      className="text-[10px]"
+                    >
+                      {row.original.status}
+                    </Badge>
+                  ),
+                }),
+                agentCols.display({
+                  id: "actions",
+                  header: () => <div className="text-right">Action</div>,
+                  enableSorting: false,
+                  enableHiding: false,
+                  cell: ({ row }) => {
+                    const ag = row.original;
+                    return (
+                      <div className="flex items-center justify-end gap-1">
+                        <TopupAgentWalletSheet
+                          token={token}
+                          agent={ag}
+                          onSuccess={() => void loadData()}
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={statusBusyId === ag.id}
+                          onClick={() => void toggleAgentStatus(ag)}
+                          title={ag.status === "active" ? "Disable" : "Enable"}
                         >
-                          {ag.status}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-1">
-                          <TopupAgentWalletSheet
-                            token={token}
-                            agent={ag}
-                            onSuccess={() => void loadData()}
-                          />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            disabled={statusBusyId === ag.id}
-                            onClick={() => void toggleAgentStatus(ag)}
-                            title={
-                              ag.status === "active" ? "Disable" : "Enable"
-                            }
-                          >
-                            {statusBusyId === ag.id ? (
-                              <Loader2 className="size-3.5 animate-spin" />
-                            ) : (
-                              <Power className="size-3.5" />
-                            )}
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+                          {statusBusyId === ag.id ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <Power className="size-3.5" />
+                          )}
+                        </Button>
+                      </div>
+                    );
+                  },
+                }),
+              ])}
+              data={agents}
+              loading={loading && agents.length === 0}
+              searchKeys={["name", "phone"]}
+              searchPlaceholder="Search agents…"
+              facets={[
+                {
+                  columnId: "status",
+                  title: "Status",
+                  options: [
+                    { label: "Active", value: "active" },
+                    { label: "Disabled", value: "disabled" },
+                  ],
+                },
+              ]}
+              getRowId={(a) => a.id}
+              emptyMessage="No agents created yet. Click Add Agent to register a POS kiosk."
+            />
           </CardContent>
         </Card>
 
