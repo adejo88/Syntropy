@@ -71,7 +71,7 @@ export function GracePolicyPanel({
   };
 
   return (
-    <div className="space-y-6 max-w-3xl">
+    <div className="space-y-6 w-full max-w-5xl">
       <div>
         <h3 className="text-lg font-semibold tracking-tight flex items-center gap-2">
           <Timer className="size-5 text-primary" />

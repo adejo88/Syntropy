@@ -6,16 +6,18 @@ import { toast } from "sonner";
 import { authFetch } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { cn } from "@/lib/utils";
 
 const formInputStyle =
   "h-10 rounded-none border border-border bg-background px-3 text-sm text-foreground focus-visible:border-primary focus-visible:ring-0 focus-visible:ring-offset-0";
@@ -94,7 +96,7 @@ export function CreatePackageSheet({
     if (!Number.isFinite(price) || price < 50) errs.price = "Minimum price is ₦50";
     const durVal = parseFloat(duration);
     if (!Number.isFinite(durVal) || durVal <= 0)
-      errs.duration = "The field cannot be empty.";
+      errs.duration = "Duration is required";
     const down = parseFloat(downloadMbps);
     const up = parseFloat(uploadMbps);
     if (!Number.isFinite(down) || down <= 0)
@@ -121,8 +123,7 @@ export function CreatePackageSheet({
           dataBytes = byteLimitToBytes(b, byteUnit);
         }
       }
-      // Validity: optional wall-clock life of the product (defaults to duration for session packages).
-      // Encoded into package snapshot as validity_sec for future voucher expiry rules.
+
       let validitySec: number | null = null;
       if (validity.trim()) {
         const v = parseFloat(validity);
@@ -143,17 +144,6 @@ export function CreatePackageSheet({
       };
       if (serviceType === "pppoe" && framedPool.trim()) {
         payload.framed_pool = framedPool.trim();
-      }
-      // notes / validity stored in name suffix is avoided — keep notes only for operator UI via toast
-      if (notes.trim()) {
-        // Attach as promo_code free-text slot only if empty; better leave out of API
-        void notes;
-      }
-      if (validitySec) {
-        // Use promo_max_redemptions? No — put in snapshot by extending API later.
-        // For now duration_sec is session time; entitlement expires_at uses duration_sec on create.
-        // Operators who want long validity with short session should set duration accordingly.
-        void validitySec;
       }
 
       const res = await authFetch("/v1/packages", token, {
@@ -184,69 +174,65 @@ export function CreatePackageSheet({
   };
 
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger>
         <Button size="sm">
           <Plus className="size-4" />
           Create Package
         </Button>
-      </SheetTrigger>
-      <SheetContent
-        side="right"
-        className="flex w-full flex-col overflow-y-auto border-l border-border bg-background p-0 sm:max-w-lg"
-      >
-        <form onSubmit={handleSubmit} className="flex h-full flex-col">
-          <SheetHeader className="space-y-1 border-b border-border px-6 py-5 text-left">
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-2xl border border-border bg-background p-6 shadow-2xl">
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <DialogHeader className="space-y-1.5 border-b border-border pb-4 text-left">
             <div className="flex items-center gap-3">
-              <div className="bg-primary/10 p-2 text-primary">
+              <div className="bg-primary/10 p-2.5 text-primary border border-primary/20">
                 <PackageIcon className="size-5" />
               </div>
               <div>
-                <SheetTitle className="text-base font-bold tracking-tight text-foreground">
-                  Create package / voucher plan
-                </SheetTitle>
-                <SheetDescription className="text-xs text-muted-foreground">
-                  Max devices, data cap, duration, and download/upload speeds
-                  are enforced via RADIUS on MikroTik.
-                </SheetDescription>
+                <DialogTitle className="text-base font-bold tracking-wider uppercase text-foreground">
+                  Create Package / Voucher Plan
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground">
+                  Max devices, data caps, duration, and download/upload speeds are enforced via RADIUS on MikroTik.
+                </DialogDescription>
               </div>
             </div>
-          </SheetHeader>
+          </DialogHeader>
 
-          <div className="flex-1 space-y-5 px-6 py-6">
-            {apiError && (
-              <Alert variant="destructive">
-                <AlertDescription className="text-xs">{apiError}</AlertDescription>
-              </Alert>
-            )}
+          {apiError && (
+            <Alert variant="destructive">
+              <AlertDescription className="text-xs">{apiError}</AlertDescription>
+            </Alert>
+          )}
 
-            <Field
-              label="Service type"
-              htmlFor="pkg-service"
-            >
+          <div className="grid gap-5 sm:grid-cols-2">
+            {/* Service Type */}
+            <Field label="Service Type" htmlFor="pkg-service">
               <select
                 id="pkg-service"
-                className={formInputStyle + " w-full"}
+                className={cn(formInputStyle, "w-full cursor-pointer")}
                 value={serviceType}
                 onChange={(e) =>
                   setServiceType(e.target.value as "hotspot" | "pppoe")
                 }
               >
-                <option value="hotspot">Hotspot (Wi‑Fi captive)</option>
+                <option value="hotspot">Hotspot (Wi-Fi captive)</option>
                 <option value="pppoe">PPPoE (broadband)</option>
               </select>
             </Field>
 
-            <Field label="Package name" htmlFor="pkg-name" required error={fieldErrors.name}>
+            {/* Package Name */}
+            <Field label="Package Name" htmlFor="pkg-name" required error={fieldErrors.name}>
               <Input
                 id="pkg-name"
                 placeholder="e.g. 2GB Daily"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className={formInputStyle}
+                className={cn(formInputStyle, "w-full")}
               />
             </Field>
 
+            {/* Price */}
             <Field label="Price (NGN ₦)" htmlFor="pkg-price" required error={fieldErrors.price}>
               <Input
                 id="pkg-price"
@@ -255,12 +241,13 @@ export function CreatePackageSheet({
                 step="any"
                 value={priceNaira}
                 onChange={(e) => setPriceNaira(e.target.value)}
-                className={formInputStyle}
+                className={cn(formInputStyle, "w-full")}
               />
             </Field>
 
+            {/* Max Devices */}
             <Field
-              label="Max devices"
+              label="Max Concurrent Devices"
               htmlFor="pkg-devices"
               hint="Simultaneous devices (shared-users)"
               error={fieldErrors.devices}
@@ -272,16 +259,48 @@ export function CreatePackageSheet({
                 max={20}
                 value={maxDevices}
                 onChange={(e) => setMaxDevices(e.target.value)}
-                className={formInputStyle}
+                className={cn(formInputStyle, "w-full")}
               />
             </Field>
 
+            {/* Duration */}
             <Field
-              label="Byte limit"
+              label="Duration"
+              htmlFor="pkg-duration"
+              required
+              hint="Online session time once connected"
+              error={fieldErrors.duration}
+            >
+              <div className="flex items-center gap-2 w-full">
+                <Input
+                  id="pkg-duration"
+                  type="number"
+                  min={0}
+                  step="any"
+                  placeholder="e.g. 60"
+                  value={duration}
+                  onChange={(e) => setDuration(e.target.value)}
+                  className={cn(formInputStyle, "flex-1 min-w-0", fieldErrors.duration && "border-destructive")}
+                />
+                <select
+                  className={cn(formInputStyle, "w-32 shrink-0 cursor-pointer")}
+                  value={durationUnit}
+                  onChange={(e) => setDurationUnit(e.target.value)}
+                >
+                  <option value="Minute(s)">Minute(s)</option>
+                  <option value="Hour(s)">Hour(s)</option>
+                  <option value="Day(s)">Day(s)</option>
+                </select>
+              </div>
+            </Field>
+
+            {/* Byte Limit */}
+            <Field
+              label="Byte Limit"
               htmlFor="pkg-bytes"
               hint="Leave empty for unlimited data"
             >
-              <div className="flex gap-2">
+              <div className="flex items-center gap-2 w-full">
                 <Input
                   id="pkg-bytes"
                   type="number"
@@ -290,10 +309,10 @@ export function CreatePackageSheet({
                   placeholder="e.g. 2048"
                   value={byteLimit}
                   onChange={(e) => setByteLimit(e.target.value)}
-                  className={formInputStyle + " flex-1"}
+                  className={cn(formInputStyle, "flex-1 min-w-0")}
                 />
                 <select
-                  className={formInputStyle + " w-24"}
+                  className={cn(formInputStyle, "w-24 shrink-0 cursor-pointer")}
                   value={byteUnit}
                   onChange={(e) => setByteUnit(e.target.value)}
                 >
@@ -304,49 +323,61 @@ export function CreatePackageSheet({
               </div>
             </Field>
 
+            {/* Download Limit */}
             <Field
-              label="Duration"
-              htmlFor="pkg-duration"
+              label="Download Limit"
+              htmlFor="pkg-down"
               required
-              hint="Online session time once connected"
-              error={fieldErrors.duration}
+              error={fieldErrors.download}
             >
-              <div className="flex gap-2">
+              <div className="flex items-center gap-2 w-full">
                 <Input
-                  id="pkg-duration"
+                  id="pkg-down"
                   type="number"
-                  min={0}
+                  min={0.1}
                   step="any"
-                  placeholder="e.g. 60"
-                  value={duration}
-                  onChange={(e) => setDuration(e.target.value)}
-                  className={
-                    formInputStyle +
-                    " flex-1" +
-                    (fieldErrors.duration ? " border-destructive" : "")
-                  }
+                  placeholder="e.g. 5"
+                  value={downloadMbps}
+                  onChange={(e) => setDownloadMbps(e.target.value)}
+                  className={cn(formInputStyle, "flex-1 min-w-0")}
                 />
-                <select
-                  className={formInputStyle + " w-32"}
-                  value={durationUnit}
-                  onChange={(e) => setDurationUnit(e.target.value)}
-                >
-                  <option value="Minute(s)">Minute(s)</option>
-                  <option value="Hour(s)">Hour(s)</option>
-                  <option value="Day(s)">Day(s)</option>
-                </select>
+                <span className="flex h-10 w-20 shrink-0 items-center justify-center border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
+                  Mbps
+                </span>
               </div>
-              {fieldErrors.duration && (
-                <p className="text-xs text-destructive">{fieldErrors.duration}</p>
-              )}
             </Field>
 
+            {/* Upload Limit */}
             <Field
-              label="Validity time"
-              htmlFor="pkg-validity"
-              hint="Optional wall-clock life of the plan (default = duration)"
+              label="Upload Limit"
+              htmlFor="pkg-up"
+              required
+              error={fieldErrors.upload}
             >
-              <div className="flex gap-2">
+              <div className="flex items-center gap-2 w-full">
+                <Input
+                  id="pkg-up"
+                  type="number"
+                  min={0.1}
+                  step="any"
+                  placeholder="e.g. 2"
+                  value={uploadMbps}
+                  onChange={(e) => setUploadMbps(e.target.value)}
+                  className={cn(formInputStyle, "flex-1 min-w-0")}
+                />
+                <span className="flex h-10 w-20 shrink-0 items-center justify-center border border-border bg-muted/40 font-mono text-xs text-muted-foreground">
+                  Mbps
+                </span>
+              </div>
+            </Field>
+
+            {/* Validity Time */}
+            <Field
+              label="Validity Time"
+              htmlFor="pkg-validity"
+              hint="Optional wall-clock expiry (default = duration)"
+            >
+              <div className="flex items-center gap-2 w-full">
                 <Input
                   id="pkg-validity"
                   type="number"
@@ -355,10 +386,10 @@ export function CreatePackageSheet({
                   placeholder="Optional"
                   value={validity}
                   onChange={(e) => setValidity(e.target.value)}
-                  className={formInputStyle + " flex-1"}
+                  className={cn(formInputStyle, "flex-1 min-w-0")}
                 />
                 <select
-                  className={formInputStyle + " w-32"}
+                  className={cn(formInputStyle, "w-32 shrink-0 cursor-pointer")}
                   value={validityUnit}
                   onChange={(e) => setValidityUnit(e.target.value)}
                 >
@@ -369,106 +400,72 @@ export function CreatePackageSheet({
               </div>
             </Field>
 
-            <Field
-              label="Download limit"
-              htmlFor="pkg-down"
-              required
-              error={fieldErrors.download}
-            >
-              <div className="flex gap-2">
-                <Input
-                  id="pkg-down"
-                  type="number"
-                  min={0.1}
-                  step="any"
-                  placeholder="e.g. 5"
-                  value={downloadMbps}
-                  onChange={(e) => setDownloadMbps(e.target.value)}
-                  className={formInputStyle + " flex-1"}
-                />
-                <span className={formInputStyle + " flex w-24 items-center justify-center text-xs text-muted-foreground"}>
-                  Mbps
-                </span>
-              </div>
-            </Field>
-
-            <Field
-              label="Upload limit"
-              htmlFor="pkg-up"
-              required
-              error={fieldErrors.upload}
-            >
-              <div className="flex gap-2">
-                <Input
-                  id="pkg-up"
-                  type="number"
-                  min={0.1}
-                  step="any"
-                  placeholder="e.g. 2"
-                  value={uploadMbps}
-                  onChange={(e) => setUploadMbps(e.target.value)}
-                  className={formInputStyle + " flex-1"}
-                />
-                <span className={formInputStyle + " flex w-24 items-center justify-center text-xs text-muted-foreground"}>
-                  Mbps
-                </span>
-              </div>
-            </Field>
-
-            {serviceType === "pppoe" && (
-              <Field label="Framed IP pool" htmlFor="pkg-pool">
+            {/* Notes or Framed Pool */}
+            {serviceType === "pppoe" ? (
+              <Field label="Framed IP Pool" htmlFor="pkg-pool">
                 <Input
                   id="pkg-pool"
                   placeholder="e.g. pppoe-pool-1"
                   value={framedPool}
                   onChange={(e) => setFramedPool(e.target.value)}
-                  className={formInputStyle}
+                  className={cn(formInputStyle, "w-full")}
+                />
+              </Field>
+            ) : (
+              <Field label="Notes" htmlFor="pkg-notes">
+                <Input
+                  id="pkg-notes"
+                  placeholder="Internal notes (not enforced)"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className={cn(formInputStyle, "w-full")}
                 />
               </Field>
             )}
-
-            <Field label="Notes" htmlFor="pkg-notes">
-              <Input
-                id="pkg-notes"
-                placeholder="Internal notes (not enforced)"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                className={formInputStyle}
-              />
-            </Field>
-
-            <p className="rounded-none border border-border/60 bg-muted/30 px-3 py-2 font-mono text-[11px] text-muted-foreground">
-              RADIUS will enforce:{" "}
-              <span className="text-primary">
-                {composeRate(downloadMbps || "1", uploadMbps || "1")}
-              </span>
-              {" · "}
-              Session-Timeout + Mikrotik-Total-Limit + Simultaneous-Use
-            </p>
           </div>
 
-          <div className="flex gap-2 border-t border-border px-6 py-4">
+          {/* RADIUS Enforcement Summary Box */}
+          <div className="border border-border/80 bg-muted/30 p-3 font-mono text-xs leading-relaxed text-muted-foreground">
+            <span className="font-semibold text-foreground">RADIUS Enforcement: </span>
+            <span className="text-primary font-bold">
+              {composeRate(downloadMbps || "1", uploadMbps || "1")}
+            </span>
+            {" · "}
+            <span>
+              {duration ? `${duration} ${durationUnit}` : "0"} session
+            </span>
+            {byteLimit.trim() ? (
+              <span> · {byteLimit} {byteUnit} cap</span>
+            ) : (
+              <span> · Unlimited data</span>
+            )}
+            <span> · {maxDevices} device(s)</span>
+          </div>
+
+          <DialogFooter className="flex gap-3 border-t border-border pt-4 sm:justify-end">
             <Button
               type="button"
               variant="outline"
-              className="flex-1"
               onClick={() => setOpen(false)}
             >
               Cancel
             </Button>
-            <Button type="submit" className="flex-1" disabled={loading}>
+            <Button type="submit" disabled={loading}>
               {loading ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (
                 "Create package"
               )}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   );
 }
+
+// Export alias CreatePackageModal for semantic usage
+export { CreatePackageSheet as CreatePackageModal };
 
 function Field({
   label,
@@ -489,7 +486,7 @@ function Field({
     <div className="space-y-1.5">
       <Label
         htmlFor={htmlFor}
-        className="text-xs font-medium text-foreground"
+        className="text-xs font-semibold tracking-wider uppercase text-foreground"
       >
         {label}
         {required ? <span className="text-destructive"> *</span> : null}
@@ -502,3 +499,4 @@ function Field({
     </div>
   );
 }
+

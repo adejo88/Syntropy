@@ -95,7 +95,7 @@ export function CommsPanel({ token }: { token: string }) {
   if (loading) return <Skeleton className="h-64 w-full" />;
 
   return (
-    <div className="space-y-6 max-w-3xl">
+    <div className="space-y-6 w-full max-w-5xl">
       <div>
         <h3 className="text-lg font-semibold tracking-tight flex items-center gap-2">
           <MessageSquare className="size-5 text-primary" />

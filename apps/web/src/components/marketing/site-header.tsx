@@ -12,7 +12,6 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import { apiBase } from "@/lib/api";
 
 const links: { href: string; label: string; external?: boolean }[] = [
   { href: "#features", label: "Platform" },
@@ -21,7 +20,6 @@ const links: { href: string; label: string; external?: boolean }[] = [
   { href: "#suite", label: "Suite" },
   { href: "#models", label: "Models" },
   { href: "/login", label: "Operators" },
-  { href: `${apiBase()}/docs`, label: "API", external: true },
 ];
 
 function NavLink({

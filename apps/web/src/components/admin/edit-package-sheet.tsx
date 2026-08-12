@@ -7,13 +7,14 @@ import { toast } from "sonner";
 import { authFetch, type PortalPackage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -30,7 +31,7 @@ const packageSchema = z.object({
 });
 
 const formInputStyle =
-  "h-10 rounded-none border-0 border-b border-border/60 bg-transparent px-0 text-sm text-foreground placeholder:text-muted-foreground/50 focus-visible:border-b-primary focus-visible:ring-0 focus-visible:ring-offset-0 focus:outline-none shadow-none";
+  "h-10 rounded-none border border-border bg-background px-3 text-sm text-foreground focus-visible:border-primary focus-visible:ring-0 focus-visible:ring-offset-0";
 
 function fieldsFromPackage(pkg: PortalPackage) {
   return {
@@ -190,289 +191,273 @@ export function EditPackageSheet({
   };
 
   return (
-    <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetTrigger>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogTrigger>
         <Button type="button" variant="ghost" size="xs">
           <Pencil className="size-3.5" />
         </Button>
-      </SheetTrigger>
-      <SheetContent
-        side="right"
-        className="w-full sm:max-w-md flex flex-col justify-between p-8 bg-background border-l border-border overflow-y-auto"
-      >
-        <form
-          onSubmit={handleSubmit}
-          className="flex flex-col h-full justify-between space-y-6"
-        >
-          <div className="space-y-6">
-            <SheetHeader className="space-y-2 border-b border-border/40 pb-5 text-left p-0">
-              <div className="flex items-center gap-3">
-                <div className="rounded-lg bg-amber-500/10 p-2 text-amber-500">
-                  <PackageIcon className="size-5" />
-                </div>
-                <div>
-                  <SheetTitle className="text-base font-bold tracking-wider uppercase">
-                    Edit Package
-                  </SheetTitle>
-                  <SheetDescription className="text-xs">
-                    Pending payment intents keep immutable snapshots; edits apply
-                    to new sales only.
-                  </SheetDescription>
-                </div>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-2xl border border-border bg-background p-6 shadow-2xl">
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <DialogHeader className="space-y-1.5 border-b border-border pb-4 text-left">
+            <div className="flex items-center gap-3">
+              <div className="bg-primary/10 p-2.5 text-primary border border-primary/20">
+                <PackageIcon className="size-5" />
               </div>
-            </SheetHeader>
-
-            {apiError && (
-              <Alert variant="destructive">
-                <AlertDescription className="text-xs">{apiError}</AlertDescription>
-              </Alert>
-            )}
-
-            <div className="space-y-6 pt-2">
-              <div className="space-y-2">
-                <Label className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
-                  Service type
-                </Label>
-                <p className="text-sm font-mono uppercase text-foreground">
-                  {pkg.service_type}
-                </p>
+              <div>
+                <DialogTitle className="text-base font-bold tracking-wider uppercase text-foreground">
+                  Edit Package Tariff
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground">
+                  Pending payment intents keep immutable snapshots; edits apply to new sales only.
+                </DialogDescription>
               </div>
+            </div>
+          </DialogHeader>
 
-              <div className="space-y-2">
-                <Label
-                  htmlFor="edit-pkg-name"
-                  className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
-                >
-                  Package name
-                </Label>
-                <Input
-                  id="edit-pkg-name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className={formInputStyle}
-                />
-                {errors.name && (
-                  <p className="text-xs text-destructive">{errors.name}</p>
-                )}
+          {apiError && (
+            <Alert variant="destructive">
+              <AlertDescription className="text-xs">{apiError}</AlertDescription>
+            </Alert>
+          )}
+
+          <div className="grid gap-5 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold tracking-wider uppercase text-foreground">
+                Service Type
+              </Label>
+              <div className="flex h-10 items-center border border-border bg-muted/30 px-3 font-mono text-xs uppercase font-semibold text-foreground">
+                {pkg.service_type}
               </div>
+            </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label
-                    htmlFor="edit-pkg-price"
-                    className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
-                  >
-                    Price (₦)
-                  </Label>
-                  <Input
-                    id="edit-pkg-price"
-                    type="number"
-                    min={50}
-                    step="any"
-                    inputMode="decimal"
-                    value={priceNaira}
-                    onChange={(e) => setPriceNaira(e.target.value)}
-                    className={formInputStyle}
-                  />
-                  {errors.priceNaira && (
-                    <p className="text-xs text-destructive">
-                      {errors.priceNaira}
-                    </p>
-                  )}
-                </div>
-                <div className="space-y-2">
-                  <Label
-                    htmlFor="edit-pkg-dur"
-                    className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
-                  >
-                    Duration (hours)
-                  </Label>
-                  <Input
-                    id="edit-pkg-dur"
-                    type="number"
-                    min={0.01}
-                    step="any"
-                    inputMode="decimal"
-                    value={durationHours}
-                    onChange={(e) => setDurationHours(e.target.value)}
-                    className={formInputStyle}
-                  />
-                  {errors.durationHours && (
-                    <p className="text-xs text-destructive">
-                      {errors.durationHours}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <Label
-                  htmlFor="edit-pkg-rate"
-                  className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
-                >
-                  Rate limit
-                </Label>
-                <Input
-                  id="edit-pkg-rate"
-                  value={rateLimit}
-                  onChange={(e) => setRateLimit(e.target.value)}
-                  className={formInputStyle}
-                />
-                {errors.rateLimit && (
-                  <p className="text-xs text-destructive">{errors.rateLimit}</p>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label
-                    htmlFor="edit-pkg-data"
-                    className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
-                  >
-                    Data quota (GB)
-                  </Label>
-                  <Input
-                    id="edit-pkg-data"
-                    type="number"
-                    min={0}
-                    step="any"
-                    inputMode="decimal"
-                    placeholder="Unlimited"
-                    value={dataLimitGb}
-                    onChange={(e) => setDataLimitGb(e.target.value)}
-                    className={formInputStyle}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label
-                    htmlFor="edit-pkg-users"
-                    className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
-                  >
-                    Shared devices
-                  </Label>
-                  <Input
-                    id="edit-pkg-users"
-                    type="number"
-                    min={1}
-                    max={10}
-                    step={1}
-                    inputMode="numeric"
-                    value={sharedUsers}
-                    onChange={(e) => setSharedUsers(e.target.value)}
-                    className={formInputStyle}
-                  />
-                </div>
-              </div>
-
-              {pkg.service_type === "pppoe" && (
-                <div className="space-y-2">
-                  <Label
-                    htmlFor="edit-pkg-pool"
-                    className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
-                  >
-                    Framed IP pool
-                  </Label>
-                  <Input
-                    id="edit-pkg-pool"
-                    placeholder="e.g. pppoe-pool-1"
-                    value={framedPool}
-                    onChange={(e) => setFramedPool(e.target.value)}
-                    className={formInputStyle}
-                  />
-                </div>
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="edit-pkg-name"
+                className="text-xs font-semibold tracking-wider uppercase text-foreground"
+              >
+                Package Name *
+              </Label>
+              <Input
+                id="edit-pkg-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className={formInputStyle}
+              />
+              {errors.name && (
+                <p className="text-xs text-destructive">{errors.name}</p>
               )}
+            </div>
 
-              <div className="grid grid-cols-2 gap-4 border-t border-border pt-3">
-                <div className="space-y-2">
-                  <Label className="text-xs uppercase text-muted-foreground">
-                    FUP rate
-                  </Label>
-                  <Input
-                    value={fupRate}
-                    onChange={(e) => setFupRate(e.target.value)}
-                    placeholder="512k/512k"
-                    className={formInputStyle}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label className="text-xs uppercase text-muted-foreground">
-                    FUP after GB
-                  </Label>
-                  <Input
-                    type="number"
-                    min={0}
-                    step="any"
-                    inputMode="decimal"
-                    value={fupGb}
-                    onChange={(e) => setFupGb(e.target.value)}
-                    className={formInputStyle}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label className="text-xs uppercase text-muted-foreground">
-                    Promo code
-                  </Label>
-                  <Input
-                    value={promoCode}
-                    onChange={(e) => setPromoCode(e.target.value)}
-                    className={formInputStyle}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label className="text-xs uppercase text-muted-foreground">
-                    Promo %
-                  </Label>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={100}
-                    step={1}
-                    inputMode="numeric"
-                    value={promoPercent}
-                    onChange={(e) => setPromoPercent(e.target.value)}
-                    className={formInputStyle}
-                  />
-                </div>
-              </div>
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="edit-pkg-price"
+                className="text-xs font-semibold tracking-wider uppercase text-foreground"
+              >
+                Price (NGN ₦) *
+              </Label>
+              <Input
+                id="edit-pkg-price"
+                type="number"
+                min={50}
+                step="any"
+                inputMode="decimal"
+                value={priceNaira}
+                onChange={(e) => setPriceNaira(e.target.value)}
+                className={formInputStyle}
+              />
+              {errors.priceNaira && (
+                <p className="text-xs text-destructive">{errors.priceNaira}</p>
+              )}
+            </div>
 
-              <div className="flex items-center justify-between border-t border-border pt-3">
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="edit-pkg-dur"
+                className="text-xs font-semibold tracking-wider uppercase text-foreground"
+              >
+                Duration (Hours) *
+              </Label>
+              <Input
+                id="edit-pkg-dur"
+                type="number"
+                min={0.01}
+                step="any"
+                inputMode="decimal"
+                value={durationHours}
+                onChange={(e) => setDurationHours(e.target.value)}
+                className={formInputStyle}
+              />
+              {errors.durationHours && (
+                <p className="text-xs text-destructive">{errors.durationHours}</p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="edit-pkg-rate"
+                className="text-xs font-semibold tracking-wider uppercase text-foreground"
+              >
+                Rate Limit *
+              </Label>
+              <Input
+                id="edit-pkg-rate"
+                value={rateLimit}
+                onChange={(e) => setRateLimit(e.target.value)}
+                className={formInputStyle}
+              />
+              {errors.rateLimit && (
+                <p className="text-xs text-destructive">{errors.rateLimit}</p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="edit-pkg-data"
+                className="text-xs font-semibold tracking-wider uppercase text-foreground"
+              >
+                Data Quota (GB)
+              </Label>
+              <Input
+                id="edit-pkg-data"
+                type="number"
+                min={0}
+                step="any"
+                inputMode="decimal"
+                placeholder="Unlimited"
+                value={dataLimitGb}
+                onChange={(e) => setDataLimitGb(e.target.value)}
+                className={formInputStyle}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="edit-pkg-users"
+                className="text-xs font-semibold tracking-wider uppercase text-foreground"
+              >
+                Max Concurrent Devices
+              </Label>
+              <Input
+                id="edit-pkg-users"
+                type="number"
+                min={1}
+                max={10}
+                step={1}
+                inputMode="numeric"
+                value={sharedUsers}
+                onChange={(e) => setSharedUsers(e.target.value)}
+                className={formInputStyle}
+              />
+            </div>
+
+            {pkg.service_type === "pppoe" && (
+              <div className="space-y-1.5">
                 <Label
-                  htmlFor="edit-pkg-active"
-                  className="text-xs font-semibold uppercase text-muted-foreground"
+                  htmlFor="edit-pkg-pool"
+                  className="text-xs font-semibold tracking-wider uppercase text-foreground"
                 >
-                  Active on portal
+                  Framed IP Pool
                 </Label>
-                <input
-                  id="edit-pkg-active"
-                  type="checkbox"
-                  className="size-4 accent-primary"
-                  checked={active}
-                  onChange={(e) => setActive(e.target.checked)}
+                <Input
+                  id="edit-pkg-pool"
+                  placeholder="e.g. pppoe-pool-1"
+                  value={framedPool}
+                  onChange={(e) => setFramedPool(e.target.value)}
+                  className={formInputStyle}
                 />
               </div>
+            )}
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2 border-t border-border pt-4">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                FUP Rate
+              </Label>
+              <Input
+                value={fupRate}
+                onChange={(e) => setFupRate(e.target.value)}
+                placeholder="512k/512k"
+                className={formInputStyle}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                FUP After GB
+              </Label>
+              <Input
+                type="number"
+                min={0}
+                step="any"
+                inputMode="decimal"
+                value={fupGb}
+                onChange={(e) => setFupGb(e.target.value)}
+                className={formInputStyle}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                Promo Code
+              </Label>
+              <Input
+                value={promoCode}
+                onChange={(e) => setPromoCode(e.target.value)}
+                className={formInputStyle}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                Promo Discount %
+              </Label>
+              <Input
+                type="number"
+                min={1}
+                max={100}
+                step={1}
+                inputMode="numeric"
+                value={promoPercent}
+                onChange={(e) => setPromoPercent(e.target.value)}
+                className={formInputStyle}
+              />
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3.5 w-full pt-6 border-t border-border/40 mt-auto">
+          <div className="flex items-center justify-between border-t border-border pt-3">
+            <Label
+              htmlFor="edit-pkg-active"
+              className="text-xs font-semibold uppercase text-foreground"
+            >
+              Active on portal
+            </Label>
+            <input
+              id="edit-pkg-active"
+              type="checkbox"
+              className="size-4 accent-primary cursor-pointer"
+              checked={active}
+              onChange={(e) => setActive(e.target.checked)}
+            />
+          </div>
+
+          <DialogFooter className="flex gap-3 border-t border-border pt-4 sm:justify-end">
             <Button
               type="button"
-              variant="secondary"
+              variant="outline"
               onClick={() => setOpen(false)}
-              className="h-11 font-semibold tracking-wider uppercase text-xs"
             >
-              Discard
+              Cancel
             </Button>
-            <Button
-              type="submit"
-              disabled={loading}
-              className="h-11 font-semibold tracking-wider uppercase text-xs"
-            >
+            <Button type="submit" disabled={loading}>
               {loading && <Loader2 className="size-4 animate-spin" />}
-              Save
+              Save Package
             </Button>
-          </div>
+          </DialogFooter>
         </form>
-      </SheetContent>
-    </Sheet>
+      </DialogContent>
+    </Dialog>
   );
 }
+
+// Export alias EditPackageModal for semantic usage
+export { EditPackageSheet as EditPackageModal };
+

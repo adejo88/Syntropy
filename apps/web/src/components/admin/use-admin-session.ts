@@ -9,6 +9,18 @@ import {
   subscribeStorage,
 } from "@/lib/auth-storage";
 
+export function getTokenClaims(token: string): { sub?: string; email?: string; role?: string } | null {
+  if (!token) return null;
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(atob(parts[1]));
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
 export function useAdminSession() {
   const stored = useSyncExternalStore(subscribeStorage, getAdminToken, () => "");
   const [sessionToken, setSessionToken] = useState<string | null>(null);
@@ -18,6 +30,9 @@ export function useAdminSession() {
     setAdminToken("");
     setSessionToken("");
     toast.info(reason);
+    if (typeof window !== "undefined") {
+      window.location.href = "/admin";
+    }
   }
 
   function login(newToken: string) {
@@ -56,3 +71,4 @@ export function useAdminSession() {
 
   return { token, login, logout, isAuthed: isValidToken };
 }
+
