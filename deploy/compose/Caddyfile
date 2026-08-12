@@ -1,10 +1,32 @@
 # Syntropy reverse proxy
-# :80 HTTP  ·  :443 HTTPS with openssl IP-SAN certs at /certs (generated on deploy)
-# Contabo Cloud Firewall must allow TCP 80 + 443.
+#
+# Local (compose-up):
+#   CADDY_SITE=:80
+#   CADDY_GLOBAL_OPTIONS=auto_https off
+#
+# Production (syntropy.com.ng):
+#   CADDY_SITE=syntropy.com.ng
+#   CADDY_GLOBAL_OPTIONS=email ops@syntropy.com.ng
+#   remote-bootstrap writes /etc/caddy/optional/{www,ip-http}.caddy
+#
+# Named sites use Caddy Automatic HTTPS (Let's Encrypt + ZeroSSL).
+# Do not set `tls` to a file path and do not leave `email` empty.
 
 {
-	auto_https off
+	{$CADDY_GLOBAL_OPTIONS}
 	{$CADDY_EXTRA_GLOBAL}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options SAMEORIGIN
+		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+		-Server
+		-X-Powered-By
+	}
 }
 
 (syntropy_proxy) {
@@ -43,11 +65,9 @@
 	}
 }
 
-:80 {
+{$CADDY_SITE} {
+	import security_headers
 	import syntropy_proxy
 }
 
-:443 {
-	tls /certs/syntropy.crt /certs/syntropy.key
-	import syntropy_proxy
-}
+import /etc/caddy/optional/*.caddy

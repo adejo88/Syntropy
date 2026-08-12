@@ -193,57 +193,73 @@ open_udp() {
     ufw allow "${p}/udp" >/dev/null 2>&1 || true
   fi
 }
-log "Opening host ports: TCP 80/443, UDP 51820/1812/1813"
+log "Opening host ports: TCP 80/443, UDP 443/51820/1812/1813"
 open_tcp 80
 open_tcp 443
+open_udp 443
 open_udp 51820
 open_udp 1812
 open_udp 1813
-# Contabo Cloud Firewall is external — also open these in the Contabo panel if 443 stays closed.
-if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi 'Status: inactive'; then
-  log "UFW inactive (OK). If HTTPS still fails externally, open TCP 443 in Contabo Cloud Firewall."
-fi
 
-# ---------- TLS certs for bare IP (Caddy best practice without public domain) ----------
-CERT_DIR="${SYNTROPY_CADDY_CERT_DIR:-/etc/syntropy/caddy}"
-PUBLIC_IP="${SYNTROPY_PUBLIC_HOST:-}"
-if [[ -z "$PUBLIC_IP" || "$PUBLIC_IP" == "localhost" ]]; then
-  PUBLIC_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+# hub-agent binds 0.0.0.0:8090 so Docker can use host-gateway. Allow loopback +
+# Docker bridge RFC1918, drop the public internet. Do not enable UFW here (SSH lockout).
+if command -v iptables >/dev/null 2>&1; then
+  iptables -C INPUT -p tcp --dport 8090 -i lo -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p tcp --dport 8090 -i lo -j ACCEPT 2>/dev/null || true
+  iptables -C INPUT -p tcp --dport 8090 -s 172.16.0.0/12 -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p tcp --dport 8090 -s 172.16.0.0/12 -j ACCEPT 2>/dev/null || true
+  iptables -C INPUT -p tcp --dport 8090 -s 192.168.0.0/16 -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p tcp --dport 8090 -s 192.168.0.0/16 -j ACCEPT 2>/dev/null || true
+  iptables -C INPUT -p tcp --dport 8090 -j DROP 2>/dev/null \
+    || iptables -A INPUT -p tcp --dport 8090 -j DROP 2>/dev/null || true
+  log "hub-agent :8090 denied from public INPUT (loopback + Docker still allowed)"
 fi
-mkdir -p "$CERT_DIR"
-if [[ ! -f "$CERT_DIR/syntropy.crt" || ! -f "$CERT_DIR/syntropy.key" ]]; then
-  log "Generating self-signed TLS cert for IP ${PUBLIC_IP:-0.0.0.0} (825 days)"
-  if command -v openssl >/dev/null 2>&1; then
-    openssl req -x509 -newkey rsa:2048 -nodes \
-      -keyout "$CERT_DIR/syntropy.key" \
-      -out "$CERT_DIR/syntropy.crt" \
-      -days 825 \
-      -subj "/CN=${PUBLIC_IP:-syntropy}/O=Syntropy/C=NG" \
-      -addext "subjectAltName=IP:${PUBLIC_IP:-127.0.0.1},DNS:localhost" \
-      2>/dev/null \
-    || openssl req -x509 -newkey rsa:2048 -nodes \
-      -keyout "$CERT_DIR/syntropy.key" \
-      -out "$CERT_DIR/syntropy.crt" \
-      -days 825 \
-      -subj "/CN=${PUBLIC_IP:-syntropy}"
-    chmod 644 "$CERT_DIR/syntropy.crt"
-    chmod 600 "$CERT_DIR/syntropy.key"
-  else
-    log "WARN: openssl missing — Caddy will use tls internal fallback if configured"
+if command -v ufw >/dev/null 2>&1; then
+  ufw deny 8090/tcp >/dev/null 2>&1 || true
+  if ufw status 2>/dev/null | grep -qi 'Status: inactive'; then
+    log "UFW inactive (OK). If HTTPS fails externally, open TCP 80/443 in Contabo Cloud Firewall."
   fi
 fi
-# Copy into a place Caddy volume can also use after first start
-export CADDY_TLS_CERT=/certs/syntropy.crt
-export CADDY_TLS_KEY=/certs/syntropy.key
-if grep -q '^CADDY_TLS_CERT=' "$ENV_FILE" 2>/dev/null; then
-  sed -i.bak "s|^CADDY_TLS_CERT=.*|CADDY_TLS_CERT=/certs/syntropy.crt|" "$ENV_FILE" && rm -f "${ENV_FILE}.bak"
-  sed -i.bak "s|^CADDY_TLS_KEY=.*|CADDY_TLS_KEY=/certs/syntropy.key|" "$ENV_FILE" && rm -f "${ENV_FILE}.bak" || true
+
+# ---------- Caddy site extras (www redirect + raw-IP HTTP fallback) ----------
+caddy_is_domain_site() {
+  local s="${CADDY_SITE:-}"
+  [[ -n "$s" && "$s" == *.* && "$s" != :* ]]
+}
+
+OPTIONAL_DIR="$ROOT/deploy/compose/caddy-optional"
+mkdir -p "$OPTIONAL_DIR"
+rm -f "$OPTIONAL_DIR/www.caddy" "$OPTIONAL_DIR/ip-http.caddy"
+
+if caddy_is_domain_site; then
+  CANON="${CADDY_CANONICAL_HOST:-$CADDY_SITE}"
+  CANON="${CANON%%,*}"
+  CANON="${CANON// /}"
+  WWW="${CADDY_WWW_SITE:-}"
+  if [[ -n "$WWW" ]]; then
+    log "Caddy www redirect: ${WWW} → https://${CANON}"
+    cat > "$OPTIONAL_DIR/www.caddy" <<EOF
+${WWW} {
+	header -Server
+	redir https://${CANON}{uri} permanent
+}
+EOF
+  fi
+  IPFB="${CADDY_IP_FALLBACK:-}"
+  if [[ -z "$IPFB" && -n "${SYNTROPY_WG_HUB_ENDPOINT:-}" ]]; then
+    IPFB="${SYNTROPY_WG_HUB_ENDPOINT%%:*}"
+  fi
+  if [[ "$IPFB" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    log "Caddy IP HTTP fallback: http://${IPFB} (existing captive portals)"
+    cat > "$OPTIONAL_DIR/ip-http.caddy" <<EOF
+http://${IPFB} {
+	import syntropy_proxy
+}
+EOF
+  fi
+  log "Domain mode: Caddy Automatic HTTPS for ${CADDY_SITE} (skip self-signed IP certs)"
 else
-  echo "CADDY_TLS_CERT=/certs/syntropy.crt" >> "$ENV_FILE"
-  echo "CADDY_TLS_KEY=/certs/syntropy.key" >> "$ENV_FILE"
-fi
-if ! grep -q '^SYNTROPY_CADDY_CERT_DIR=' "$ENV_FILE" 2>/dev/null; then
-  echo "SYNTROPY_CADDY_CERT_DIR=${CERT_DIR}" >> "$ENV_FILE"
+  log "Local/IP mode: CADDY_SITE=${CADDY_SITE:-:80} (auto_https off expected)"
 fi
 
 # ---------- Compose stack ----------
@@ -273,26 +289,19 @@ if [[ "$API_OK" -ne 1 ]]; then
   die "API health timeout"
 fi
 
-log "Waiting for Caddy → /healthz (HTTP + HTTPS)"
+log "Waiting for Caddy admin API"
 CADDY_OK=0
 for i in $(seq 1 45); do
-  if curl -sf --max-time 3 "http://127.0.0.1/healthz" 2>/dev/null | grep -q ok; then
-    log "Caddy HTTP healthy"
+  if docker exec syntropy-caddy wget -qO- http://127.0.0.1:2019/config/ >/dev/null 2>&1; then
+    log "Caddy admin API healthy"
     CADDY_OK=1
     break
   fi
   sleep 2
 done
-if [[ "$CADDY_OK" -eq 1 ]]; then
-  if curl -sfk --max-time 3 "https://127.0.0.1/healthz" 2>/dev/null | grep -q ok; then
-    log "Caddy HTTPS (tls internal) healthy"
-  else
-    log "WARN: HTTPS not up yet (tls internal) — HTTP still works"
-  fi
-fi
 if [[ "$CADDY_OK" -ne 1 ]]; then
   dump_fail
-  die "Caddy proxy health timeout"
+  die "Caddy admin API health timeout"
 fi
 
 log "Checking hub-agent (127.0.0.1:8090)"
@@ -317,30 +326,46 @@ if command -v wg >/dev/null 2>&1; then
   fi
 fi
 
-log "Local TLS check (retry)"
-TLS_OK=0
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  if curl -sfk --max-time 3 "https://127.0.0.1/healthz" 2>/dev/null | grep -qi ok; then
-    TLS_OK=1
-    break
+if caddy_is_domain_site; then
+  CANON="${CADDY_CANONICAL_HOST:-$CADDY_SITE}"
+  CANON="${CANON%%,*}"
+  CANON="${CANON// /}"
+  log "Waiting for trusted HTTPS https://${CANON}/healthz (ACME)"
+  TLS_OK=0
+  for i in $(seq 1 45); do
+    if curl -sf --max-time 8 "https://${CANON}/healthz" 2>/dev/null | grep -qi ok; then
+      TLS_OK=1
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$TLS_OK" -eq 1 ]]; then
+    log "HTTPS OK — publicly trusted certificate"
+    echo | openssl s_client -connect "${CANON}:443" -servername "$CANON" 2>/dev/null \
+      | openssl x509 -noout -issuer -subject -dates 2>/dev/null | head -8 || true
+  else
+    log "WARN: trusted HTTPS not ready for ${CANON}"
+    log "  1) DNS A ${CANON} must point at this VPS"
+    log "  2) Contabo Cloud Firewall: allow TCP 80 (ACME) and 443"
+    log "  3) docker logs syntropy-caddy"
+    "${COMPOSE[@]}" logs --tail=80 caddy 2>&1 || true
   fi
-  # also try via docker network / published port
-  if curl -sfk --max-time 3 "https://127.0.0.1:443/healthz" 2>/dev/null | grep -qi ok; then
-    TLS_OK=1
-    break
+  IPFB="${CADDY_IP_FALLBACK:-}"
+  if [[ "$IPFB" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    if curl -sf --max-time 5 "http://${IPFB}/healthz" 2>/dev/null | grep -qi ok; then
+      log "IP HTTP fallback OK (http://${IPFB}/healthz)"
+    else
+      log "WARN: IP HTTP fallback not responding on http://${IPFB}/healthz"
+    fi
   fi
-  sleep 2
-done
-if [[ "$TLS_OK" -eq 1 ]]; then
-  log "HTTPS OK on host (self-signed — browser will warn until domain + ACME)"
-  echo | openssl s_client -connect 127.0.0.1:443 -servername "${PUBLIC_IP:-localhost}" 2>/dev/null | openssl x509 -noout -subject -dates 2>/dev/null | head -5 || true
 else
-  log "WARN: HTTPS not responding on 127.0.0.1:443"
-  log "  1) Check: docker logs syntropy-caddy"
-  log "  2) Certs: ls -la ${CERT_DIR:-/etc/syntropy/caddy}"
-  log "  3) Contabo Cloud Firewall: allow TCP 443"
-  "${COMPOSE[@]}" logs --tail=40 caddy 2>&1 || true
-  ls -la "${CERT_DIR:-/etc/syntropy/caddy}" 2>&1 || true
+  log "Local HTTP check"
+  if curl -sf --max-time 5 "http://127.0.0.1/healthz" 2>/dev/null | grep -qi ok; then
+    log "HTTP OK on :80"
+  else
+    log "WARN: HTTP :80 /healthz not responding"
+    "${COMPOSE[@]}" logs --tail=40 caddy 2>&1 || true
+  fi
 fi
 
 log "Checking radius container"
@@ -353,8 +378,13 @@ fi
 
 log "Deploy complete"
 PUBLIC="${SYNTROPY_PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
-echo "  App (Caddy):  http://${PUBLIC}/"
-echo "  Health:       http://${PUBLIC}/healthz"
-echo "  Hub-agent:    http://127.0.0.1:8090/healthz (loopback)"
+if caddy_is_domain_site; then
+  echo "  App (Caddy):  https://${PUBLIC}/"
+  echo "  Health:       https://${PUBLIC}/healthz"
+else
+  echo "  App (Caddy):  http://${PUBLIC}/"
+  echo "  Health:       http://${PUBLIC}/healthz"
+fi
+echo "  Hub-agent:    http://127.0.0.1:8090/healthz (loopback; not public)"
 echo "  WG iface:     ${SYNTROPY_WG_INTERFACE:-unknown}"
 echo "  Next:         Get started → create org (DB inventory only)"

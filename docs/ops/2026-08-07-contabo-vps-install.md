@@ -18,19 +18,21 @@ From your laptop:
 ```bash
 # 1) Env
 cp deploy/vps/env.example deploy/compose/.env
-# set:
-#   CADDY_SITE=app.example.com
-#   CADDY_ACME_EMAIL=ops@example.com
-#   CADDY_GLOBAL_OPTIONS=          # empty = auto HTTPS
-#   SYNTROPY_PUBLIC_*=https://app.example.com
-#   SYNTROPY_PUBLIC_HOST=app.example.com
+# set (production):
+#   CADDY_SITE=syntropy.com.ng
+#   CADDY_WWW_SITE=www.syntropy.com.ng
+#   CADDY_CANONICAL_HOST=syntropy.com.ng
+#   CADDY_IP_FALLBACK=169.58.144.247
+#   CADDY_GLOBAL_OPTIONS=email ops@syntropy.com.ng
+#   SYNTROPY_PUBLIC_*=https://syntropy.com.ng
+#   SYNTROPY_PUBLIC_HOST=syntropy.com.ng
 #   SYNTROPY_WG_HUB_PUBLIC_KEY=... # cat /etc/syntropy/wg/hub.pub on VPS
 #   JWT, KMS, hub token, DB passwords
 #   SYNTROPY_PROVISION_STRICT=1
 #   SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK=0
 #   seed fields empty
 
-# 2) DNS A record → VPS IPv4; open 80/443 TCP, 1812/1813 UDP, 51820 UDP
+# 2) DNS A syntropy.com.ng + www → VPS IPv4; open 80/443 TCP, 443/1812/1813/51820 UDP
 
 # 3) Deploy
 ./deploy/vps/deploy.sh root@YOUR_VPS_IP
@@ -53,7 +55,7 @@ Full details: [deploy/vps/README.md](../../deploy/vps/README.md).
 docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build
 ```
 
-6. Open `https://your-domain/` → **Get started**
+6. Open `https://syntropy.com.ng/` → **Get started**
 
 ## Product path after deploy
 
@@ -67,5 +69,6 @@ docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.e
 - API has **no** docker.sock; org signup never starts containers  
 - Edge (RADIUS + hub-agent) is started only by ops/deploy  
 - Private WG key stays on host; public key in env/DB  
-- hub-agent listens on **127.0.0.1:8090** (host network); api reaches it via `host.docker.internal`  
-- Caddy terminates TLS; api/web are not published on host ports  
+- hub-agent listens on **0.0.0.0:8090** (host network) so Docker can reach `host.docker.internal`; deploy **DROPs public 8090**
+- Caddy Automatic HTTPS (Let's Encrypt / ZeroSSL) on `syntropy.com.ng`; api/web are not published on host ports
+- HTTP on the raw VPS IPv4 stays as a captive-portal fallback until routers re-bootstrap the FQDN  

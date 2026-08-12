@@ -1,0 +1,2 @@
+# Keep this directory non-empty so `import /etc/caddy/optional/*.caddy` matches.
+# remote-bootstrap writes www.caddy and ip-http.caddy in domain mode.

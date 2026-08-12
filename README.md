@@ -85,8 +85,9 @@ make compose-down
 
 ```bash
 cp deploy/vps/env.example deploy/compose/.env
-# set CADDY_SITE, CADDY_ACME_EMAIL, secrets, WG public key, PUBLIC_* https URLs
+# set CADDY_SITE=syntropy.com.ng, CADDY_GLOBAL_OPTIONS=email …, secrets, WG public key
 ./deploy/vps/deploy.sh root@YOUR_VPS_IP
+# App: https://syntropy.com.ng/
 ```
 
 See [`deploy/vps/README.md`](./deploy/vps/README.md) and [`docs/ops/2026-08-07-contabo-vps-install.md`](./docs/ops/2026-08-07-contabo-vps-install.md).

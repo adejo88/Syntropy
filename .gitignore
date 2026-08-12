@@ -37,3 +37,7 @@ tmp/
 
 # Docker volumes
 deploy/compose/data/
+
+# Caddy snippets generated on the VPS in domain mode
+deploy/compose/caddy-optional/www.caddy
+deploy/compose/caddy-optional/ip-http.caddy

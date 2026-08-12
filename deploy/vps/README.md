@@ -49,14 +49,15 @@ Re-deploy after code changes: same command (rsync + compose up --build).
 
 | Port | Proto | Service |
 | :--- | :--- | :--- |
-| 80, **443** | TCP | Caddy HTTP + HTTPS (`tls internal` self-signed on bare IP) |
+| 80, **443** | TCP | Caddy HTTP + HTTPS (Let's Encrypt on `syntropy.com.ng`) |
+| **443** | UDP | HTTP/3 |
 | 1812, 1813 | UDP | FreeRADIUS |
 | 51820 | UDP | WireGuard hub |
+| 8090 | TCP | hub-agent — **not public** (deploy DROPs it on INPUT) |
 
-Deploy opens these on the **host** (iptables/ufw). You must **also** open them in **Contabo Cloud Firewall**.  
-If `curl -k https://127.0.0.1/healthz` works on the VPS but `https://PUBLIC_IP` fails, Contabo’s panel is still blocking 443.
+Deploy opens the public ports on the **host** (iptables). You must **also** open 80/443 TCP in **Contabo Cloud Firewall** — ACME HTTP-01 needs **80**.
 
-Captive portal uses **http://IP/p/{slug}** (phones often reject self-signed HTTPS).
+Captive portal for new bootstraps is **https://syntropy.com.ng/p/{slug}**. Existing routers that still walled-garden the VPS IPv4 keep working on `http://169.58.144.247`.
 
 ## This VPS
 
@@ -66,8 +67,8 @@ Captive portal uses **http://IP/p/{slug}** (phones often reject self-signed HTTP
 | Hub address | `10.0.0.1/24` |
 | Listen | `51820` |
 | Public key | Live: `wg show wg-syntropy public-key` (deploy auto-syncs; was UU9L7k… on last check) |
-| App | https://169.58.144.247/ (self-signed) and http://169.58.144.247/ |
-| Portal (captive) | http://169.58.144.247/p/{slug} |
+| App | https://syntropy.com.ng/ |
+| Portal (captive) | https://syntropy.com.ng/p/{slug} (IP HTTP fallback still served) |
 
 ## Env templates
 

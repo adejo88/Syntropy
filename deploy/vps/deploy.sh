@@ -133,7 +133,12 @@ log "Done."
 PUBLIC_HOST="$(grep -E '^SYNTROPY_PUBLIC_HOST=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
 PUBLIC_HOST="${PUBLIC_HOST:-$TARGET}"
 PUBLIC_HOST="${PUBLIC_HOST#*@}"
-echo "  App:     http://${PUBLIC_HOST}/"
-echo "  Health:  http://${PUBLIC_HOST}/healthz"
+CADDY_SITE="$(grep -E '^CADDY_SITE=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+SCHEME=http
+if [[ "$CADDY_SITE" == *.* && "$CADDY_SITE" != :* ]]; then
+  SCHEME=https
+fi
+echo "  App:     ${SCHEME}://${PUBLIC_HOST}/"
+echo "  Health:  ${SCHEME}://${PUBLIC_HOST}/healthz"
 echo "  Next:    Get started → create org (DB inventory only)"
 echo "  Re-run:  $0 $TARGET"

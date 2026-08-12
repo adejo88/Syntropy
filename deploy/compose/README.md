@@ -26,19 +26,25 @@ make compose-smoke
 
 ## Production (domain + Let's Encrypt)
 
-In `.env`:
+Caddy Automatic HTTPS issues a public certificate when `CADDY_SITE` is a hostname
+and DNS A records already point at the VPS. Do not use self-signed IP certs in production.
+
+In `.env` (see `deploy/vps/env.example`):
 
 ```bash
-CADDY_SITE=app.example.com
-CADDY_GLOBAL_OPTIONS="email ops@example.com"
-SYNTROPY_PUBLIC_HOST=app.example.com
-SYNTROPY_PUBLIC_API_BASE=https://app.example.com
-SYNTROPY_PUBLIC_PORTAL_BASE=https://app.example.com
-SYNTROPY_PUBLIC_APP_BASE=https://app.example.com
-SYNTROPY_CORS_ORIGINS=https://app.example.com
+CADDY_SITE=syntropy.com.ng
+CADDY_WWW_SITE=www.syntropy.com.ng
+CADDY_CANONICAL_HOST=syntropy.com.ng
+CADDY_IP_FALLBACK=169.58.144.247
+CADDY_GLOBAL_OPTIONS=email ops@syntropy.com.ng
+SYNTROPY_PUBLIC_HOST=syntropy.com.ng
+SYNTROPY_PUBLIC_API_BASE=https://syntropy.com.ng
+SYNTROPY_PUBLIC_PORTAL_BASE=https://syntropy.com.ng
+SYNTROPY_PUBLIC_APP_BASE=https://syntropy.com.ng
+SYNTROPY_CORS_ORIGINS=https://syntropy.com.ng,https://www.syntropy.com.ng
 ```
 
-Point DNS A record at the VPS, open **80/443 TCP**, **1812/1813 UDP**, **51820 UDP**, then:
+Point `syntropy.com.ng` and `www.syntropy.com.ng` A records at the VPS. Open **80/443 TCP**, **443/1812/1813/51820 UDP**. HTTP on the raw IP stays up as a captive-portal fallback. Then:
 
 ```bash
 ./deploy/vps/deploy.sh root@VPS_IP
