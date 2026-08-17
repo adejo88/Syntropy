@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs ON the VPS after repo sync. Fully noninteractive (DevOps-safe).
-# Usage: bash deploy/vps/remote-bootstrap.sh [--install-wg] [--no-strict-wg]
+# Runs ON the VPS after repo sync. Fresh-VPS complete install (Ubuntu).
+# Usage: bash deploy/vps/remote-bootstrap.sh [--no-install-wg] [--no-strict-wg]
 set -euo pipefail
 
 # --- Noninteractive apt / needrestart (fixes Ubuntu restart menus) ---
@@ -10,7 +10,7 @@ export NEEDRESTART_SUSPEND="${NEEDRESTART_SUSPEND:-1}"
 # Some images still open debconf dialogs without this:
 export UCF_FORCE_CONFOLD=1
 
-INSTALL_WG=0
+INSTALL_WG=1
 STRICT_WG=1
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -18,6 +18,7 @@ cd "$ROOT"
 for arg in "$@"; do
   case "$arg" in
     --install-wg) INSTALL_WG=1 ;;
+    --no-install-wg) INSTALL_WG=0 ;;
     --no-strict-wg) STRICT_WG=0 ;;
   esac
 done
@@ -34,22 +35,54 @@ $nrconf{kernelhints} = 0;
 EOF
 fi
 
+if [[ "$(id -u)" -ne 0 ]]; then
+  die "remote-bootstrap must run as root on the VPS"
+fi
+
+# ---------- Base OS (fresh Ubuntu) ----------
+install_base() {
+  command -v apt-get >/dev/null 2>&1 || return 0
+  log "Installing host packages"
+  apt-get update -qq
+  # Preseed iptables-persistent so it does not prompt
+  if command -v debconf-set-selections >/dev/null 2>&1; then
+    echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections
+    echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections
+  fi
+  apt-get install -y -qq \
+    ca-certificates curl wget gnupg apt-transport-https \
+    rsync openssl jq \
+    iptables iptables-persistent netfilter-persistent \
+    wireguard wireguard-tools \
+    unattended-upgrades
+  timedatectl set-timezone Africa/Lagos 2>/dev/null || true
+  if ! grep -q '^net.ipv4.ip_forward=1' /etc/sysctl.conf 2>/dev/null; then
+    echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
+  fi
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null
+}
+
+install_base
+
 # ---------- Docker ----------
 if ! command -v docker >/dev/null 2>&1; then
   log "Installing Docker Engine (noninteractive)"
-  # Pre-seed needrestart / debconf
-  if command -v apt-get >/dev/null 2>&1; then
-    apt-get update -qq || true
-  fi
   curl -fsSL https://get.docker.com | \
     DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a sh
   systemctl enable --now docker
-  # Ensure docker group usable if non-root later (we run as root)
   sleep 2
 fi
 
 if ! docker info >/dev/null 2>&1; then
+  systemctl enable --now docker 2>/dev/null || true
+  sleep 2
+fi
+if ! docker info >/dev/null 2>&1; then
   die "docker daemon not running — check: systemctl status docker"
+fi
+if ! docker compose version >/dev/null 2>&1; then
+  log "Installing docker-compose-plugin"
+  apt-get install -y -qq docker-compose-plugin || true
 fi
 if ! docker compose version >/dev/null 2>&1; then
   die "docker compose plugin required (install docker-compose-plugin)"
@@ -62,6 +95,7 @@ if [[ ! -f "$ENV_FILE" ]]; then
   die "missing $ENV_FILE — copy deploy/compose/.env.example or deploy/vps/env.example"
 fi
 chmod 600 "$ENV_FILE" || true
+bash deploy/vps/provision-env.sh "$ENV_FILE"
 
 # Safe load of KEY=VALUE .env (supports spaces via quotes; ignores comments/blank).
 # Plain `source` breaks on unquoted multi-word values like: auto_https off
@@ -193,7 +227,8 @@ open_udp() {
     ufw allow "${p}/udp" >/dev/null 2>&1 || true
   fi
 }
-log "Opening host ports: TCP 80/443, UDP 443/51820/1812/1813"
+log "Opening host ports: TCP 22/80/443, UDP 443/51820/1812/1813"
+open_tcp 22
 open_tcp 80
 open_tcp 443
 open_udp 443
@@ -213,6 +248,12 @@ if command -v iptables >/dev/null 2>&1; then
   iptables -C INPUT -p tcp --dport 8090 -j DROP 2>/dev/null \
     || iptables -A INPUT -p tcp --dport 8090 -j DROP 2>/dev/null || true
   log "hub-agent :8090 denied from public INPUT (loopback + Docker still allowed)"
+  if command -v netfilter-persistent >/dev/null 2>&1; then
+    netfilter-persistent save >/dev/null 2>&1 || true
+  elif command -v iptables-save >/dev/null 2>&1; then
+    mkdir -p /etc/iptables
+    iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
+  fi
 fi
 if command -v ufw >/dev/null 2>&1; then
   ufw deny 8090/tcp >/dev/null 2>&1 || true
@@ -220,6 +261,16 @@ if command -v ufw >/dev/null 2>&1; then
     log "UFW inactive (OK). If HTTPS fails externally, open TCP 80/443 in Contabo Cloud Firewall."
   fi
 fi
+
+# Daily gzip dump. Copy /var/backups/syntropy off-box.
+install -d -m 700 /var/backups/syntropy
+cat > /etc/cron.d/syntropy-backup <<EOF
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 3 * * * root cd $ROOT && BACKUP_DIR=/var/backups/syntropy /bin/sh $ROOT/deploy/compose/backup.sh >> /var/log/syntropy-backup.log 2>&1
+EOF
+chmod 644 /etc/cron.d/syntropy-backup
+log "Installed daily backup cron (03:00 Africa/Lagos) → /var/backups/syntropy"
 
 # ---------- Caddy site extras (www redirect + raw-IP HTTP fallback) ----------
 caddy_is_domain_site() {
@@ -302,6 +353,21 @@ done
 if [[ "$CADDY_OK" -ne 1 ]]; then
   dump_fail
   die "Caddy admin API health timeout"
+fi
+
+log "Waiting for worker health"
+WORKER_OK=0
+for i in $(seq 1 45); do
+  if "${COMPOSE[@]}" exec -T worker wget -qO- http://127.0.0.1:8081/healthz 2>/dev/null | grep -q ok; then
+    log "worker healthy"
+    WORKER_OK=1
+    break
+  fi
+  sleep 2
+done
+if [[ "$WORKER_OK" -ne 1 ]]; then
+  log "WARN: worker health not ready (API already up; worker may still be starting)"
+  "${COMPOSE[@]}" logs --tail=40 worker 2>&1 || true
 fi
 
 log "Checking hub-agent (127.0.0.1:8090)"

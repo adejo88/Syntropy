@@ -85,6 +85,19 @@ jobs:
           grep -q '/healthz' docs/api/openapi-v1.yaml
           echo "openapi smoke ok"
 
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refuse committed secret defaults in compose YAML
+        run: |
+          set -euo pipefail
+          if grep -E '5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ=|lab-hub-token-change-me|dev-access-secret-change-me|syntropy_app_dev' deploy/compose/docker-compose.yml; then
+            echo "compose YAML still contains placeholder secrets" >&2
+            exit 1
+          fi
+          echo "compose secret-default scan ok"
+
   compose-smoke:
     runs-on: ubuntu-latest
     steps:
@@ -93,14 +106,13 @@ jobs:
         run: |
           cp deploy/compose/.env.example deploy/compose/.env
           docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build
-          # wait for health
+          # API is not published on :8080; Caddy is the public door on :80.
           for i in $(seq 1 60); do
-            curl -sf http://localhost:8080/readyz && break
+            curl -sf http://localhost/readyz && break
             sleep 2
           done
           chmod +x scripts/compose-smoke.sh
-          SYNTROPY_PUBLIC_API_BASE=http://localhost:8080 \
-          SYNTROPY_HUB_AGENT_BASE_URL=http://localhost:8090 \
-          SYNTROPY_PUBLIC_PORTAL_BASE=http://localhost:3000 \
+          SYNTROPY_PUBLIC_APP_BASE=http://localhost \
+          SYNTROPY_HUB_SMOKE_URL=http://127.0.0.1:8090 \
             ./scripts/compose-smoke.sh
           docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down -v

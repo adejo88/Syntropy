@@ -53,6 +53,9 @@ func NewService(pool *pgxpool.Pool, provider kms.Provider) *Service {
 	return &Service{pool: pool, kms: provider}
 }
 
+// Pool returns the backing pool (privacy erasure).
+func (s *Service) Pool() *pgxpool.Pool { return s.pool }
+
 // CreateOrgRequest is onboarding payload.
 type CreateOrgRequest struct {
 	Name          string
@@ -72,11 +75,13 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 	}
 
 	// Generate RADIUS secret for dual-store later; store envelope on org now.
+	// Allocate org ID first so AAD can bind ciphertext to this org.
+	orgID := uuid.New()
 	radiusSecret := make([]byte, 32)
 	if _, err := rand.Read(radiusSecret); err != nil {
 		return Organization{}, err
 	}
-	env, err := s.kms.Encrypt(radiusSecret)
+	env, err := s.kms.Encrypt(radiusSecret, kms.AAD(orgID, kms.PurposeRadiusSecret))
 	if err != nil {
 		return Organization{}, err
 	}
@@ -113,14 +118,15 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 	var org Organization
 	err = tx.QueryRow(ctx, `
 		INSERT INTO organizations (
+			id,
 			name,
 			radius_secret_ciphertext,
 			radius_secret_dek_wrapped,
 			radius_secret_kms_key_id,
 			radius_secret_key_version
-		) VALUES ($1, $2, $3, $4, $5)
+		) VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, name, status, grace_policy, created_at, updated_at
-	`, req.Name, env.Ciphertext, env.DEKWrapped, env.KeyID, env.KeyVersion).Scan(
+	`, orgID, req.Name, env.Ciphertext, env.DEKWrapped, env.KeyID, env.KeyVersion).Scan(
 		&org.ID, &org.Name, &org.Status, &org.GracePolicy, &org.CreatedAt, &org.UpdatedAt,
 	)
 	if err != nil {
@@ -230,8 +236,11 @@ func (s *Service) InviteMember(ctx context.Context, orgID, actor uuid.UUID, role
 	if !auth.CanManageMembers(role) {
 		return Member{}, ErrForbidden
 	}
-	if email == "" || memberRole == "" {
+	if email == "" {
 		return Member{}, ErrInvalidInput
+	}
+	if _, ok := auth.ParseInviteRole(string(memberRole)); !ok {
+		return Member{}, fmt.Errorf("%w: role must be admin, cashier, or viewer", ErrInvalidInput)
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

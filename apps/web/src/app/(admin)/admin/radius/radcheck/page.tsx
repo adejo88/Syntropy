@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Database, Loader2, RefreshCw } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAdminSession } from "@/components/admin/use-admin-session";
@@ -15,15 +15,9 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import { createDataTableColumns } from "@/components/data-table/features";
 
 type CheckRow = {
   id: number;
@@ -38,6 +32,8 @@ type CheckRow = {
   phone?: string | null;
   entitlement_status?: string;
 };
+
+const cols = createDataTableColumns<CheckRow>();
 
 export default function AdminRadcheckPage() {
   const { token, logout } = useAdminSession();
@@ -69,6 +65,16 @@ export default function AdminRadcheckPage() {
     const t = window.setTimeout(() => void load(), 0);
     return () => window.clearTimeout(t);
   }, [load]);
+
+  const attributeFacets = useMemo(() => {
+    const set = new Set<string>();
+    for (const row of items) {
+      if (row.attribute) set.add(row.attribute);
+    }
+    return Array.from(set)
+      .sort()
+      .map((value) => ({ label: value, value }));
+  }, [items]);
 
   return (
     <AdminShell
@@ -128,63 +134,95 @@ export default function AdminRadcheckPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {loading && items.length === 0 ? (
-              <Skeleton className="h-32 w-full" />
-            ) : items.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-6 text-center">
-                No radcheck rows yet. Redeem a voucher or complete a payment so
-                the worker can provision RADIUS.
-              </p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>User</TableHead>
-                    <TableHead>Attribute</TableHead>
-                    <TableHead>Op</TableHead>
-                    <TableHead>Value</TableHead>
-                    <TableHead>Package</TableHead>
-                    <TableHead>Status</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((r) => (
-                    <TableRow key={r.id}>
-                      <TableCell>
-                        <p className="text-sm font-semibold">{r.display_name}</p>
-                        <p className="font-mono text-[10px] text-muted-foreground">
-                          {r.username}
-                        </p>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {r.attribute}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">{r.op}</TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {r.sensitive ? (
-                          <Badge variant="outline" className="text-[10px]">
-                            redacted
-                          </Badge>
-                        ) : (
-                          r.value_preview
-                        )}
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        {r.package_name || "—"}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant="outline"
-                          className="uppercase text-[10px]"
-                        >
-                          {r.entitlement_status || "—"}
-                        </Badge>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+            <DataTable
+              columns={cols.columns([
+                cols.accessor("username", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="User" />
+                  ),
+                  cell: ({ row }) => (
+                    <div>
+                      <p className="text-sm font-semibold">
+                        {row.original.display_name}
+                      </p>
+                      <p className="font-mono text-[10px] text-muted-foreground">
+                        {row.original.username}
+                      </p>
+                    </div>
+                  ),
+                }),
+                cols.accessor("attribute", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Attribute" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs">
+                      {row.original.attribute}
+                    </span>
+                  ),
+                }),
+                cols.accessor("op", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Op" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs">{row.original.op}</span>
+                  ),
+                }),
+                cols.accessor("value_preview", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Value" />
+                  ),
+                  cell: ({ row }) =>
+                    row.original.sensitive ? (
+                      <Badge variant="outline" className="text-[10px]">
+                        redacted
+                      </Badge>
+                    ) : (
+                      <span className="font-mono text-xs">
+                        {row.original.value_preview}
+                      </span>
+                    ),
+                }),
+                cols.accessor("package_name", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Package" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="text-xs">
+                      {row.original.package_name || "—"}
+                    </span>
+                  ),
+                }),
+                cols.accessor("entitlement_status", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Status" />
+                  ),
+                  cell: ({ row }) => (
+                    <Badge variant="outline" className="uppercase text-[10px]">
+                      {row.original.entitlement_status || "—"}
+                    </Badge>
+                  ),
+                }),
+              ])}
+              data={items}
+              loading={loading && items.length === 0}
+              searchKeys={["username", "attribute", "package_name"]}
+              searchPlaceholder="Search user, attribute, package…"
+              facets={
+                attributeFacets.length
+                  ? [
+                      {
+                        columnId: "attribute",
+                        title: "Attribute",
+                        options: attributeFacets,
+                      },
+                    ]
+                  : undefined
+              }
+              getRowId={(r) => String(r.id)}
+              emptyMessage="No radcheck rows yet. Redeem a voucher or complete a payment so the worker can provision RADIUS."
+            />
           </CardContent>
         </Card>
       </div>

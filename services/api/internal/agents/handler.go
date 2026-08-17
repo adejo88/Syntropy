@@ -3,13 +3,18 @@ package agents
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
+
+var agentLoginLimit = ratelimit.New(20, time.Minute)
+var agentPINLimit = ratelimit.New(5, 15*time.Minute)
 
 // Handler serves agent admin + agent-auth routes.
 type Handler struct {
@@ -21,6 +26,10 @@ func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
 // Login POST /v1/auth/agent/login
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	if !agentLoginLimit.Allow("ip:" + r.RemoteAddr) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many login attempts")
+		return
+	}
 	var req struct {
 		Phone string  `json:"phone"`
 		PIN   string  `json:"pin"`
@@ -39,9 +48,14 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 		org = &id
 	}
+	if agentPINLimit.Locked("pin:" + req.Phone) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "PIN locked; try later")
+		return
+	}
 	tok, exp, agent, err := h.svc.LoginAgent(r.Context(), req.Phone, req.PIN, org)
 	if err != nil {
 		if errors.Is(err, ErrAuth) {
+			agentPINLimit.Record("pin:" + req.Phone)
 			httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Invalid credentials")
 			return
 		}
@@ -181,7 +195,7 @@ func (h *Handler) IssueVouchers(w http.ResponseWriter, r *http.Request) {
 	}
 	batchID, codes, err := h.svc.IssueBatch(r.Context(), c.OrgID, agentID, pkgID, req.Quantity, req.UnitPriceKobo, by, req.IdempotencyKey)
 	if err != nil {
-		if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInsufficientFunds) {
+		if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrPackageNotFound) || errors.Is(err, ErrPackageInactive) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInsufficientFunds) {
 			writeAgentErr(w, err)
 			return
 		}
@@ -230,7 +244,7 @@ func (h *Handler) IssueOrgVouchers(w http.ResponseWriter, r *http.Request) {
 	by := c.UserID
 	batchID, codes, err := h.svc.IssueOrgBatch(r.Context(), c.OrgID, pkgID, req.Quantity, req.UnitPriceKobo, &by, req.IdempotencyKey)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPackageNotFound) || errors.Is(err, ErrPackageInactive) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) {
 			writeAgentErr(w, err)
 			return
 		}
@@ -278,6 +292,10 @@ func (h *Handler) PrintBatch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid batch id")
 		return
 	}
+	if c.Typ != "member" || !auth.CanWriteOrg(c.Role) {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+		return
+	}
 	items, err := h.svc.ListBatchVouchers(r.Context(), c.OrgID, batchID)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list batch failed")
@@ -286,8 +304,7 @@ func (h *Handler) PrintBatch(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"batch_id": batchID,
 		"items":    items,
-		"note":     "Full codes shown only once at issue time; reprints use code_hint only",
-		"pdf_grid": map[string]any{"cols": 3, "rows": (len(items) + 2) / 3},
+		"note":     "Unused vouchers include full codes when encrypted at issue time",
 	})
 }
 
@@ -301,7 +318,7 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid json")
 		return
 	}
-	entID, err := h.svc.RedeemVoucher(r.Context(), req.Code, req.RouterSlug)
+	res, err := h.svc.RedeemVoucher(r.Context(), req.Code, req.RouterSlug)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrNotFound):
@@ -313,9 +330,15 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	status := "pending_fulfillment"
+	if res.Username != "" && res.Password != "" {
+		status = "active"
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"entitlement_id": entID,
-		"status":         "pending_fulfillment",
+		"entitlement_id": res.EntitlementID,
+		"status":         status,
+		"username":       res.Username,
+		"password":       res.Password,
 	})
 }
 
@@ -371,8 +394,12 @@ func writeAgentErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrForbidden):
 		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+	case errors.Is(err, ErrPackageNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "PACKAGE_NOT_FOUND", "That plan was not found")
+	case errors.Is(err, ErrPackageInactive):
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "PACKAGE_INACTIVE", "That plan is unpublished. Publish it in Packages or pick an active plan.")
 	case errors.Is(err, ErrNotFound):
-		httpx.WriteError(w, http.StatusNotFound, "AGENT_NOT_FOUND", "Not found")
+		httpx.WriteError(w, http.StatusNotFound, "AGENT_NOT_FOUND", "Agent not found")
 	case errors.Is(err, ErrConflict):
 		httpx.WriteError(w, http.StatusConflict, "AGENT_CONFLICT", "Conflict")
 	case errors.Is(err, ErrInsufficientFunds):

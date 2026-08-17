@@ -3,44 +3,60 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
 import { apiBase } from "@/lib/api";
+import {
+  getStartedSchema,
+  type GetStartedValues,
+} from "@/lib/validation/onboarding";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  Form,
+  FormControl,
+  FormDescription,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "@/components/ui/form";
 
 export default function GetStartedPage() {
   const router = useRouter();
-  const [ownerName, setOwnerName] = useState("");
-  const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
-  const [password, setPassword] = useState("");
-  const [orgName, setOrgName] = useState("");
-  const [country, setCountry] = useState("NG");
-  const [currency, setCurrency] = useState("NGN");
-  const [firstSite, setFirstSite] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const form = useForm<GetStartedValues>({
+    resolver: zodResolver(getStartedSchema),
+    defaultValues: {
+      org_name: "",
+      owner_name: "",
+      phone: "",
+      email: "",
+      password: "",
+      country: "NG",
+      currency: "NGN",
+      first_site_name: "",
+    },
+  });
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submit = async (values: GetStartedValues) => {
     setError(null);
-    setLoading(true);
     try {
       const res = await fetch(`${apiBase()}/v1/onboarding/organizations`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          owner_name: ownerName.trim(),
-          email: email.trim().toLowerCase(),
-          phone: phone.trim(),
-          password,
-          org_name: orgName.trim(),
-          country,
-          currency,
-          first_site_name: firstSite.trim() || undefined,
+          owner_name: values.owner_name,
+          email: values.email,
+          phone: values.phone,
+          password: values.password,
+          org_name: values.org_name,
+          country: values.country,
+          currency: values.currency,
+          first_site_name: values.first_site_name || undefined,
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -53,11 +69,12 @@ export default function GetStartedPage() {
         return;
       }
       const jobId = body.job_id as string;
-      router.push(`/onboarding/provisioning?job=${encodeURIComponent(jobId)}`);
+      const complete = (body.complete_token as string) || "";
+      const q = new URLSearchParams({ job: jobId });
+      if (complete) q.set("c", complete);
+      router.push(`/onboarding/provisioning?${q.toString()}`);
     } catch {
       setError("Network error. Is the API running?");
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -66,114 +83,157 @@ export default function GetStartedPage() {
       title="Create your organization"
       description="Set up your Syntropy control center. No seed data — this is your real tenant."
     >
-      <form onSubmit={submit} className="space-y-4">
-        {error && (
-          <Alert variant="destructive">
-            <AlertDescription className="text-xs">{error}</AlertDescription>
-          </Alert>
-        )}
-        <div className="space-y-2">
-          <Label htmlFor="org">Business / organization name</Label>
-          <Input
-            id="org"
-            required
-            value={orgName}
-            onChange={(e) => setOrgName(e.target.value)}
-            placeholder="Ikeja Hotspot Ltd"
+      <Form {...form}>
+        <form onSubmit={form.handleSubmit(submit)} className="space-y-4">
+          {error && (
+            <Alert variant="destructive">
+              <AlertDescription className="text-xs">{error}</AlertDescription>
+            </Alert>
+          )}
+          <FormField
+            control={form.control}
+            name="org_name"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Business / organization name</FormLabel>
+                <FormControl>
+                  <Input placeholder="Ikeja Hotspot Ltd" {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
           />
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-2">
-            <Label htmlFor="name">Your name</Label>
-            <Input
-              id="name"
-              required
-              value={ownerName}
-              onChange={(e) => setOwnerName(e.target.value)}
-              placeholder="Ada Okonkwo"
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField
+              control={form.control}
+              name="owner_name"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Your name</FormLabel>
+                  <FormControl>
+                    <Input placeholder="Ada Okonkwo" {...field} />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name="phone"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Phone</FormLabel>
+                  <FormControl>
+                    <Input placeholder="+234…" {...field} />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
             />
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="phone">Phone</Label>
-            <Input
-              id="phone"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="+234…"
+          <FormField
+            control={form.control}
+            name="email"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Email</FormLabel>
+                <FormControl>
+                  <Input type="email" autoComplete="email" placeholder="you@business.com" {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="password"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Password (min 10 characters)</FormLabel>
+                <FormControl>
+                  <Input type="password" autoComplete="new-password" {...field} />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField
+              control={form.control}
+              name="country"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Country</FormLabel>
+                  <FormControl>
+                    <select
+                      className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                      value={field.value}
+                      onChange={(e) => {
+                        field.onChange(e.target.value);
+                        form.setValue(
+                          "currency",
+                          e.target.value === "UG" ? "UGX" : "NGN",
+                        );
+                      }}
+                    >
+                      <option value="NG">Nigeria</option>
+                      <option value="UG">Uganda</option>
+                      <option value="KE">Kenya</option>
+                      <option value="GH">Ghana</option>
+                    </select>
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name="currency"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Currency</FormLabel>
+                  <FormControl>
+                    <Input readOnly {...field} />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
             />
           </div>
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="email">Email</Label>
-          <Input
-            id="email"
-            type="email"
-            required
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@business.com"
+          <FormField
+            control={form.control}
+            name="first_site_name"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>First site name (optional)</FormLabel>
+                <FormControl>
+                  <Input placeholder="Main campus" {...field} />
+                </FormControl>
+                <FormDescription>
+                  Leave blank if you will create sites when adding routers. Nothing is auto-seeded.
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
           />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="password">Password (min 10 characters)</Label>
-          <Input
-            id="password"
-            type="password"
-            required
-            minLength={10}
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-2">
-            <Label htmlFor="country">Country</Label>
-            <select
-              id="country"
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-              value={country}
-              onChange={(e) => {
-                setCountry(e.target.value);
-                setCurrency(e.target.value === "UG" ? "UGX" : "NGN");
-              }}
-            >
-              <option value="NG">Nigeria</option>
-              <option value="UG">Uganda</option>
-              <option value="KE">Kenya</option>
-              <option value="GH">Ghana</option>
-            </select>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="currency">Currency</Label>
-            <Input id="currency" value={currency} readOnly />
-          </div>
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="site">First site name (optional)</Label>
-          <Input
-            id="site"
-            value={firstSite}
-            onChange={(e) => setFirstSite(e.target.value)}
-            placeholder="Main campus"
-          />
-          <p className="text-[11px] text-muted-foreground">
-            Leave blank if you will create sites when adding routers. Nothing is
-            auto-seeded.
+          <Button
+            type="submit"
+            className="w-full"
+            disabled={form.formState.isSubmitting}
+          >
+            {form.formState.isSubmitting ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : null}
+            Create organization
+          </Button>
+          <p className="text-center text-xs text-muted-foreground">
+            Already have an account?{" "}
+            <Link href="/login" className="text-primary underline-offset-4 hover:underline">
+              Sign in
+            </Link>
           </p>
-        </div>
-        <Button type="submit" className="w-full" disabled={loading}>
-          {loading ? <Loader2 className="size-4 animate-spin" /> : null}
-          Create organization
-        </Button>
-        <p className="text-center text-xs text-muted-foreground">
-          Already have an account?{" "}
-          <Link href="/login" className="text-primary underline-offset-4 hover:underline">
-            Sign in
-          </Link>
-        </p>
-      </form>
+        </form>
+      </Form>
     </AuthShell>
   );
 }

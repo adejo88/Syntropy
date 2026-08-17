@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -36,11 +37,37 @@ func (s *Service) WithClock(fn func() time.Time) *Service {
 }
 
 type policy struct {
-	Enabled                   bool `json:"enabled"`
-	MaxDurationSec            int  `json:"max_duration_sec"`
-	GraceGrantsPerMACPerHour  int  `json:"grace_grants_per_mac_per_hour"`
-	GraceGrantsPerIPPerHour   int  `json:"grace_grants_per_ip_per_hour"`
-	GraceGrantsPerPhonePerDay int  `json:"grace_grants_per_phone_per_day"`
+	Enabled                   bool   `json:"enabled"`
+	MaxDurationSec            int    `json:"max_duration_sec"`
+	GraceGrantsPerMACPerHour  int    `json:"grace_grants_per_mac_per_hour"`
+	GraceGrantsPerIPPerHour   int    `json:"grace_grants_per_ip_per_hour"`
+	GraceGrantsPerPhonePerDay int    `json:"grace_grants_per_phone_per_day"`
+	GraceRateLimit            string `json:"grace_rate_limit"`
+}
+
+func applyPolicyDefaults(p policy) policy {
+	// Default off — unpaid access is opt-in per org.
+	if p.MaxDurationSec <= 0 {
+		p.MaxDurationSec = 300
+	}
+	if p.GraceGrantsPerMACPerHour <= 0 {
+		p.GraceGrantsPerMACPerHour = 3
+	}
+	if p.GraceGrantsPerIPPerHour <= 0 {
+		p.GraceGrantsPerIPPerHour = 5
+	}
+	if p.GraceGrantsPerPhonePerDay <= 0 {
+		p.GraceGrantsPerPhonePerDay = 10
+	}
+	if strings.TrimSpace(p.GraceRateLimit) == "" {
+		p.GraceRateLimit = "256k/256k"
+	}
+	return p
+}
+
+// GraceIdentityOK requires a MAC or a server-observed IP (never a client-forged empty body).
+func GraceIdentityOK(mac, ip string) bool {
+	return strings.TrimSpace(mac) != "" || strings.TrimSpace(ip) != ""
 }
 
 // StartGrace activates short unpaid access after intent (bank transfer).
@@ -75,20 +102,12 @@ func (s *Service) StartGrace(ctx context.Context, intentID uuid.UUID, mac, ip, p
 
 	var p policy
 	_ = json.Unmarshal(gpRaw, &p)
+	p = applyPolicyDefaults(p)
 	if !p.Enabled {
 		return time.Time{}, ErrNotAllowed
 	}
-	if p.MaxDurationSec <= 0 {
-		p.MaxDurationSec = 300
-	}
-	if p.GraceGrantsPerMACPerHour <= 0 {
-		p.GraceGrantsPerMACPerHour = 3
-	}
-	if p.GraceGrantsPerIPPerHour <= 0 {
-		p.GraceGrantsPerIPPerHour = 5
-	}
-	if p.GraceGrantsPerPhonePerDay <= 0 {
-		p.GraceGrantsPerPhonePerDay = 10
+	if !GraceIdentityOK(mac, ip) {
+		return time.Time{}, ErrInvalidInput
 	}
 
 	now := s.clock().UTC()
@@ -124,16 +143,19 @@ func (s *Service) StartGrace(ctx context.Context, intentID uuid.UUID, mac, ip, p
 	}
 
 	exp := now.Add(time.Duration(p.MaxDurationSec) * time.Second)
-	_, err = tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE payment_intents SET
 			status = 'grace_active',
 			grace_access_until = $2,
 			grace_consumed = true,
 			updated_at = NOW()
-		WHERE id = $1
+		WHERE id = $1 AND COALESCE(grace_consumed, false) = false
 	`, intentID, exp)
 	if err != nil {
 		return time.Time{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return time.Time{}, ErrNotAllowed
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO grace_grants (org_id, intent_id, mac_address, client_ip, phone, granted_at, expires_at)
@@ -157,6 +179,15 @@ func (s *Service) StartGrace(ctx context.Context, intentID uuid.UUID, mac, ip, p
 		SELECT router_id, package_snapshot FROM payment_intents WHERE id = $1
 	`, intentID).Scan(&routerID, &snap)
 	_ = tx.QueryRow(ctx, `SELECT site_id FROM routers WHERE id = $1`, routerID).Scan(&siteID)
+	var snapMap map[string]any
+	_ = json.Unmarshal(snap, &snapMap)
+	if snapMap == nil {
+		snapMap = map[string]any{}
+	}
+	snapMap["rate_limit"] = p.GraceRateLimit
+	if capped, err := json.Marshal(snapMap); err == nil {
+		snap = capped
+	}
 
 	var entID uuid.UUID
 	err = tx.QueryRow(ctx, `

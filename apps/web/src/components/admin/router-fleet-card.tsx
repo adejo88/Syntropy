@@ -1,11 +1,13 @@
 "use client";
 
-import { useState, type ComponentType } from "react";
+import { useState, type ComponentType, type ReactNode } from "react";
 import Link from "next/link";
 import {
   Copy,
+  Database,
   HardDrive,
   Radio,
+  ShieldBan,
   Thermometer,
   Timer,
   Wifi,
@@ -142,40 +144,47 @@ function MiniStat({
   );
 }
 
-function RouterMetricCard({
+export function RouterMetricCard({
   row,
   token,
+  footer,
 }: {
   row: FleetRouterRow;
   token: string;
+  footer?: React.ReactNode;
 }) {
   const { router: r, status: st } = row;
   const online = Boolean(st?.online);
   const ip = (st?.wg_allowed_ip || r.wg_allowed_ip || "—").replace("/32", "");
+  const live = Boolean(st?.live) && !st?.stale;
   const mem =
-    online && st?.memory_used_pct != null
-      ? `${Math.round(st.memory_used_pct)}%`
-      : "—";
+    st?.memory_used_pct != null ? `${Math.round(st.memory_used_pct)}%` : "—";
+  const disk =
+    st?.disk_used_pct != null ? `${Math.round(st.disk_used_pct)}%` : "—";
   const temp =
-    online && st?.temperature_c != null
-      ? `${st.temperature_c.toFixed(0)}°`
-      : "—";
-  const up = online ? formatUptime(st?.uptime_sec) : "—";
+    st?.temperature_c != null ? `${st.temperature_c.toFixed(0)}°` : "—";
+  const up = formatUptime(st?.uptime_sec);
   const missingMetrics = online && st?.cpu_load_pct == null;
-  const [sheet, setSheet] = useState(false);
+  const [sheet, setSheet] = useState<"metrics" | "tether" | null>(null);
   const [rsc, setRsc] = useState("");
   const [loading, setLoading] = useState(false);
 
-  async function openMetricsFix() {
+  async function openScript(kind: "metrics" | "tether") {
     setLoading(true);
-    setSheet(true);
+    setSheet(kind);
+    setRsc("");
+    const path =
+      kind === "tether"
+        ? `/v1/routers/${r.id}/tether-enable-rsc`
+        : `/v1/routers/${r.id}/metrics-enable-rsc`;
     try {
-      const res = await authFetch(
-        `/v1/routers/${r.id}/metrics-enable-rsc`,
-        token,
-      );
+      const res = await authFetch(path, token);
       if (!res.ok) {
-        toast.error("Could not generate metrics script");
+        toast.error(
+          kind === "tether"
+            ? "Could not generate tethering script"
+            : "Could not generate metrics script",
+        );
         return;
       }
       const body = await res.json();
@@ -190,7 +199,7 @@ function RouterMetricCard({
       <Card
         size="sm"
         className={cn(
-          "w-full max-w-[280px] shrink-0 transition-colors",
+          "w-full transition-colors",
           online
             ? "border-emerald-500/30 bg-card"
             : "border-border/80 bg-muted/20 opacity-90",
@@ -210,7 +219,7 @@ function RouterMetricCard({
                   : "text-muted-foreground",
               )}
             >
-              {online ? "Live" : "Down"}
+              {online ? (live ? "Live" : "Online") : "Down"}
             </Badge>
           </div>
           <CardDescription className="truncate font-mono text-[11px]">
@@ -219,10 +228,11 @@ function RouterMetricCard({
         </CardHeader>
         <CardContent className="space-y-3">
           <CpuRing value={st?.cpu_load_pct} online={online} />
-          <div className="grid grid-cols-3 gap-1.5">
-            <MiniStat icon={HardDrive} label="RAM" value={mem} />
-            <MiniStat icon={Thermometer} label="Temp" value={temp} />
-            <MiniStat icon={Timer} label="Up" value={up} />
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+            <MiniStat icon={HardDrive} label="RAM" value={online ? mem : "—"} />
+            <MiniStat icon={Database} label="Disk" value={online ? disk : "—"} />
+            <MiniStat icon={Thermometer} label="Temp" value={online ? temp : "—"} />
+            <MiniStat icon={Timer} label="Up" value={online ? up : "—"} />
           </div>
           {!online && (
             <p className="text-center text-[11px] text-muted-foreground">
@@ -235,23 +245,41 @@ function RouterMetricCard({
               size="sm"
               variant="outline"
               className="w-full text-xs"
-              onClick={() => void openMetricsFix()}
+              onClick={() => void openScript("metrics")}
             >
               <Activity className="size-3.5" />
               Enable live metrics
             </Button>
           )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="w-full text-xs"
+            onClick={() => void openScript("tether")}
+          >
+            <ShieldBan className="size-3.5" />
+            Block tethering
+          </Button>
+          {footer}
         </CardContent>
       </Card>
 
-      <Sheet open={sheet} onOpenChange={setSheet}>
+      <Sheet
+        open={sheet != null}
+        onOpenChange={(open) => {
+          if (!open) setSheet(null);
+        }}
+      >
         <SheetContent className="sm:max-w-lg">
           <SheetHeader>
-            <SheetTitle>Enable live metrics</SheetTitle>
+            <SheetTitle>
+              {sheet === "tether" ? "Block tethering" : "Enable live metrics"}
+            </SheetTitle>
             <SheetDescription>
-              Paste once in MikroTik New Terminal (Winbox over WireGuard). Creates
-              API user + 30s telemetry push. CPU/RAM appear on the dashboard
-              within ~30s.
+              {sheet === "tether"
+                ? "Paste once in MikroTik New Terminal (Winbox over WireGuard). Sets TTL=1 toward clients so a paid phone cannot share Personal Hotspot. Does not kick current sessions."
+                : "Paste once in MikroTik New Terminal (Winbox over WireGuard). Creates API user + 30s telemetry push. CPU/RAM appear within ~30s."}
             </SheetDescription>
           </SheetHeader>
           <div className="mt-4 space-y-3">

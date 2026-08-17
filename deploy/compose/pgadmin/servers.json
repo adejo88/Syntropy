@@ -1,0 +1,14 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "Syntropy",
+      "Group": "Servers",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "syntropy",
+      "Username": "postgres",
+      "SSLMode": "prefer",
+      "PassFile": "/tmp/pgpassfile"
+    }
+  }
+}

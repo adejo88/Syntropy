@@ -57,18 +57,34 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 		framedPool *string
 		expiresAt  time.Time
 		bytesLimit *int64
+		phone      *string
+		source     string
+		presetUser *string
 	)
 	err = tx.QueryRow(ctx, `
 		SELECT e.router_id, e.package_snapshot, e.status, e.payment_intent_id, e.service_type,
-		       e.expires_at, e.bytes_limit,
+		       e.expires_at, e.bytes_limit, e.phone, e.source, e.radius_username,
 		       r.nas_identifier, r.hotspot_login_base_url, r.enforcement_mode, r.wg_allowed_ip::text
 		FROM entitlements e
 		LEFT JOIN routers r ON r.id = e.router_id
 		WHERE e.id = $1 AND e.org_id = $2
 		FOR UPDATE OF e
-	`, entitlementID, orgID).Scan(&routerID, &snap, &status, &intentID, &svcType, &expiresAt, &bytesLimit, &nasIdent, &hotspot, &mode, &wgIP)
+	`, entitlementID, orgID).Scan(&routerID, &snap, &status, &intentID, &svcType, &expiresAt, &bytesLimit,
+		&phone, &source, &presetUser, &nasIdent, &hotspot, &mode, &wgIP)
 	if err != nil {
-		return err
+		err = tx.QueryRow(ctx, `
+			SELECT e.router_id, e.package_snapshot, e.status, e.payment_intent_id, e.service_type,
+			       e.expires_at, e.bytes_limit, e.phone, e.source,
+			       r.nas_identifier, r.hotspot_login_base_url, r.enforcement_mode, r.wg_allowed_ip::text
+			FROM entitlements e
+			LEFT JOIN routers r ON r.id = e.router_id
+			WHERE e.id = $1 AND e.org_id = $2
+			FOR UPDATE OF e
+		`, entitlementID, orgID).Scan(&routerID, &snap, &status, &intentID, &svcType, &expiresAt, &bytesLimit,
+			&phone, &source, &nasIdent, &hotspot, &mode, &wgIP)
+		if err != nil {
+			return err
+		}
 	}
 	if mode == "" {
 		mode = "radius"
@@ -85,14 +101,33 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 		return tx.Commit(ctx)
 	}
 
-	username := "e_" + strings.ReplaceAll(entitlementID.String(), "-", "")
+	username := LoginUsername(svcType, "", "", entitlementID)
+	if username == "" {
+		return fmt.Errorf("entitlement %s missing identity", entitlementID)
+	}
+	// Keep a previously written e_/p_ name (idempotent reprovision). Ignore phone/voucher presets.
+	if presetUser != nil {
+		p := strings.TrimSpace(*presetUser)
+		if strings.HasPrefix(p, "e_") || strings.HasPrefix(p, "p_") {
+			username = p
+		}
+	}
 	if svcType == "pppoe" {
-		username = "p_" + strings.ReplaceAll(entitlementID.String(), "-", "")
 		_, _ = tx.Exec(ctx, `UPDATE entitlements SET pppoe_username = $2 WHERE id = $1`, entitlementID, username)
 	}
-	password, err := randomPassword(12)
-	if err != nil {
-		return err
+	_, _ = tx.Exec(ctx, `UPDATE entitlements SET radius_username = $2 WHERE id = $1`, entitlementID, username)
+
+	var password string
+	if source == "voucher" {
+		if code, ok := snapshotVoucherCode(snap); ok {
+			password = code
+		}
+	}
+	if password == "" {
+		password, err = randomPassword(16)
+		if err != nil {
+			return err
+		}
 	}
 
 	var m map[string]any
@@ -132,6 +167,10 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 	// Absolute wall-clock end — prevents re-login after package time is exhausted.
 	if attr, op, val, ok := BuildExpirationCheck(expiresAt); ok {
 		_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,$2,$3,$4)`, username, attr, op, val)
+	}
+	// Bind the user to this NAS so a stolen password cannot auth on another org's router.
+	if nasIdent != "" {
+		_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,'NAS-Identifier','==',$2)`, username, nasIdent)
 	}
 
 	rateNorm := NormalizeMikrotikRate(rate)
@@ -216,12 +255,12 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 
 // RevealResult is once-only access credentials (hotspot or PPPoE).
 type RevealResult struct {
-	Username     string
-	Password     string
-	Already      bool
-	ServiceType  string
-	FramedPool   *string
-	PPPoEUser    *string
+	Username    string
+	Password    string
+	Already     bool
+	ServiceType string
+	FramedPool  *string
+	PPPoEUser   *string
 }
 
 // RevealHotspotLogin reads password from radcheck once and stamps credentials_delivered_at.
@@ -282,6 +321,19 @@ func (p *Provisioner) RevealCredentials(ctx context.Context, entitlementID uuid.
 		return out, err
 	}
 	return out, nil
+}
+
+func snapshotVoucherCode(snap json.RawMessage) (string, bool) {
+	var m map[string]any
+	if json.Unmarshal(snap, &m) != nil {
+		return "", false
+	}
+	raw, _ := m["voucher_code"].(string)
+	code := GroupVoucherCode(raw)
+	if code == "" {
+		return "", false
+	}
+	return code, true
 }
 
 func randomPassword(n int) (string, error) {

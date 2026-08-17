@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,7 +51,7 @@ func (s *Service) PutPaystack(ctx context.Context, orgID, actor uuid.UUID, role 
 	if publicKey == "" || secret == "" {
 		return PaystackPublic{}, ErrInvalidInput
 	}
-	env, err := s.kms.Encrypt([]byte(secret))
+	env, err := s.kms.Encrypt([]byte(secret), kms.AAD(orgID, kms.PurposePaystack))
 	if err != nil {
 		return PaystackPublic{}, err
 	}
@@ -154,21 +155,21 @@ func (s *Service) PutComms(ctx context.Context, orgID, actor uuid.UUID, role aut
 		tgCT, tgDEK         []byte
 	)
 	if req.TermiiAPIKey != nil && *req.TermiiAPIKey != "" {
-		env, err := s.kms.Encrypt([]byte(*req.TermiiAPIKey))
+		env, err := s.kms.Encrypt([]byte(*req.TermiiAPIKey), kms.AAD(orgID, kms.PurposeCommsTermii))
 		if err != nil {
 			return CommsPublic{}, err
 		}
 		termiiCT, termiiDEK = env.Ciphertext, env.DEKWrapped
 	}
 	if req.WhatsAppToken != nil && *req.WhatsAppToken != "" {
-		env, err := s.kms.Encrypt([]byte(*req.WhatsAppToken))
+		env, err := s.kms.Encrypt([]byte(*req.WhatsAppToken), kms.AAD(orgID, kms.PurposeCommsWhatsApp))
 		if err != nil {
 			return CommsPublic{}, err
 		}
 		waCT, waDEK = env.Ciphertext, env.DEKWrapped
 	}
 	if req.TelegramBotToken != nil && *req.TelegramBotToken != "" {
-		env, err := s.kms.Encrypt([]byte(*req.TelegramBotToken))
+		env, err := s.kms.Encrypt([]byte(*req.TelegramBotToken), kms.AAD(orgID, kms.PurposeCommsTelegram))
 		if err != nil {
 			return CommsPublic{}, err
 		}
@@ -265,7 +266,7 @@ func (s *Service) DecryptPaystackSecret(ctx context.Context, orgID uuid.UUID) (s
 		FROM payment_provider_credentials WHERE org_id = $1 AND provider = 'paystack'
 	`, orgID).Scan(&ct, &dek, &keyID, &ver)
 	if err == nil && len(ct) > 0 {
-		pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver})
+		pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver}, kms.AAD(orgID, kms.PurposeProviderSecrets))
 		if err != nil {
 			return "", err
 		}
@@ -285,7 +286,7 @@ func (s *Service) DecryptPaystackSecret(ctx context.Context, orgID uuid.UUID) (s
 	if err != nil {
 		return "", err
 	}
-	pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver})
+	pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver}, kms.AAD(orgID, kms.PurposePaystack))
 	if err != nil {
 		return "", err
 	}
@@ -343,13 +344,13 @@ func (s *Service) ListProviders(ctx context.Context, orgID uuid.UUID) ([]Provide
 		if id == gateway.Paystack {
 			if lp, err := s.GetPaystack(ctx, orgID); err == nil {
 				out = append(out, ProviderPublic{
-					Provider:    gateway.Paystack,
-					Enabled:     true,
-					Environment: envFromPK(lp.PublicKey),
+					Provider:     gateway.Paystack,
+					Enabled:      true,
+					Environment:  envFromPK(lp.PublicKey),
 					PublicConfig: map[string]any{"public_key": lp.PublicKey},
-					WebhookURL:  lp.WebhookURL,
-					Configured:  true,
-					UpdatedAt:   lp.UpdatedAt,
+					WebhookURL:   lp.WebhookURL,
+					Configured:   true,
+					UpdatedAt:    lp.UpdatedAt,
 				})
 				continue
 			}
@@ -372,7 +373,7 @@ func (s *Service) listProvidersLegacy(ctx context.Context, orgID uuid.UUID) ([]P
 		out[0] = ProviderPublic{
 			Provider: gateway.Paystack, Enabled: true, Environment: envFromPK(lp.PublicKey),
 			PublicConfig: map[string]any{"public_key": lp.PublicKey},
-			WebhookURL: lp.WebhookURL, Configured: true, UpdatedAt: lp.UpdatedAt,
+			WebhookURL:   lp.WebhookURL, Configured: true, UpdatedAt: lp.UpdatedAt,
 		}
 	}
 	return out, nil
@@ -412,8 +413,13 @@ func (s *Service) PutProvider(ctx context.Context, orgID, actor uuid.UUID, role 
 
 	switch provider {
 	case gateway.Paystack:
-		if req.PublicKey == "" || req.Secret == "" {
-			return ProviderPublic{}, ErrInvalidInput
+		if err := validatePaystackKeys(req.PublicKey, req.Secret); err != nil {
+			return ProviderPublic{}, err
+		}
+		if strings.HasPrefix(req.PublicKey, "pk_live_") {
+			env = "live"
+		} else {
+			env = "test"
 		}
 		publicCfg["public_key"] = req.PublicKey
 		secrets["secret_key"] = req.Secret
@@ -423,22 +429,31 @@ func (s *Service) PutProvider(ctx context.Context, orgID, actor uuid.UUID, role 
 		if req.APIKey == "" || req.SecretKey == "" || req.ContractCode == "" {
 			return ProviderPublic{}, ErrInvalidInput
 		}
+		if !strings.HasPrefix(req.APIKey, "MK_TEST_") && !strings.HasPrefix(req.APIKey, "MK_PROD_") {
+			return ProviderPublic{}, fmt.Errorf("%w: monnify API key must start with MK_TEST_ or MK_PROD_", ErrInvalidInput)
+		}
+		if strings.HasPrefix(req.APIKey, "MK_PROD_") {
+			env = "live"
+		} else {
+			env = "test"
+		}
 		publicCfg["api_key"] = req.APIKey
 		publicCfg["contract_code"] = req.ContractCode
 		secrets["secret_key"] = req.SecretKey
 	case gateway.Opay:
-		if req.MerchantID == "" || req.SecretKeyO == "" {
+		if req.MerchantID == "" || req.SecretKeyO == "" || req.PublicKeyO == "" {
 			return ProviderPublic{}, ErrInvalidInput
 		}
-		publicCfg["merchant_id"] = req.MerchantID
-		if req.PublicKeyO != "" {
-			publicCfg["public_key"] = req.PublicKeyO
+		if !strings.HasPrefix(req.PublicKeyO, "OPAYPUB") {
+			return ProviderPublic{}, fmt.Errorf("%w: OPay public key must start with OPAYPUB", ErrInvalidInput)
 		}
+		publicCfg["merchant_id"] = req.MerchantID
+		publicCfg["public_key"] = req.PublicKeyO
 		secrets["secret_key"] = req.SecretKeyO
 	}
 
 	secJSON, _ := json.Marshal(secrets)
-	secEnv, err := s.kms.Encrypt(secJSON)
+	secEnv, err := s.kms.Encrypt(secJSON, kms.AAD(orgID, kms.PurposeProviderSecrets))
 	if err != nil {
 		return ProviderPublic{}, err
 	}
@@ -564,7 +579,7 @@ func (s *Service) decryptProvider(ctx context.Context, orgID uuid.UUID, provider
 	_ = json.Unmarshal(pubJSON, &public)
 	var secrets map[string]string
 	if len(ct) > 0 {
-		pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver})
+		pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver}, kms.AAD(orgID, kms.PurposeProviderSecrets))
 		if err != nil {
 			return gateway.Credentials{}, err
 		}
@@ -641,7 +656,7 @@ func (s *Service) decryptPaystackLegacyAsGateway(ctx context.Context, orgID uuid
 	if err != nil {
 		return gateway.Credentials{}, err
 	}
-	pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver})
+	pt, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver}, kms.AAD(orgID, kms.PurposePaystack))
 	if err != nil {
 		return gateway.Credentials{}, err
 	}
@@ -649,6 +664,26 @@ func (s *Service) decryptPaystackLegacyAsGateway(ctx context.Context, orgID uuid
 		Provider: gateway.Paystack, Environment: envFromPK(publicKey),
 		PublicKey: publicKey, SecretKey: string(pt),
 	}, nil
+}
+
+func validatePaystackKeys(publicKey, secret string) error {
+	pk := strings.TrimSpace(publicKey)
+	sk := strings.TrimSpace(secret)
+	if pk == "" || sk == "" {
+		return fmt.Errorf("%w: public key and secret key are required", ErrInvalidInput)
+	}
+	if !strings.HasPrefix(pk, "pk_test_") && !strings.HasPrefix(pk, "pk_live_") {
+		return fmt.Errorf("%w: Paystack public key must start with pk_test_ or pk_live_ (not an email)", ErrInvalidInput)
+	}
+	if !strings.HasPrefix(sk, "sk_test_") && !strings.HasPrefix(sk, "sk_live_") {
+		return fmt.Errorf("%w: Paystack secret key must start with sk_test_ or sk_live_", ErrInvalidInput)
+	}
+	livePK := strings.HasPrefix(pk, "pk_live_")
+	liveSK := strings.HasPrefix(sk, "sk_live_")
+	if livePK != liveSK {
+		return fmt.Errorf("%w: public and secret keys must both be test or both be live", ErrInvalidInput)
+	}
+	return nil
 }
 
 func envFromPK(pk string) string {

@@ -19,17 +19,17 @@ func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
 
 // CheckRow is a radcheck row with password redacted.
 type CheckRow struct {
-	ID               int64      `json:"id"`
-	Username         string     `json:"username"`
-	DisplayName      string     `json:"display_name"`
-	Attribute        string     `json:"attribute"`
-	Op               string     `json:"op"`
-	ValuePreview     string     `json:"value_preview"` // never full password
-	Sensitive        bool       `json:"sensitive"`
-	EntitlementID    *uuid.UUID `json:"entitlement_id,omitempty"`
-	PackageName      string     `json:"package_name,omitempty"`
-	Phone            *string    `json:"phone,omitempty"`
-	Status           string     `json:"entitlement_status,omitempty"`
+	ID            int64      `json:"id"`
+	Username      string     `json:"username"`
+	DisplayName   string     `json:"display_name"`
+	Attribute     string     `json:"attribute"`
+	Op            string     `json:"op"`
+	ValuePreview  string     `json:"value_preview"` // never full password
+	Sensitive     bool       `json:"sensitive"`
+	EntitlementID *uuid.UUID `json:"entitlement_id,omitempty"`
+	PackageName   string     `json:"package_name,omitempty"`
+	Phone         *string    `json:"phone,omitempty"`
+	Status        string     `json:"entitlement_status,omitempty"`
 }
 
 // AcctRow is a radacct session row.
@@ -155,6 +155,86 @@ func (s *Service) ListRadacct(ctx context.Context, orgID uuid.UUID, activeOnly b
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// Overview is live AAA counters from radacct / radcheck / radpostauth / entitlements.
+type Overview struct {
+	OnlineSessions     int       `json:"online_sessions"`
+	ProvisionedUsers   int       `json:"provisioned_users"`
+	ActiveEntitlements int       `json:"active_entitlements"`
+	Accepts24h         int       `json:"accepts_24h"`
+	Rejects24h         int       `json:"rejects_24h"`
+	BytesToday         int64     `json:"bytes_today"`
+	AsOf               time.Time `json:"as_of"`
+}
+
+// LiveOverview counts current RADIUS state for the org.
+func (s *Service) LiveOverview(ctx context.Context, orgID uuid.UUID) (Overview, error) {
+	var o Overview
+	o.AsOf = time.Now().UTC()
+	_ = s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int
+		FROM radacct ra
+		JOIN session_bindings sb ON sb.radius_username = ra.username
+		JOIN entitlements e ON e.id = sb.entitlement_id AND e.org_id = $1
+		WHERE ra.acctstoptime IS NULL
+	`, orgID).Scan(&o.OnlineSessions)
+	// Also count open radacct whose username is currently in this org's radcheck via bindings.
+	if o.OnlineSessions == 0 {
+		_ = s.pool.QueryRow(ctx, `
+			SELECT COUNT(DISTINCT ra.username)::int
+			FROM radacct ra
+			WHERE ra.acctstoptime IS NULL
+			  AND ra.username IN (
+			    SELECT sb.radius_username FROM session_bindings sb
+			    JOIN entitlements e ON e.id = sb.entitlement_id WHERE e.org_id = $1
+			    UNION
+			    SELECT e.radius_username FROM entitlements e
+			    WHERE e.org_id = $1 AND e.radius_username IS NOT NULL AND e.radius_username <> ''
+			  )
+		`, orgID).Scan(&o.OnlineSessions)
+	}
+	_ = s.pool.QueryRow(ctx, `
+		SELECT COUNT(DISTINCT rc.username)::int
+		FROM radcheck rc
+		WHERE rc.attribute = 'Cleartext-Password'
+		  AND rc.username IN (
+		    SELECT sb.radius_username FROM session_bindings sb
+		    JOIN entitlements e ON e.id = sb.entitlement_id WHERE e.org_id = $1
+		    UNION
+		    SELECT e.radius_username FROM entitlements e
+		    WHERE e.org_id = $1 AND e.radius_username IS NOT NULL AND e.radius_username <> ''
+		  )
+	`, orgID).Scan(&o.ProvisionedUsers)
+	_ = s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)::int FROM entitlements
+		WHERE org_id = $1 AND status IN ('active','grace')
+	`, orgID).Scan(&o.ActiveEntitlements)
+	_ = s.pool.QueryRow(ctx, `
+		SELECT
+		  COUNT(*) FILTER (WHERE reply ILIKE '%accept%')::int,
+		  COUNT(*) FILTER (WHERE reply ILIKE '%reject%')::int
+		FROM radpostauth
+		WHERE authdate >= NOW() - interval '24 hours'
+		  AND (
+		    username IN (
+		      SELECT sb.radius_username FROM session_bindings sb
+		      JOIN entitlements e ON e.id = sb.entitlement_id WHERE e.org_id = $1
+		      UNION
+		      SELECT e.radius_username FROM entitlements e
+		      WHERE e.org_id = $1 AND e.radius_username IS NOT NULL
+		    )
+		    OR username = ''
+		  )
+	`, orgID).Scan(&o.Accepts24h, &o.Rejects24h)
+	_ = s.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(COALESCE(ra.acctinputoctets,0) + COALESCE(ra.acctoutputoctets,0)), 0)
+		FROM radacct ra
+		JOIN session_bindings sb ON sb.radius_username = ra.username
+		JOIN entitlements e ON e.id = sb.entitlement_id AND e.org_id = $1
+		WHERE ra.acctstarttime >= date_trunc('day', NOW())
+	`, orgID).Scan(&o.BytesToday)
+	return o, nil
 }
 
 func label(phone *string, pkg, username string) string {

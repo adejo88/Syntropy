@@ -11,9 +11,11 @@ type Envelope struct {
 }
 
 // Provider encrypts and decrypts secrets with envelope encryption.
+// aad binds ciphertext to a context (typically AAD(orgID, purpose)).
+// Decrypt of historical envelopes sealed with nil AAD still succeeds.
 type Provider interface {
-	Encrypt(plaintext []byte) (Envelope, error)
-	Decrypt(env Envelope) ([]byte, error)
+	Encrypt(plaintext, aad []byte) (Envelope, error)
+	Decrypt(env Envelope, aad []byte) ([]byte, error)
 	KeyID() string
 	KeyVersion() int
 }

@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { Clock, Loader2, Timer } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, type GracePolicy, type OrgProfile } from "@/lib/api";
+import {
+  gracePolicySchema,
+  type GracePolicyValues,
+} from "@/lib/validation/settings";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -24,33 +30,46 @@ export function GracePolicyPanel({
   org: OrgProfile | null;
   onSaved: (org: OrgProfile) => void;
 }) {
-  const [enabled, setEnabled] = useState(true);
-  const [maxSec, setMaxSec] = useState("300");
-  const [intentTtl, setIntentTtl] = useState("3600");
-  const [lateDays, setLateDays] = useState("7");
-  const [saving, setSaving] = useState(false);
+  const form = useForm<GracePolicyValues>({
+    resolver: zodResolver(gracePolicySchema),
+    defaultValues: {
+      enabled: true,
+      max_duration_sec: 300,
+      payment_intent_ttl_sec: 3600,
+      late_fulfill_days: 7,
+    },
+  });
+  const enabled = form.watch("enabled");
+  const maxSec = String(form.watch("max_duration_sec") ?? "");
+  const intentTtl = String(form.watch("payment_intent_ttl_sec") ?? "");
+  const lateDays = String(form.watch("late_fulfill_days") ?? "");
+  const saving = form.formState.isSubmitting;
 
   useEffect(() => {
     const gp = org?.grace_policy;
     if (!gp) return;
     const t = window.setTimeout(() => {
-      setEnabled(gp.enabled ?? true);
-      setMaxSec(String(gp.max_duration_sec ?? 300));
-      setIntentTtl(String(gp.payment_intent_ttl_sec ?? 3600));
-      setLateDays(String(gp.late_fulfill_days ?? 7));
+      form.reset({
+        enabled: gp.enabled ?? true,
+        max_duration_sec: gp.max_duration_sec ?? 300,
+        payment_intent_ttl_sec: gp.payment_intent_ttl_sec ?? 3600,
+        late_fulfill_days: gp.late_fulfill_days ?? 7,
+      });
     }, 0);
     return () => window.clearTimeout(t);
-  }, [org?.grace_policy]);
+  }, [org?.grace_policy, form]);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
+    const ok = await form.trigger();
+    if (!ok) return;
+    const values = form.getValues();
     try {
       const grace_policy: GracePolicy = {
-        enabled,
-        max_duration_sec: parseInt(maxSec, 10) || 300,
-        payment_intent_ttl_sec: parseInt(intentTtl, 10) || 3600,
-        late_fulfill_days: parseInt(lateDays, 10) || 7,
+        enabled: values.enabled,
+        max_duration_sec: values.max_duration_sec,
+        payment_intent_ttl_sec: values.payment_intent_ttl_sec,
+        late_fulfill_days: values.late_fulfill_days,
       };
       const res = await authFetch("/v1/orgs/me", token, {
         method: "PATCH",
@@ -65,10 +84,18 @@ export function GracePolicyPanel({
       toast.success("Grace policy saved");
     } catch {
       toast.error("Network error");
-    } finally {
-      setSaving(false);
     }
   };
+
+  const setEnabled = (v: boolean) => form.setValue("enabled", v);
+  const setMaxSec = (v: string) =>
+    form.setValue("max_duration_sec", Number(v) || 0, { shouldValidate: true });
+  const setIntentTtl = (v: string) =>
+    form.setValue("payment_intent_ttl_sec", Number(v) || 0, {
+      shouldValidate: true,
+    });
+  const setLateDays = (v: string) =>
+    form.setValue("late_fulfill_days", Number(v) || 0, { shouldValidate: true });
 
   return (
     <div className="space-y-6 w-full max-w-5xl">

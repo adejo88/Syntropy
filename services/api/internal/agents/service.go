@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -26,17 +28,33 @@ var (
 	ErrInsufficientFunds = errors.New("insufficient funds")
 	ErrVoucherUsed       = errors.New("voucher already used")
 	ErrAuth              = errors.New("invalid agent credentials")
+	ErrPackageNotFound   = errors.New("package not found")
+	ErrPackageInactive   = errors.New("package unpublished")
 )
 
 // Service manages agents, wallets, and vouchers.
 type Service struct {
-	pool   *pgxpool.Pool
-	tokens *auth.TokenService
+	pool      *pgxpool.Pool
+	tokens    *auth.TokenService
+	kms       kms.Provider
+	provision *radiuswriter.Provisioner
 }
 
 // NewService constructs agents Service.
 func NewService(pool *pgxpool.Pool, tokens *auth.TokenService) *Service {
 	return &Service{pool: pool, tokens: tokens}
+}
+
+// WithKMS enables encrypting unused voucher codes for reprint.
+func (s *Service) WithKMS(p kms.Provider) *Service {
+	s.kms = p
+	return s
+}
+
+// WithProvisioner fulfills RADIUS users during redeem instead of waiting on outbox.
+func (s *Service) WithProvisioner(p *radiuswriter.Provisioner) *Service {
+	s.provision = p
+	return s
 }
 
 // Agent is org reseller identity.
@@ -56,7 +74,7 @@ func (s *Service) CreateAgent(ctx context.Context, orgID uuid.UUID, role auth.Ro
 	if !auth.CanWriteOrg(role) {
 		return Agent{}, ErrForbidden
 	}
-	if name == "" || phone == "" || len(pin) < 4 {
+	if name == "" || phone == "" || len(pin) < 6 {
 		return Agent{}, ErrInvalidInput
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(pin), bcrypt.DefaultCost)
@@ -234,10 +252,12 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 	if debitAgent && (agentID == nil || *agentID == uuid.Nil) {
 		return uuid.Nil, nil, ErrInvalidInput
 	}
+	if debitAgent && strings.TrimSpace(idem) == "" {
+		return uuid.Nil, nil, ErrInvalidInput
+	}
 	if idem == "" {
 		idem = uuid.NewString()
 	}
-	total := unitPrice * int64(qty)
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -245,29 +265,48 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 	}
 	defer tx.Rollback(ctx)
 
-	// package snapshot
+	// package snapshot — org issue may use unpublished plans; agents may not.
 	var snap json.RawMessage
 	var name string
 	var pkgPrice int64
+	var pkgActive bool
 	err = tx.QueryRow(ctx, `
-		SELECT name, price_kobo, jsonb_build_object(
+		SELECT name, price_kobo, active, jsonb_build_object(
 			'id', id, 'name', name, 'service_type', service_type,
 			'price_kobo', price_kobo, 'duration_sec', duration_sec,
 			'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users
-		) FROM packages WHERE id=$1 AND org_id=$2 AND active=true
-	`, packageID, orgID).Scan(&name, &pkgPrice, &snap)
+		) FROM packages WHERE id=$1 AND org_id=$2
+	`, packageID, orgID).Scan(&name, &pkgPrice, &pkgActive, &snap)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, nil, ErrNotFound
+		return uuid.Nil, nil, ErrPackageNotFound
 	}
 	if err != nil {
 		return uuid.Nil, nil, err
 	}
-	if unitPrice == 0 {
-		unitPrice = pkgPrice
-		total = unitPrice * int64(qty)
+	if debitAgent && !pkgActive {
+		return uuid.Nil, nil, ErrPackageInactive
 	}
+	total, err := DebitTotal(pkgPrice, unitPrice, qty)
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	unitPrice = pkgPrice
 
 	if debitAgent && agentID != nil {
+		var existingBatch uuid.UUID
+		err = tx.QueryRow(ctx, `
+			SELECT (metadata->>'batch_id')::uuid FROM wallet_ledger
+			WHERE org_id=$1 AND agent_id=$2 AND idempotency_key=$3
+		`, orgID, *agentID, idem).Scan(&existingBatch)
+		if err == nil && existingBatch != uuid.Nil {
+			if err := tx.Commit(ctx); err != nil {
+				return uuid.Nil, nil, err
+			}
+			return s.replayBatch(ctx, orgID, existingBatch)
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, nil, err
+		}
 		var bal int64
 		err = tx.QueryRow(ctx, `SELECT wallet_balance_kobo FROM agents WHERE id=$1 AND org_id=$2 AND status='active' FOR UPDATE`, *agentID, orgID).Scan(&bal)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -303,6 +342,12 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 	if err != nil {
 		return uuid.Nil, nil, err
 	}
+	if debitAgent && agentID != nil && idem != "" {
+		_, _ = tx.Exec(ctx, `
+			UPDATE wallet_ledger SET metadata = COALESCE(metadata,'{}'::jsonb) || jsonb_build_object('batch_id', $4::text)
+			WHERE org_id=$1 AND agent_id=$2 AND idempotency_key=$3
+		`, orgID, *agentID, idem, batchID.String())
+	}
 
 	codes = make([]VoucherIssued, 0, qty)
 	for i := 0; i < qty; i++ {
@@ -310,18 +355,40 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 		if err != nil {
 			return uuid.Nil, nil, err
 		}
-		sum := sha256.Sum256([]byte(strings.ToUpper(code)))
-		hint := code[:3] + "****" + code[len(code)-2:]
+		norm := radiuswriter.NormalizeVoucherCode(code)
+		grouped := radiuswriter.GroupVoucherCode(norm)
+		sum := sha256.Sum256([]byte(norm))
+		hint := grouped[:3] + "****" + grouped[len(grouped)-2:]
 		var id uuid.UUID
-		err = tx.QueryRow(ctx, `
-			INSERT INTO vouchers (org_id, code_hash, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + interval '90 days')
-			RETURNING id
-		`, orgID, sum[:], hint, snap, unitPrice, agentID, batchID).Scan(&id)
-		if err != nil {
-			return uuid.Nil, nil, err
+		var env kms.Envelope
+		if s.kms != nil {
+			env, err = s.kms.Encrypt([]byte(grouped), kms.AAD(orgID, kms.PurposeVoucher))
+			if err != nil {
+				return uuid.Nil, nil, err
+			}
 		}
-		codes = append(codes, VoucherIssued{ID: id, Code: code, CodeHint: hint, PriceKobo: unitPrice})
+		err = tx.QueryRow(ctx, `
+			INSERT INTO vouchers (
+				org_id, code_hash, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at,
+				code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version
+			)
+			VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + interval '90 days', $8,$9,$10,$11)
+			RETURNING id
+		`, orgID, sum[:], hint, snap, unitPrice, agentID, batchID,
+			nullBytes(env.Ciphertext), nullBytes(env.DEKWrapped), nullStr(env.KeyID), nullInt(env.KeyVersion),
+		).Scan(&id)
+		if err != nil {
+			// Pre-migration fallback
+			err = tx.QueryRow(ctx, `
+				INSERT INTO vouchers (org_id, code_hash, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at)
+				VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + interval '90 days')
+				RETURNING id
+			`, orgID, sum[:], hint, snap, unitPrice, agentID, batchID).Scan(&id)
+			if err != nil {
+				return uuid.Nil, nil, err
+			}
+		}
+		codes = append(codes, VoucherIssued{ID: id, Code: grouped, CodeHint: hint, PriceKobo: unitPrice})
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return uuid.Nil, nil, err
@@ -329,20 +396,49 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 	return batchID, codes, nil
 }
 
+func (s *Service) replayBatch(ctx context.Context, orgID, batchID uuid.UUID) (uuid.UUID, []VoucherIssued, error) {
+	items, err := s.ListBatchVouchers(ctx, orgID, batchID)
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	codes := make([]VoucherIssued, 0, len(items))
+	for _, it := range items {
+		var row VoucherIssued
+		if id, ok := it["id"].(uuid.UUID); ok {
+			row.ID = id
+		}
+		if h, ok := it["code_hint"].(string); ok {
+			row.CodeHint = h
+		}
+		if c, ok := it["code"].(string); ok {
+			row.Code = c
+		}
+		switch p := it["price_kobo"].(type) {
+		case int64:
+			row.PriceKobo = p
+		case int:
+			row.PriceKobo = int64(p)
+		}
+		codes = append(codes, row)
+	}
+	return batchID, codes, nil
+}
+
 // VoucherListItem is an org-scoped voucher row for admin inventory.
 type VoucherListItem struct {
-	ID           uuid.UUID       `json:"id"`
-	CodeHint     string          `json:"code_hint"`
-	Status       string          `json:"status"`
-	PriceKobo    int64           `json:"price_kobo"`
-	PackageName  string          `json:"package_name"`
-	DurationSec  int             `json:"duration_sec,omitempty"`
-	RateLimit    string          `json:"rate_limit,omitempty"`
-	BatchID      *uuid.UUID      `json:"batch_id,omitempty"`
-	ExpiresAt    *time.Time      `json:"expires_at,omitempty"`
-	RedeemedAt   *time.Time      `json:"redeemed_at,omitempty"`
-	CreatedAt    time.Time       `json:"created_at"`
-	Snapshot     json.RawMessage `json:"package_snapshot,omitempty"`
+	ID          uuid.UUID       `json:"id"`
+	CodeHint    string          `json:"code_hint"`
+	Status      string          `json:"status"`
+	PriceKobo   int64           `json:"price_kobo"`
+	PackageName string          `json:"package_name"`
+	DurationSec int             `json:"duration_sec,omitempty"`
+	RateLimit   string          `json:"rate_limit,omitempty"`
+	BatchID     *uuid.UUID      `json:"batch_id,omitempty"`
+	ExpiresAt   *time.Time      `json:"expires_at,omitempty"`
+	RedeemedAt  *time.Time      `json:"redeemed_at,omitempty"`
+	CreatedAt   time.Time       `json:"created_at"`
+	Reprintable bool            `json:"reprintable"`
+	Snapshot    json.RawMessage `json:"package_snapshot,omitempty"`
 }
 
 // ListVouchers returns org vouchers newest-first.
@@ -352,7 +448,8 @@ func (s *Service) ListVouchers(ctx context.Context, orgID uuid.UUID, status stri
 	}
 	q := `
 		SELECT id, COALESCE(code_hint,''), status, price_kobo, package_snapshot,
-		       batch_id, expires_at, redeemed_at, created_at
+		       batch_id, expires_at, redeemed_at, created_at,
+		       (code_ciphertext IS NOT NULL AND octet_length(code_ciphertext) > 0)
 		FROM vouchers WHERE org_id = $1`
 	args := []any{orgID}
 	if status != "" {
@@ -373,7 +470,7 @@ func (s *Service) ListVouchers(ctx context.Context, orgID uuid.UUID, status stri
 	for rows.Next() {
 		var it VoucherListItem
 		if err := rows.Scan(&it.ID, &it.CodeHint, &it.Status, &it.PriceKobo, &it.Snapshot,
-			&it.BatchID, &it.ExpiresAt, &it.RedeemedAt, &it.CreatedAt); err != nil {
+			&it.BatchID, &it.ExpiresAt, &it.RedeemedAt, &it.CreatedAt, &it.Reprintable); err != nil {
 			return nil, err
 		}
 		var m map[string]any
@@ -392,17 +489,27 @@ func (s *Service) ListVouchers(ctx context.Context, orgID uuid.UUID, status stri
 	return out, rows.Err()
 }
 
+// RedeemResult is a redeemed voucher plus RADIUS login when provisioned.
+type RedeemResult struct {
+	EntitlementID uuid.UUID
+	Username      string
+	Password      string
+}
+
 // RedeemVoucher marks voucher used and creates entitlement + provision outbox.
-func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug string) (entitlementID uuid.UUID, err error) {
-	code = strings.ToUpper(strings.TrimSpace(code))
+func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug string) (RedeemResult, error) {
+	var out RedeemResult
+	code = radiuswriter.NormalizeVoucherCode(code)
 	if code == "" || routerSlug == "" {
-		return uuid.Nil, ErrInvalidInput
+		return out, ErrInvalidInput
 	}
 	sum := sha256.Sum256([]byte(code))
+	grouped := radiuswriter.GroupVoucherCode(code)
+	out.Password = grouped
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return uuid.Nil, err
+		return out, err
 	}
 	defer tx.Rollback(ctx)
 
@@ -419,13 +526,13 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug string) (e
 		FOR UPDATE
 	`, sum[:]).Scan(&vID, &orgID, &status, &snap, &price)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, ErrNotFound
+		return out, ErrNotFound
 	}
 	if err != nil {
-		return uuid.Nil, err
+		return out, err
 	}
 	if status != "unused" {
-		return uuid.Nil, ErrVoucherUsed
+		return out, ErrVoucherUsed
 	}
 
 	var routerID, siteID, rOrg uuid.UUID
@@ -433,13 +540,13 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug string) (e
 		SELECT id, site_id, org_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
 	`, routerSlug).Scan(&routerID, &siteID, &rOrg)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, ErrNotFound
+		return out, ErrNotFound
 	}
 	if err != nil {
-		return uuid.Nil, err
+		return out, err
 	}
 	if rOrg != orgID {
-		return uuid.Nil, ErrForbidden
+		return out, ErrForbidden
 	}
 
 	var m map[string]any
@@ -460,45 +567,93 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug string) (e
 		v := int64(db)
 		bytesLimit = &v
 	}
+	if m == nil {
+		m = map[string]any{}
+	}
+	m["voucher_code"] = grouped
+	if encoded, e := json.Marshal(m); e == nil {
+		snap = encoded
+	}
+	out.EntitlementID = uuid.New()
+	login := radiuswriter.LoginUsername(svcType, "", grouped, out.EntitlementID)
+	out.Username = login
 	err = tx.QueryRow(ctx, `
 		INSERT INTO entitlements (
-			org_id, router_id, site_id, service_type, source, source_id, package_snapshot,
-			starts_at, expires_at, bytes_limit, status
-		) VALUES ($1,$2,$3,$4,'voucher',$5,$6,$7,$8,$9,'pending_fulfillment')
+			id, org_id, router_id, site_id, service_type, source, source_id, package_snapshot,
+			starts_at, expires_at, bytes_limit, status, radius_username
+		) VALUES ($1,$2,$3,$4,$5,'voucher',$6,$7,$8,$9,$10,'pending_fulfillment',$11)
 		RETURNING id
-	`, orgID, routerID, siteID, svcType, vID, snap, now, exp, bytesLimit).Scan(&entitlementID)
+	`, out.EntitlementID, orgID, routerID, siteID, svcType, vID, snap, now, exp, bytesLimit, login).Scan(&out.EntitlementID)
 	if err != nil {
-		return uuid.Nil, err
+		return out, err
 	}
 	_, err = tx.Exec(ctx, `
-		UPDATE vouchers SET status='redeemed', redeemed_entitlement_id=$2, redeemed_at=NOW() WHERE id=$1
-	`, vID, entitlementID)
+		UPDATE vouchers SET status='redeemed', redeemed_entitlement_id=$2, redeemed_at=NOW(),
+		    code_ciphertext=NULL, code_dek_wrapped=NULL, code_kms_key_id=NULL, code_key_version=NULL
+		WHERE id=$1
+	`, vID, out.EntitlementID)
 	if err != nil {
-		return uuid.Nil, err
+		_, err = tx.Exec(ctx, `
+			UPDATE vouchers SET status='redeemed', redeemed_entitlement_id=$2, redeemed_at=NOW() WHERE id=$1
+		`, vID, out.EntitlementID)
 	}
-	payload, _ := json.Marshal(map[string]string{"entitlement_id": entitlementID.String()})
-	_, err = tx.Exec(ctx, `
+	if err != nil {
+		return out, err
+	}
+	payload, _ := json.Marshal(map[string]string{"entitlement_id": out.EntitlementID.String()})
+	var outboxID uuid.UUID
+	err = tx.QueryRow(ctx, `
 		INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
 		VALUES ($1,'entitlement',$2,'provision',$3)
-	`, orgID, entitlementID, payload)
+		RETURNING id
+	`, orgID, out.EntitlementID, payload).Scan(&outboxID)
 	if err != nil {
-		return uuid.Nil, err
+		return out, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return uuid.Nil, err
+		return out, err
 	}
-	return entitlementID, nil
+	if s.provision != nil && outboxID != uuid.Nil {
+		if err := s.provision.ProcessProvision(ctx, outboxID, orgID, out.EntitlementID); err != nil {
+			// Worker retries the pending/failed outbox row.
+			return out, nil
+		}
+	}
+	return out, nil
 }
 
 // PrintPayload returns codes for a batch (hints only if codes already revealed once — we store only hash; print uses in-memory from create).
 // For later reprints we only return hints.
 func (s *Service) ListBatchVouchers(ctx context.Context, orgID, batchID uuid.UUID) ([]map[string]any, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, code_hint, price_kobo, status FROM vouchers
+		SELECT id, code_hint, price_kobo, status,
+		       code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version,
+		       package_snapshot
+		FROM vouchers
 		WHERE org_id=$1 AND batch_id=$2 ORDER BY created_at
 	`, orgID, batchID)
 	if err != nil {
-		return nil, err
+		rows, err = s.pool.Query(ctx, `
+			SELECT id, code_hint, price_kobo, status FROM vouchers
+			WHERE org_id=$1 AND batch_id=$2 ORDER BY created_at
+		`, orgID, batchID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var fallback []map[string]any
+		for rows.Next() {
+			var id uuid.UUID
+			var hint, status string
+			var price int64
+			if err := rows.Scan(&id, &hint, &price, &status); err != nil {
+				return nil, err
+			}
+			fallback = append(fallback, map[string]any{
+				"id": id, "code_hint": hint, "price_kobo": price, "status": status,
+			})
+		}
+		return fallback, rows.Err()
 	}
 	defer rows.Close()
 	var out []map[string]any
@@ -506,14 +661,72 @@ func (s *Service) ListBatchVouchers(ctx context.Context, orgID, batchID uuid.UUI
 		var id uuid.UUID
 		var hint, status string
 		var price int64
-		if err := rows.Scan(&id, &hint, &price, &status); err != nil {
+		var ct, dek []byte
+		var keyID *string
+		var ver *int
+		var snap json.RawMessage
+		if err := rows.Scan(&id, &hint, &price, &status, &ct, &dek, &keyID, &ver, &snap); err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]any{
+		row := map[string]any{
 			"id": id, "code_hint": hint, "price_kobo": price, "status": status,
-		})
+		}
+		if n := snapshotName(snap); n != "" {
+			row["package_name"] = n
+		}
+		if status == "unused" && s.kms != nil && len(ct) > 0 {
+			plain, err := s.kms.Decrypt(kms.Envelope{
+				Ciphertext: ct, DEKWrapped: dek,
+				KeyID: derefStr(keyID), KeyVersion: derefInt(ver),
+			}, kms.AAD(orgID, kms.PurposeVoucher))
+			if err == nil {
+				row["code"] = string(plain)
+			}
+		}
+		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+// InsertPaidVoucher creates one unused voucher inside an existing payment transaction.
+func (s *Service) InsertPaidVoucher(ctx context.Context, tx pgx.Tx, orgID, packageID uuid.UUID, snap json.RawMessage, price int64) (VoucherIssued, uuid.UUID, error) {
+	var batchID uuid.UUID
+	err := tx.QueryRow(ctx, `
+		INSERT INTO voucher_batches (org_id, package_id, quantity, unit_price_kobo, total_debit_kobo, package_snapshot)
+		VALUES ($1,$2,1,$3,$3,$4) RETURNING id
+	`, orgID, packageID, price, snap).Scan(&batchID)
+	if err != nil {
+		return VoucherIssued{}, uuid.Nil, err
+	}
+	code, err := randomCode(10)
+	if err != nil {
+		return VoucherIssued{}, uuid.Nil, err
+	}
+	norm := radiuswriter.NormalizeVoucherCode(code)
+	grouped := radiuswriter.GroupVoucherCode(norm)
+	sum := sha256.Sum256([]byte(norm))
+	hint := grouped[:3] + "****" + grouped[len(grouped)-2:]
+	var env kms.Envelope
+	if s.kms != nil {
+		env, err = s.kms.Encrypt([]byte(grouped), kms.AAD(orgID, kms.PurposeVoucher))
+		if err != nil {
+			return VoucherIssued{}, uuid.Nil, err
+		}
+	}
+	var id uuid.UUID
+	err = tx.QueryRow(ctx, `
+		INSERT INTO vouchers (
+			org_id, code_hash, code_hint, package_snapshot, price_kobo, batch_id, expires_at,
+			code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version
+		) VALUES ($1,$2,$3,$4,$5,$6, NOW() + interval '90 days', $7,$8,$9,$10)
+		RETURNING id
+	`, orgID, sum[:], hint, snap, price, batchID,
+		nullBytes(env.Ciphertext), nullBytes(env.DEKWrapped), nullStr(env.KeyID), nullInt(env.KeyVersion),
+	).Scan(&id)
+	if err != nil {
+		return VoucherIssued{}, uuid.Nil, err
+	}
+	return VoucherIssued{ID: id, Code: grouped, CodeHint: hint, PriceKobo: price}, batchID, nil
 }
 
 func randomCode(n int) (string, error) {
@@ -529,7 +742,76 @@ func randomCode(n int) (string, error) {
 }
 
 // HashCode for tests.
+// RevealUnusedCode returns the plaintext code if still unused and encrypted.
+func (s *Service) RevealUnusedCode(ctx context.Context, orgID, voucherID uuid.UUID) (hint, code string, err error) {
+	var status string
+	var ct, dek []byte
+	var keyID *string
+	var ver *int
+	err = s.pool.QueryRow(ctx, `
+		SELECT COALESCE(code_hint,''), status, code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version
+		FROM vouchers WHERE id=$1 AND org_id=$2
+	`, voucherID, orgID).Scan(&hint, &status, &ct, &dek, &keyID, &ver)
+	if err != nil {
+		return "", "", err
+	}
+	if status != "unused" || s.kms == nil || len(ct) == 0 {
+		return hint, "", nil
+	}
+	plain, err := s.kms.Decrypt(kms.Envelope{
+		Ciphertext: ct, DEKWrapped: dek, KeyID: derefStr(keyID), KeyVersion: derefInt(ver),
+	}, kms.AAD(orgID, kms.PurposeVoucher))
+	if err != nil {
+		return hint, "", nil
+	}
+	return hint, string(plain), nil
+}
+
 func HashCode(code string) string {
-	sum := sha256.Sum256([]byte(strings.ToUpper(code)))
+	sum := sha256.Sum256([]byte(radiuswriter.NormalizeVoucherCode(code)))
 	return hex.EncodeToString(sum[:])
+}
+
+func nullBytes(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
+func nullStr(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func nullInt(n int) any {
+	if n == 0 {
+		return nil
+	}
+	return n
+}
+
+func derefStr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func derefInt(n *int) int {
+	if n == nil {
+		return 0
+	}
+	return *n
+}
+
+func snapshotName(snap json.RawMessage) string {
+	var m map[string]any
+	_ = json.Unmarshal(snap, &m)
+	if n, ok := m["name"].(string); ok {
+		return n
+	}
+	return ""
 }

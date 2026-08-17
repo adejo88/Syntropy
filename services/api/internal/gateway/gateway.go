@@ -14,13 +14,14 @@ const (
 
 // InitRequest starts a hosted checkout.
 type InitRequest struct {
-	Email       string
-	AmountKobo  int64
-	Reference   string // merchant-generated unique ref
-	CallbackURL string
+	Email        string
+	AmountKobo   int64
+	Reference    string // merchant-generated unique ref
+	CallbackURL  string
+	WebhookURL   string // server-to-server notify (OPay callbackUrl)
 	CustomerName string
-	Phone       string
-	Metadata    map[string]any
+	Phone        string
+	Metadata     map[string]any
 	// Monnify
 	ContractCode string
 }

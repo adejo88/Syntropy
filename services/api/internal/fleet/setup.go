@@ -19,37 +19,37 @@ import (
 type SetupState string
 
 const (
-	SetupDraft            SetupState = "draft"
-	SetupDetailsSaved     SetupState = "details_saved"
-	SetupBootstrapIssued  SetupState = "bootstrap_issued"
-	SetupTunnelPending    SetupState = "tunnel_pending"
-	SetupOnline           SetupState = "online"
-	SetupServicesDraft    SetupState = "services_draft"
-	SetupServicesApplied  SetupState = "services_applied"
-	SetupFailed           SetupState = "setup_failed"
-	SetupApplyFailed      SetupState = "apply_failed"
+	SetupDraft           SetupState = "draft"
+	SetupDetailsSaved    SetupState = "details_saved"
+	SetupBootstrapIssued SetupState = "bootstrap_issued"
+	SetupTunnelPending   SetupState = "tunnel_pending"
+	SetupOnline          SetupState = "online"
+	SetupServicesDraft   SetupState = "services_draft"
+	SetupServicesApplied SetupState = "services_applied"
+	SetupFailed          SetupState = "setup_failed"
+	SetupApplyFailed     SetupState = "apply_failed"
 )
 
 // SetupStateResponse is GET /v1/routers/{id}/setup-state.
 type SetupStateResponse struct {
-	RouterID            uuid.UUID        `json:"router_id"`
-	SetupState          string           `json:"setup_state"`
-	Online              bool             `json:"online"`
-	AllowOfflineConfig  bool             `json:"allow_offline_config"`
-	CanConfigureNetwork bool             `json:"can_configure_network"`
-	StepHint            string           `json:"step_hint"` // details | provisioning | network | done
-	Name                string           `json:"name"`
-	PortalSlug          string           `json:"portal_slug"`
-	Location            *string          `json:"location,omitempty"`
-	Description         *string          `json:"description,omitempty"`
-	HotspotDNSName      *string          `json:"hotspot_dns_name,omitempty"`
-	WANInterface        string           `json:"wan_interface"`
-	NasIdentifier       string           `json:"nas_identifier"`
-	WGAllowedIP         *string          `json:"wg_allowed_ip,omitempty"`
-	LastHandshakeAt     *time.Time       `json:"last_handshake_at,omitempty"`
-	DesiredConfig       json.RawMessage  `json:"desired_network_config,omitempty"`
+	RouterID            uuid.UUID         `json:"router_id"`
+	SetupState          string            `json:"setup_state"`
+	Online              bool              `json:"online"`
+	AllowOfflineConfig  bool              `json:"allow_offline_config"`
+	CanConfigureNetwork bool              `json:"can_configure_network"`
+	StepHint            string            `json:"step_hint"` // details | provisioning | network | done
+	Name                string            `json:"name"`
+	PortalSlug          string            `json:"portal_slug"`
+	Location            *string           `json:"location,omitempty"`
+	Description         *string           `json:"description,omitempty"`
+	HotspotDNSName      *string           `json:"hotspot_dns_name,omitempty"`
+	WANInterface        string            `json:"wan_interface"`
+	NasIdentifier       string            `json:"nas_identifier"`
+	WGAllowedIP         *string           `json:"wg_allowed_ip,omitempty"`
+	LastHandshakeAt     *time.Time        `json:"last_handshake_at,omitempty"`
+	DesiredConfig       json.RawMessage   `json:"desired_network_config,omitempty"`
 	LastApplyReport     []ApplyReportItem `json:"last_apply_report,omitempty"`
-	Guidance            []string         `json:"guidance"`
+	Guidance            []string          `json:"guidance"`
 }
 
 // PatchRouterRequest is PATCH /v1/routers/{id}.
@@ -307,11 +307,17 @@ func (s *Service) ListInterfaces(ctx context.Context, orgID, routerID uuid.UUID,
 
 	// Prefer hub-agent live inventory when online
 	if st.Online && r.WGAllowedIP != nil && s.hub.Enabled() {
-		items, err := s.hub.ListInterfaces(ctx, strings.Split(*r.WGAllowedIP, "/")[0])
+		rosUser, rosPass, _ := s.EnsureROSAPICredentials(ctx, routerID)
+		items, err := s.hub.ListInterfaces(ctx, strings.Split(*r.WGAllowedIP, "/")[0], rosUser, rosPass)
 		if err == nil && len(items) > 0 {
+			src := "live"
+			msg := fmt.Sprintf("Found %d interfaces from router", len(items))
 			for i := range items {
 				items[i].IsWANCandidate = items[i].Name == wan
-				if items[i].Source == "" {
+				if items[i].Source == "lab_template" {
+					src = "lab_template"
+					msg = "Lab inventory template (not read from the router). Enable live ROS or use cached ports."
+				} else if items[i].Source == "" {
 					items[i].Source = "hub"
 				}
 			}
@@ -321,9 +327,9 @@ func (s *Service) ListInterfaces(ctx context.Context, orgID, routerID uuid.UUID,
 				WHERE id = $1
 			`, routerID, string(body))
 			return InterfacesResponse{
-				RouterID: routerID, Online: true, Source: "live", WANInterface: wan,
+				RouterID: routerID, Online: true, Source: src, WANInterface: wan,
 				Items: items, DetectedAt: time.Now().UTC(),
-				Message: fmt.Sprintf("Found %d interfaces from router", len(items)),
+				Message: msg,
 			}, nil
 		}
 	}
@@ -467,9 +473,9 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 		ID: jobID, RouterID: routerID, Status: status,
 		ResultReport: report, ErrorMessage: errMsg, ApplyRSC: rsc,
 		ZeroTouch: &ZeroTouchBundle{
-			Command: zeroTouch,
+			Command:   zeroTouch,
 			FetchOnly: fmt.Sprintf(`/tool fetch url="%s" dst-path=syntropy-network.rsc`, downloadURL),
-			URL: downloadURL, ExpiresAt: expires,
+			URL:       downloadURL, ExpiresAt: expires,
 		},
 		CreatedAt: now, FinishedAt: &now,
 	}, nil

@@ -24,7 +24,11 @@ import {
 type VoucherRedeemProps = {
   slug: string;
   accent?: string;
-  onSuccess: (entitlementId: string) => void;
+  onSuccess: (
+    entitlementId: string,
+    username?: string,
+    password?: string,
+  ) => void;
 };
 
 export function VoucherRedeem({
@@ -49,7 +53,7 @@ export function VoucherRedeem({
         setApiError("Redeem succeeded but no access was created");
         return;
       }
-      onSuccess(res.entitlement_id);
+      onSuccess(res.entitlement_id, res.username, res.password);
     } catch (err) {
       setApiError(
         err instanceof Error ? err.message : "Could not redeem voucher",
@@ -73,7 +77,7 @@ export function VoucherRedeem({
                 autoComplete="off"
                 autoCapitalize="characters"
                 spellCheck={false}
-                placeholder="XXXX-XXXX-XXXX"
+                placeholder="XXXXX-XXXXX"
                 className="h-12 rounded-lg border-zinc-300 bg-white text-center font-mono text-base tracking-widest text-zinc-900 placeholder:text-zinc-400"
                 disabled={form.formState.isSubmitting}
                 {...field}
@@ -102,9 +106,9 @@ export function VoucherRedeem({
         size="lg"
         className="h-12 w-full rounded-lg text-base font-semibold text-white"
         style={{ backgroundColor: accent }}
-        disabled={loading}
+        disabled={form.formState.isSubmitting}
       >
-        {loading ? (
+        {form.formState.isSubmitting ? (
           <>
             <Loader2 className="size-4 animate-spin" aria-hidden />
             Redeeming…
@@ -117,5 +121,6 @@ export function VoucherRedeem({
         )}
       </Button>
     </form>
+    </Form>
   );
 }

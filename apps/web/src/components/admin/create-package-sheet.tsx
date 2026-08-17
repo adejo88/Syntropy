@@ -1,9 +1,15 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2, Package as PackageIcon, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch } from "@/lib/api";
+import {
+  packageFormSchema,
+  type PackageFormValues,
+} from "@/lib/validation/package";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -69,82 +75,127 @@ export function CreatePackageSheet({
   onSuccess: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [serviceType, setServiceType] = useState<"hotspot" | "pppoe">("hotspot");
-  const [priceNaira, setPriceNaira] = useState("500");
-  const [maxDevices, setMaxDevices] = useState("1");
-  const [byteLimit, setByteLimit] = useState("");
-  const [byteUnit, setByteUnit] = useState("MB");
-  const [duration, setDuration] = useState("60");
-  const [durationUnit, setDurationUnit] = useState("Minute(s)");
-  const [validity, setValidity] = useState("");
-  const [validityUnit, setValidityUnit] = useState("Day(s)");
-  const [downloadMbps, setDownloadMbps] = useState("5");
-  const [uploadMbps, setUploadMbps] = useState("2");
-  const [notes, setNotes] = useState("");
-  const [framedPool, setFramedPool] = useState("");
-
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [apiError, setApiError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const form = useForm<PackageFormValues>({
+    resolver: zodResolver(packageFormSchema),
+    defaultValues: {
+      name: "",
+      service_type: "hotspot",
+      price_naira: 500,
+      max_devices: 1,
+      byte_limit: "",
+      byte_unit: "MB",
+      duration: 60,
+      duration_unit: "Minute(s)",
+      validity: "",
+      validity_unit: "Day(s)",
+      download_mbps: 5,
+      upload_mbps: 2,
+      notes: "",
+      framed_pool: "",
+    },
+  });
+  const name = form.watch("name");
+  const serviceType = form.watch("service_type");
+  const priceNaira = String(form.watch("price_naira") ?? "");
+  const maxDevices = String(form.watch("max_devices") ?? "");
+  const byteLimit = form.watch("byte_limit") ?? "";
+  const byteUnit = form.watch("byte_unit");
+  const duration = String(form.watch("duration") ?? "");
+  const durationUnit = form.watch("duration_unit");
+  const validity = form.watch("validity") ?? "";
+  const validityUnit = form.watch("validity_unit");
+  const downloadMbps = String(form.watch("download_mbps") ?? "");
+  const uploadMbps = String(form.watch("upload_mbps") ?? "");
+  const notes = form.watch("notes") ?? "";
+  const framedPool = form.watch("framed_pool") ?? "";
+  const setName = (v: string) => form.setValue("name", v, { shouldValidate: true });
+  const setServiceType = (v: "hotspot" | "pppoe") =>
+    form.setValue("service_type", v, { shouldValidate: true });
+  const setPriceNaira = (v: string) =>
+    form.setValue("price_naira", Number(v) as PackageFormValues["price_naira"], {
+      shouldValidate: true,
+    });
+  const setMaxDevices = (v: string) =>
+    form.setValue("max_devices", Number(v) as PackageFormValues["max_devices"], {
+      shouldValidate: true,
+    });
+  const setByteLimit = (v: string) => form.setValue("byte_limit", v);
+  const setByteUnit = (v: string) =>
+    form.setValue("byte_unit", v as PackageFormValues["byte_unit"]);
+  const setDuration = (v: string) =>
+    form.setValue("duration", Number(v) as PackageFormValues["duration"], {
+      shouldValidate: true,
+    });
+  const setDurationUnit = (v: string) =>
+    form.setValue("duration_unit", v as PackageFormValues["duration_unit"]);
+  const setValidity = (v: string) => form.setValue("validity", v);
+  const setValidityUnit = (v: string) =>
+    form.setValue("validity_unit", v as PackageFormValues["validity_unit"]);
+  const setDownloadMbps = (v: string) =>
+    form.setValue("download_mbps", Number(v) as PackageFormValues["download_mbps"], {
+      shouldValidate: true,
+    });
+  const setUploadMbps = (v: string) =>
+    form.setValue("upload_mbps", Number(v) as PackageFormValues["upload_mbps"], {
+      shouldValidate: true,
+    });
+  const setNotes = (v: string) => form.setValue("notes", v);
+  const setFramedPool = (v: string) => form.setValue("framed_pool", v);
+  const rawErrors = form.formState.errors;
+  const fieldErrors: Record<string, string> = {
+    name: rawErrors.name?.message ?? "",
+    price: rawErrors.price_naira?.message ?? "",
+    devices: rawErrors.max_devices?.message ?? "",
+    duration: rawErrors.duration?.message ?? "",
+    download: rawErrors.download_mbps?.message ?? "",
+    upload: rawErrors.upload_mbps?.message ?? "",
+  };
+  const loading = form.formState.isSubmitting;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const errs: Record<string, string> = {};
-    if (name.trim().length < 2) errs.name = "Package name is required";
-    const price = parseFloat(priceNaira);
-    if (!Number.isFinite(price) || price < 50) errs.price = "Minimum price is ₦50";
-    const durVal = parseFloat(duration);
-    if (!Number.isFinite(durVal) || durVal <= 0)
-      errs.duration = "Duration is required";
-    const down = parseFloat(downloadMbps);
-    const up = parseFloat(uploadMbps);
-    if (!Number.isFinite(down) || down <= 0)
-      errs.download = "Download limit is required";
-    if (!Number.isFinite(up) || up <= 0) errs.upload = "Upload limit is required";
-    const devices = parseInt(maxDevices, 10);
-    if (!Number.isFinite(devices) || devices < 1) errs.devices = "Min 1 device";
-
-    if (Object.keys(errs).length) {
-      setFieldErrors(errs);
-      return;
-    }
-    setFieldErrors({});
+    const ok = await form.trigger();
+    if (!ok) return;
+    const values = form.getValues();
     setApiError(null);
-    setLoading(true);
 
     try {
-      const durationSec = unitToSeconds(durVal, durationUnit);
-      const rateLimit = composeRate(downloadMbps, uploadMbps);
+      const durationSec = unitToSeconds(values.duration, values.duration_unit);
+      const rateLimit = composeRate(
+        String(values.download_mbps),
+        String(values.upload_mbps),
+      );
       let dataBytes: number | null = null;
-      if (byteLimit.trim()) {
-        const b = parseFloat(byteLimit);
+      if (values.byte_limit?.trim()) {
+        const b = parseFloat(values.byte_limit);
         if (Number.isFinite(b) && b > 0) {
-          dataBytes = byteLimitToBytes(b, byteUnit);
+          dataBytes = byteLimitToBytes(b, values.byte_unit);
         }
       }
 
       let validitySec: number | null = null;
-      if (validity.trim()) {
-        const v = parseFloat(validity);
+      if (values.validity?.trim()) {
+        const v = parseFloat(values.validity);
         if (Number.isFinite(v) && v > 0) {
-          validitySec = unitToSeconds(v, validityUnit);
+          validitySec = unitToSeconds(v, values.validity_unit);
         }
       }
 
       const payload: Record<string, unknown> = {
-        name: name.trim(),
-        service_type: serviceType,
-        price_kobo: Math.round(price * 100),
+        name: values.name.trim(),
+        service_type: values.service_type,
+        price_kobo: Math.round(values.price_naira * 100),
         duration_sec: durationSec,
         data_bytes: dataBytes,
         rate_limit: rateLimit,
-        shared_users: devices,
+        shared_users: values.max_devices,
         active: true,
       };
-      if (serviceType === "pppoe" && framedPool.trim()) {
-        payload.framed_pool = framedPool.trim();
+      if (values.service_type === "pppoe" && values.framed_pool?.trim()) {
+        payload.framed_pool = values.framed_pool.trim();
       }
+      if (validitySec) payload.validity_sec = validitySec;
 
       const res = await authFetch("/v1/packages", token, {
         method: "POST",
@@ -161,15 +212,15 @@ export function CreatePackageSheet({
       }
       toast.success(
         `Package created · ${rateLimit} · ${durationSec}s session` +
-          (dataBytes ? ` · ${byteLimit}${byteUnit} cap` : " · unlimited data"),
+          (dataBytes
+            ? ` · ${values.byte_limit}${values.byte_unit} cap`
+            : " · unlimited data"),
       );
-      setName("");
+      form.reset();
       setOpen(false);
       onSuccess();
     } catch {
       setApiError("Network error. Could not reach Syntropy API.");
-    } finally {
-      setLoading(false);
     }
   };
 

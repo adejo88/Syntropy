@@ -3,9 +3,13 @@ package auth
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
+
+var loginLimit = ratelimit.New(20, time.Minute)
 
 // Handler serves /v1/auth/* routes.
 type Handler struct {
@@ -32,6 +36,10 @@ type logoutRequest struct {
 
 // Login handles POST /v1/auth/login.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	if !loginLimit.Allow("ip:" + r.RemoteAddr) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many login attempts")
+		return
+	}
 	var req loginRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil || req.Email == "" || req.Password == "" {
 		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "email and password are required")
@@ -58,6 +66,10 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 
 // Refresh handles POST /v1/auth/refresh.
 func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
+	if !loginLimit.Allow("refresh:" + r.RemoteAddr) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many refresh attempts")
+		return
+	}
 	var req refreshRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil || req.RefreshToken == "" {
 		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "refresh_token is required")
@@ -91,5 +103,3 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-

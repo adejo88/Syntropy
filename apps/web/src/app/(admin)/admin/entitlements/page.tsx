@@ -27,26 +27,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import { createDataTableColumns } from "@/components/data-table/features";
 
-const STATUS_FILTERS = [
-  { value: "", label: "All" },
-  { value: "active", label: "Active" },
-  { value: "pending_fulfillment", label: "Pending" },
-  { value: "expired", label: "Expired" },
-  { value: "revoked", label: "Revoked" },
-  { value: "grace", label: "Grace" },
-] as const;
+const cols = createDataTableColumns<Entitlement>();
 
 function statusVariant(
   status: string,
@@ -60,8 +45,6 @@ function statusVariant(
 export default function AdminEntitlementsPage() {
   const { token, logout } = useAdminSession();
   const [items, setItems] = useState<Entitlement[]>([]);
-  const [statusFilter, setStatusFilter] = useState("active");
-  const [phoneFilter, setPhoneFilter] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -70,15 +53,7 @@ export default function AdminEntitlementsPage() {
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      params.set("limit", "100");
-      if (statusFilter) params.set("status", statusFilter);
-      if (phoneFilter.trim()) params.set("phone", phoneFilter.trim());
-
-      const res = await authFetch(
-        `/v1/entitlements?${params.toString()}`,
-        token,
-      );
+      const res = await authFetch("/v1/entitlements?limit=200", token);
       if (!res.ok) {
         setError(await res.text());
         return;
@@ -90,7 +65,7 @@ export default function AdminEntitlementsPage() {
     } finally {
       setLoading(false);
     }
-  }, [token, statusFilter, phoneFilter]);
+  }, [token]);
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -158,51 +133,20 @@ export default function AdminEntitlementsPage() {
               Hotspot and PPPoE entitlements with owner service actions.
             </p>
           </div>
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="space-y-1">
-              <Label htmlFor="ent-status" className="text-xs">
-                Status
-              </Label>
-              <select
-                id="ent-status"
-                className="h-9 rounded-md border border-input bg-background px-2 text-sm"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-              >
-                {STATUS_FILTERS.map((f) => (
-                  <option key={f.value || "all"} value={f.value}>
-                    {f.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="ent-phone" className="text-xs">
-                Phone
-              </Label>
-              <Input
-                id="ent-phone"
-                placeholder="23480…"
-                value={phoneFilter}
-                onChange={(e) => setPhoneFilter(e.target.value)}
-                className="h-9 w-40"
-              />
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void load()}
-              disabled={loading}
-            >
-              {loading ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <RefreshCw className="size-4" />
-              )}
-              Refresh
-            </Button>
-          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void load()}
+            disabled={loading}
+          >
+            {loading ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <RefreshCw className="size-4" />
+            )}
+            Refresh
+          </Button>
         </div>
 
         {error && (
@@ -226,30 +170,16 @@ export default function AdminEntitlementsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {loading && items.length === 0 ? (
-              <Skeleton className="h-32 w-full" />
-            ) : items.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-6 text-center">
-                No entitlements match this filter.
-              </p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Subscriber</TableHead>
-                    <TableHead>Type</TableHead>
-                    <TableHead>Source</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Package</TableHead>
-                    <TableHead>Expires</TableHead>
-                    <TableHead>Data</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((ent) => (
-                    <TableRow key={ent.id}>
-                      <TableCell>
+            <DataTable
+              columns={cols.columns([
+                cols.accessor("display_name", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Subscriber" />
+                  ),
+                  cell: ({ row }) => {
+                    const ent = row.original;
+                    return (
+                      <div>
                         <p className="text-sm font-semibold">
                           {ent.display_name ||
                             ent.phone ||
@@ -259,80 +189,159 @@ export default function AdminEntitlementsPage() {
                         <p className="font-mono text-[10px] text-muted-foreground">
                           {ent.radius_username || ent.id.slice(0, 8)}
                         </p>
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant="outline"
-                          className="uppercase text-[10px]"
+                      </div>
+                    );
+                  },
+                }),
+                cols.accessor("service_type", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Type" />
+                  ),
+                  cell: ({ row }) => (
+                    <Badge variant="outline" className="uppercase text-[10px]">
+                      {row.original.service_type || "—"}
+                    </Badge>
+                  ),
+                }),
+                cols.accessor("source", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Source" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs">
+                      {row.original.source || "—"}
+                    </span>
+                  ),
+                }),
+                cols.accessor("status", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Status" />
+                  ),
+                  cell: ({ row }) => (
+                    <Badge
+                      variant={statusVariant(String(row.original.status))}
+                      className="uppercase text-[10px]"
+                    >
+                      {row.original.status}
+                    </Badge>
+                  ),
+                }),
+                cols.accessor("package_name", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Package" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="text-xs">
+                      {row.original.package_name ||
+                        row.original.package_snapshot?.name ||
+                        "—"}
+                    </span>
+                  ),
+                }),
+                cols.accessor("expires_at", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Expires" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-[10px]">
+                      {row.original.expires_at
+                        ? new Date(row.original.expires_at).toLocaleString()
+                        : "—"}
+                    </span>
+                  ),
+                }),
+                cols.accessor("bytes_used", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Data" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-[10px]">
+                      {formatBytes(row.original.bytes_used)} /{" "}
+                      {formatBytes(row.original.bytes_limit)}
+                    </span>
+                  ),
+                }),
+                cols.display({
+                  id: "actions",
+                  header: () => <div className="text-right">Actions</div>,
+                  enableSorting: false,
+                  enableHiding: false,
+                  cell: ({ row }) => {
+                    const ent = row.original;
+                    if (ent.status !== "active" && ent.status !== "grace") {
+                      return null;
+                    }
+                    return (
+                      <div className="flex items-center justify-end gap-1">
+                        <ExtendEntitlementSheet
+                          token={token}
+                          entitlementId={ent.id}
+                          onSuccess={() => void load()}
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={busyId === ent.id}
+                          onClick={() => void handleRegen(ent.id)}
+                          title="Regenerate credentials"
                         >
-                          {ent.service_type || "—"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {ent.source || "—"}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={statusVariant(String(ent.status))}
-                          className="uppercase text-[10px]"
+                          <KeyRound className="size-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={busyId === ent.id}
+                          onClick={() => void handleRevoke(ent.id)}
+                          className="text-muted-foreground hover:text-destructive"
+                          title="Revoke"
                         >
-                          {ent.status}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        {ent.package_name ||
-                          ent.package_snapshot?.name ||
-                          "—"}
-                      </TableCell>
-                      <TableCell className="font-mono text-[10px]">
-                        {ent.expires_at
-                          ? new Date(ent.expires_at).toLocaleString()
-                          : "—"}
-                      </TableCell>
-                      <TableCell className="font-mono text-[10px]">
-                        {formatBytes(ent.bytes_used)} /{" "}
-                        {formatBytes(ent.bytes_limit)}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-1">
-                          {ent.status === "active" ||
-                          ent.status === "grace" ? (
-                            <>
-                              <ExtendEntitlementSheet
-                                token={token}
-                                entitlementId={ent.id}
-                                onSuccess={() => void load()}
-                              />
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="xs"
-                                disabled={busyId === ent.id}
-                                onClick={() => void handleRegen(ent.id)}
-                                title="Regenerate credentials"
-                              >
-                                <KeyRound className="size-3.5" />
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="xs"
-                                disabled={busyId === ent.id}
-                                onClick={() => void handleRevoke(ent.id)}
-                                className="text-muted-foreground hover:text-destructive"
-                                title="Revoke"
-                              >
-                                <ShieldOff className="size-3.5" />
-                              </Button>
-                            </>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+                          <ShieldOff className="size-3.5" />
+                        </Button>
+                      </div>
+                    );
+                  },
+                }),
+              ])}
+              data={items}
+              loading={loading && items.length === 0}
+              searchKeys={[
+                "display_name",
+                "phone",
+                "pppoe_username",
+                "radius_username",
+                "package_name",
+                "source",
+              ]}
+              searchPlaceholder="Search subscriber, phone, package…"
+              facets={[
+                {
+                  columnId: "status",
+                  title: "Status",
+                  options: [
+                    { label: "Active", value: "active" },
+                    { label: "Pending", value: "pending_fulfillment" },
+                    { label: "Expired", value: "expired" },
+                    { label: "Revoked", value: "revoked" },
+                    { label: "Grace", value: "grace" },
+                  ],
+                },
+                {
+                  columnId: "source",
+                  title: "Source",
+                  options: [
+                    { label: "Payment", value: "payment" },
+                    { label: "Voucher", value: "voucher" },
+                    { label: "Grace", value: "grace" },
+                    { label: "Admin", value: "admin" },
+                    { label: "Recharge", value: "recharge" },
+                  ],
+                },
+              ]}
+              getRowId={(ent) => ent.id}
+              emptyMessage="No entitlements match this filter."
+            />
           </CardContent>
         </Card>
       </div>

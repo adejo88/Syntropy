@@ -3,6 +3,7 @@ package credentials
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
@@ -160,7 +161,14 @@ func (h *Handler) PutPaymentProvider(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrForbidden):
 			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
 		case errors.Is(err, ErrInvalidInput):
-			httpx.WriteError(w, http.StatusBadRequest, "CRED_INVALID_REQUEST", "missing required credentials for provider")
+			msg := err.Error()
+			if i := strings.Index(msg, ": "); i >= 0 {
+				msg = strings.TrimSpace(msg[i+2:])
+			}
+			if msg == "" || msg == ErrInvalidInput.Error() {
+				msg = "missing or invalid credentials for this provider"
+			}
+			httpx.WriteError(w, http.StatusBadRequest, "CRED_INVALID_REQUEST", msg)
 		default:
 			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to store credentials")
 		}

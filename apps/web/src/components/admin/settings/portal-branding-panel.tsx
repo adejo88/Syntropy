@@ -9,6 +9,7 @@ import {
   type PortalBranding,
   type Site,
 } from "@/lib/api";
+import { brandingSchema } from "@/lib/validation/settings";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
@@ -29,6 +30,9 @@ const emptyBranding: PortalBranding = {
   welcome_message: "Welcome",
   support_phone: "",
   support_whatsapp: "",
+  facebook_url: "",
+  instagram_url: "",
+  x_url: "",
   terms_url: "",
   background_url: "",
 };
@@ -42,6 +46,9 @@ function normalizeBranding(raw: unknown): PortalBranding {
     welcome_message: String(b.welcome_message ?? "Welcome"),
     support_phone: String(b.support_phone ?? ""),
     support_whatsapp: String(b.support_whatsapp ?? ""),
+    facebook_url: String(b.facebook_url ?? ""),
+    instagram_url: String(b.instagram_url ?? ""),
+    x_url: String(b.x_url ?? ""),
     terms_url: String(b.terms_url ?? ""),
     background_url: String(b.background_url ?? ""),
   };
@@ -98,6 +105,11 @@ export function PortalBrandingPanel({ token }: { token: string }) {
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!siteId) return;
+    const parsed = brandingSchema.safeParse(branding);
+    if (!parsed.success) {
+      toast.error(parsed.error.issues[0]?.message ?? "Check branding fields");
+      return;
+    }
     setSaving(true);
     try {
       const res = await authFetch(`/v1/sites/${siteId}/branding`, token, {
@@ -108,6 +120,9 @@ export function PortalBrandingPanel({ token }: { token: string }) {
           welcome_message: branding.welcome_message || "Welcome",
           support_phone: branding.support_phone || null,
           support_whatsapp: branding.support_whatsapp || null,
+          facebook_url: branding.facebook_url || null,
+          instagram_url: branding.instagram_url || null,
+          x_url: branding.x_url || null,
           terms_url: branding.terms_url || null,
           background_url: branding.background_url || null,
         }),
@@ -292,6 +307,44 @@ export function PortalBrandingPanel({ token }: { token: string }) {
                         ...b,
                         support_whatsapp: e.target.value,
                       }))
+                    }
+                  />
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-2">
+                  <Label htmlFor="fb">Facebook URL</Label>
+                  <Input
+                    id="fb"
+                    placeholder="https://facebook.com/…"
+                    value={branding.facebook_url ?? ""}
+                    onChange={(e) =>
+                      setBranding((b) => ({ ...b, facebook_url: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="ig">Instagram URL</Label>
+                  <Input
+                    id="ig"
+                    placeholder="https://instagram.com/…"
+                    value={branding.instagram_url ?? ""}
+                    onChange={(e) =>
+                      setBranding((b) => ({
+                        ...b,
+                        instagram_url: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="xurl">X URL</Label>
+                  <Input
+                    id="xurl"
+                    placeholder="https://x.com/…"
+                    value={branding.x_url ?? ""}
+                    onChange={(e) =>
+                      setBranding((b) => ({ ...b, x_url: e.target.value }))
                     }
                   />
                 </div>

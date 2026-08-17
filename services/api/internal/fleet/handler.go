@@ -425,7 +425,7 @@ func (h *Handler) MetricsEnableScript(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
 		return
 	}
-	body, err := h.svc.MetricsEnableRSC(r.Context(), c.OrgID, id)
+	body, err := h.svc.MetricsEnableRSC(r.Context(), c.OrgID, id, c.Role)
 	if err != nil {
 		writeFleetErr(w, err)
 		return
@@ -437,6 +437,35 @@ func (h *Handler) MetricsEnableScript(w http.ResponseWriter, r *http.Request) {
 			"Paste this into MikroTik New Terminal (requires Winbox/SSH access).",
 			"Creates syntropy-edge API user + 30s telemetry scheduler.",
 			"Dashboard CPU/memory should fill within ~30 seconds.",
+		},
+	})
+}
+
+// TetherEnableScript GET /v1/routers/{routerId}/tether-enable-rsc — block Personal Hotspot without rebootstrap.
+func (h *Handler) TetherEnableScript(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	body, err := h.svc.TetherEnableRSC(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"router_id": id,
+		"rsc":       body,
+		"guidance": []string{
+			"Paste this into MikroTik New Terminal (Winbox over WireGuard).",
+			"Sets TTL=1 toward clients and drops tethered hops.",
+			"Does not recreate the hotspot — current sessions stay online.",
+			"A phone that already shared its hotspot will lose the second device immediately.",
 		},
 	})
 }
@@ -462,6 +491,11 @@ func (h *Handler) EdgeTelemetry(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("temp"); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			in.TemperatureC = &f
+		}
+	}
+	if v := r.URL.Query().Get("disk"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			in.DiskUsedPct = &f
 		}
 	}
 	online := true

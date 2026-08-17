@@ -12,6 +12,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { apiBase } from "@/lib/api";
+import {
+  agentLoginSchema,
+  issueVoucherBatchSchema,
+} from "@/lib/validation";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -91,13 +95,18 @@ export default function AgentConsole() {
 
   async function login(e: React.FormEvent) {
     e.preventDefault();
+    const parsed = agentLoginSchema.safeParse({ phone, pin });
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.message ?? "Check phone and PIN");
+      return;
+    }
     setError(null);
     setLoading(true);
     try {
       const res = await fetch(`${apiBase()}/v1/auth/agent/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, pin }),
+        body: JSON.stringify(parsed.data),
       });
       if (!res.ok) {
         setError("Invalid phone number or PIN.");
@@ -126,6 +135,14 @@ export default function AgentConsole() {
 
   async function issue(e: React.FormEvent) {
     e.preventDefault();
+    const parsed = issueVoucherBatchSchema.safeParse({
+      package_id: packageId,
+      quantity: qty,
+    });
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.message ?? "Check package and quantity");
+      return;
+    }
     setError(null);
     setLoading(true);
     try {

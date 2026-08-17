@@ -120,8 +120,8 @@ func BuildAccessReplyAttrs(durationSec int, rateLimit string, dataBytes *int64, 
 	// Cap session timeout by absolute entitlement expiry (never re-grant past expiry).
 	if !expiresAt.IsZero() {
 		remain := int(time.Until(expiresAt).Seconds())
-		if remain < 60 {
-			remain = 60
+		if remain < 1 {
+			remain = 1
 		}
 		if remain < durationSec {
 			durationSec = remain
@@ -134,9 +134,10 @@ func BuildAccessReplyAttrs(durationSec int, rateLimit string, dataBytes *int64, 
 
 	replies := [][2]string{
 		{"Session-Timeout", strconv.Itoa(durationSec)},
-		{"Idle-Timeout", "600"},
+		{"Idle-Timeout", "1800"},
 		{"Acct-Interim-Interval", "60"},
 		{"Mikrotik-Rate-Limit", rate},
+		{"Mikrotik-Group", "syntropy-1dev"},
 	}
 
 	// WISPr bandwidth (bits per second) — many NAS honor these when vendor attr fails
@@ -158,9 +159,7 @@ func BuildAccessReplyAttrs(durationSec int, rateLimit string, dataBytes *int64, 
 		replies = append(replies, [2]string{"Mikrotik-Total-Limit", fmt.Sprintf("%d", *dataBytes)})
 	}
 
-	// FreeRADIUS simultaneous-use reads radcheck; still emit for NAS that honor it.
-	replies = append(replies, [2]string{"Simultaneous-Use", strconv.Itoa(sharedUsers)})
-
+	_ = sharedUsers // enforced via radcheck Simultaneous-Use, not radreply
 	return replies
 }
 

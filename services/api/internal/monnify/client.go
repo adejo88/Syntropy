@@ -3,6 +3,7 @@ package monnify
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -43,6 +45,9 @@ func (c *Client) login(ctx context.Context, env, apiKey, secret string) (string,
 	if c.mock {
 		return "mock-monnify-token", nil
 	}
+	if apiKey == "" || secret == "" {
+		return "", fmt.Errorf("monnify api key and secret are required")
+	}
 	auth := base64.StdEncoding.EncodeToString([]byte(apiKey + ":" + secret))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL(env)+"/api/v1/auth/login", nil)
 	if err != nil {
@@ -54,9 +59,9 @@ func (c *Client) login(ctx context.Context, env, apiKey, secret string) (string,
 		return "", err
 	}
 	defer res.Body.Close()
-	body, _ := io.ReadAll(res.Body)
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode >= 300 {
-		return "", fmt.Errorf("monnify login %d: %s", res.StatusCode, string(body))
+		return "", fmt.Errorf("monnify login %d: %s", res.StatusCode, truncate(body, 300))
 	}
 	var out struct {
 		ResponseBody struct {
@@ -72,6 +77,15 @@ func (c *Client) login(ctx context.Context, env, apiKey, secret string) (string,
 	return out.ResponseBody.AccessToken, nil
 }
 
+// NairaString formats kobo as a 2-decimal naira amount (Monnify wire unit).
+func NairaString(kobo int64) string {
+	if kobo < 0 {
+		kobo = 0
+	}
+	naira := float64(kobo) / 100.0
+	return fmt.Sprintf("%.2f", naira)
+}
+
 // Initialize implements gateway.Gateway.
 func (c *Client) Initialize(ctx context.Context, creds gateway.Credentials, req gateway.InitRequest) (gateway.InitResult, error) {
 	if c.mock {
@@ -85,14 +99,18 @@ func (c *Client) Initialize(ctx context.Context, creds gateway.Credentials, req 
 	if err != nil {
 		return gateway.InitResult{}, err
 	}
+	contract := firstNonEmpty(req.ContractCode, creds.ContractCode)
+	if contract == "" {
+		return gateway.InitResult{}, fmt.Errorf("monnify contract code is required")
+	}
 	payload := map[string]any{
-		"amount":             float64(req.AmountKobo) / 100.0,
+		"amount":             NairaString(req.AmountKobo),
 		"customerName":       firstNonEmpty(req.CustomerName, "Customer"),
 		"customerEmail":      req.Email,
 		"paymentReference":   req.Reference,
 		"paymentDescription": "Syntropy hotspot access",
 		"currencyCode":       "NGN",
-		"contractCode":       firstNonEmpty(req.ContractCode, creds.ContractCode),
+		"contractCode":       contract,
 		"redirectUrl":        req.CallbackURL,
 		"paymentMethods":     []string{"CARD", "ACCOUNT_TRANSFER", "USSD"},
 	}
@@ -111,34 +129,36 @@ func (c *Client) Initialize(ctx context.Context, creds gateway.Credentials, req 
 		return gateway.InitResult{}, err
 	}
 	defer res.Body.Close()
-	body, _ := io.ReadAll(res.Body)
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode >= 300 {
-		return gateway.InitResult{}, fmt.Errorf("monnify init %d: %s", res.StatusCode, string(body))
+		return gateway.InitResult{}, fmt.Errorf("monnify init %d: %s", res.StatusCode, truncate(body, 400))
 	}
 	var out struct {
-		ResponseBody struct {
-			CheckoutURL           string `json:"checkoutUrl"`
-			TransactionReference  string `json:"transactionReference"`
-			PaymentReference      string `json:"paymentReference"`
+		RequestSuccessful bool `json:"requestSuccessful"`
+		ResponseBody      struct {
+			CheckoutURL          string `json:"checkoutUrl"`
+			TransactionReference string `json:"transactionReference"`
+			PaymentReference     string `json:"paymentReference"`
 		} `json:"responseBody"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return gateway.InitResult{}, err
 	}
-	ref := out.ResponseBody.PaymentReference
-	if ref == "" {
-		ref = req.Reference
+	if out.ResponseBody.CheckoutURL == "" {
+		return gateway.InitResult{}, fmt.Errorf("monnify init: empty checkoutUrl")
 	}
+	ref := firstNonEmpty(out.ResponseBody.PaymentReference, req.Reference)
 	return gateway.InitResult{
 		CheckoutURL:       out.ResponseBody.CheckoutURL,
 		ProviderReference: ref,
 		Metadata: map[string]any{
 			"transaction_reference": out.ResponseBody.TransactionReference,
+			"payment_reference":     ref,
 		},
 	}, nil
 }
 
-// Verify implements gateway.Gateway.
+// Verify implements gateway.Gateway. Uses paymentReference (our merchant ref).
 func (c *Client) Verify(ctx context.Context, creds gateway.Credentials, providerRef string) (gateway.VerifyResult, error) {
 	if c.mock {
 		return gateway.VerifyResult{
@@ -149,8 +169,10 @@ func (c *Client) Verify(ctx context.Context, creds gateway.Credentials, provider
 	if err != nil {
 		return gateway.VerifyResult{}, err
 	}
-	url := fmt.Sprintf("%s/api/v2/transactions/%s", c.baseURL(creds.Environment), providerRef)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	q := url.Values{}
+	q.Set("paymentReference", providerRef)
+	u := c.baseURL(creds.Environment) + "/api/v2/merchant/transactions/query?" + q.Encode()
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return gateway.VerifyResult{}, err
 	}
@@ -160,24 +182,30 @@ func (c *Client) Verify(ctx context.Context, creds gateway.Credentials, provider
 		return gateway.VerifyResult{}, err
 	}
 	defer res.Body.Close()
-	body, _ := io.ReadAll(res.Body)
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode >= 300 {
-		return gateway.VerifyResult{}, fmt.Errorf("monnify verify %d: %s", res.StatusCode, string(body))
+		return gateway.VerifyResult{}, fmt.Errorf("monnify verify %d: %s", res.StatusCode, truncate(body, 400))
 	}
 	var out struct {
 		ResponseBody struct {
-			PaymentStatus        string  `json:"paymentStatus"`
-			AmountPaid           float64 `json:"amountPaid"`
-			PaymentMethod        string  `json:"paymentMethod"`
-			TransactionReference string  `json:"transactionReference"`
-			PaymentReference     string  `json:"paymentReference"`
+			PaymentStatus        string          `json:"paymentStatus"`
+			AmountPaid           json.RawMessage `json:"amountPaid"`
+			PaymentMethod        string          `json:"paymentMethod"`
+			TransactionReference string          `json:"transactionReference"`
+			PaymentReference     string          `json:"paymentReference"`
 		} `json:"responseBody"`
 	}
-	_ = json.Unmarshal(body, &out)
+	if err := json.Unmarshal(body, &out); err != nil {
+		return gateway.VerifyResult{}, err
+	}
 	paid := strings.EqualFold(out.ResponseBody.PaymentStatus, "PAID")
+	amt, err := ParseNairaToKobo(out.ResponseBody.AmountPaid)
+	if err != nil && paid {
+		return gateway.VerifyResult{}, err
+	}
 	return gateway.VerifyResult{
 		Paid:              paid,
-		AmountKobo:        int64(out.ResponseBody.AmountPaid * 100),
+		AmountKobo:        amt,
 		Channel:           strings.ToLower(out.ResponseBody.PaymentMethod),
 		ProviderTxID:      out.ResponseBody.TransactionReference,
 		ProviderReference: firstNonEmpty(out.ResponseBody.PaymentReference, providerRef),
@@ -186,73 +214,65 @@ func (c *Client) Verify(ctx context.Context, creds gateway.Credentials, provider
 }
 
 // ParseWebhook implements gateway.Gateway.
-// Monnify signs with SHA512 of (secret + | + payload fields) — simplified: compute common hash variants.
+// Official hash: SHA-512(clientSecret + raw JSON body), header monnify-signature.
 func (c *Client) ParseWebhook(ctx context.Context, creds gateway.Credentials, headers http.Header, body []byte) (gateway.WebhookEvent, error) {
 	_ = ctx
-	// Accept monnify signature header if present
 	sig := headers.Get("monnify-signature")
 	if sig == "" {
 		sig = headers.Get("Monnify-Signature")
 	}
-	if !c.mock && sig != "" && !verifyMonnifyHash(creds.SecretKey, body, sig) {
-		// Some payloads use paymentReference concatenation; still try parse if mock
-		return gateway.WebhookEvent{}, fmt.Errorf("invalid monnify signature")
+	if !c.mock {
+		if sig == "" || !VerifyHash(creds.SecretKey, body, sig) {
+			return gateway.WebhookEvent{}, fmt.Errorf("invalid monnify signature")
+		}
 	}
 
 	var evt struct {
-		EventType    string `json:"eventType"`
-		EventData    struct {
-			PaymentStatus        string  `json:"paymentStatus"`
-			AmountPaid           float64 `json:"amountPaid"`
-			PaymentMethod        string  `json:"paymentMethod"`
-			TransactionReference string  `json:"transactionReference"`
-			PaymentReference     string  `json:"paymentReference"`
+		EventType string `json:"eventType"`
+		EventData struct {
+			PaymentStatus        string          `json:"paymentStatus"`
+			AmountPaid           json.RawMessage `json:"amountPaid"`
+			PaymentMethod        string          `json:"paymentMethod"`
+			TransactionReference string          `json:"transactionReference"`
+			PaymentReference     string          `json:"paymentReference"`
 		} `json:"eventData"`
-		// Alternate flat shape
-		PaymentStatus        string  `json:"paymentStatus"`
-		AmountPaid           float64 `json:"amountPaid"`
-		PaymentReference     string  `json:"paymentReference"`
-		TransactionReference string  `json:"transactionReference"`
 	}
 	if err := json.Unmarshal(body, &evt); err != nil {
 		return gateway.WebhookEvent{}, err
 	}
 	status := evt.EventData.PaymentStatus
-	if status == "" {
-		status = evt.PaymentStatus
-	}
-	ref := evt.EventData.PaymentReference
-	if ref == "" {
-		ref = evt.PaymentReference
-	}
-	tx := evt.EventData.TransactionReference
-	if tx == "" {
-		tx = evt.TransactionReference
-	}
-	amt := evt.EventData.AmountPaid
-	if amt == 0 {
-		amt = evt.AmountPaid
-	}
-	ch := evt.EventData.PaymentMethod
 	kind := "ignore"
-	if strings.EqualFold(status, "PAID") || strings.Contains(strings.ToUpper(evt.EventType), "SUCCESS") {
+	et := strings.ToUpper(evt.EventType)
+	if strings.EqualFold(status, "PAID") || strings.Contains(et, "SUCCESSFUL_TRANSACTION") {
 		kind = "paid"
 	}
+	if strings.Contains(et, "REFUND") || strings.Contains(et, "REVERSED") || strings.EqualFold(status, "REVERSED") {
+		kind = "refund"
+	}
+	amt, _ := ParseNairaToKobo(evt.EventData.AmountPaid)
 	return gateway.WebhookEvent{
 		Kind:              kind,
-		ProviderReference: ref,
-		ProviderTxID:      tx,
-		AmountKobo:        int64(amt * 100),
-		Channel:           strings.ToLower(ch),
+		ProviderReference: evt.EventData.PaymentReference,
+		ProviderTxID:      evt.EventData.TransactionReference,
+		AmountKobo:        amt,
+		Channel:           strings.ToLower(evt.EventData.PaymentMethod),
 		Raw:               body,
 	}, nil
 }
 
-func verifyMonnifyHash(secret string, body []byte, sig string) bool {
-	// Common Monnify pattern: SHA512 hex of secret + request body
-	h := sha512.Sum512([]byte(secret + string(body)))
-	calc := hex.EncodeToString(h[:])
-	return strings.EqualFold(calc, sig)
+// HashHex is SHA-512 hex of (secret + raw body).
+func HashHex(secret string, body []byte) string {
+	sum := sha512.Sum512(append([]byte(secret), body...))
+	return hex.EncodeToString(sum[:])
+}
+
+// VerifyHash is SHA-512 hex of (secret + raw body), compared constant-time.
+func VerifyHash(secret string, body []byte, sig string) bool {
+	if secret == "" || sig == "" {
+		return false
+	}
+	calc := HashHex(secret, body)
+	return hmac.Equal([]byte(strings.ToLower(calc)), []byte(strings.ToLower(sig)))
 }
 
 func firstNonEmpty(a, b string) string {
@@ -260,4 +280,12 @@ func firstNonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+func truncate(b []byte, n int) string {
+	s := string(b)
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
 }

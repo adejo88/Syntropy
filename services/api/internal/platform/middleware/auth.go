@@ -35,6 +35,28 @@ func Authenticate(tokens *auth.TokenService) func(http.Handler) http.Handler {
 	}
 }
 
+// RequireTyp allows only listed JWT typ values (member | agent).
+func RequireTyp(types ...string) func(http.Handler) http.Handler {
+	allowed := make(map[string]struct{}, len(types))
+	for _, t := range types {
+		allowed[t] = struct{}{}
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, ok := Principal(r.Context())
+			if !ok {
+				httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+				return
+			}
+			if _, ok := allowed[c.Typ]; !ok {
+				httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Wrong principal type")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // RequireRoles allows only listed member roles.
 func RequireRoles(roles ...auth.Role) func(http.Handler) http.Handler {
 	allowed := make(map[auth.Role]struct{}, len(roles))

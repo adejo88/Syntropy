@@ -27,6 +27,8 @@ type TokenService struct {
 	refreshSecret []byte
 	accessTTL     time.Duration
 	refreshTTL    time.Duration
+	issuer        string
+	audience      string
 }
 
 // NewTokenService constructs a TokenService.
@@ -36,7 +38,20 @@ func NewTokenService(accessSecret, refreshSecret []byte, accessTTL, refreshTTL t
 		refreshSecret: refreshSecret,
 		accessTTL:     accessTTL,
 		refreshTTL:    refreshTTL,
+		issuer:        "syntropy",
+		audience:      "syntropy-api",
 	}
+}
+
+// WithIssuerAudience sets JWT iss/aud (RFC 8725).
+func (s *TokenService) WithIssuerAudience(iss, aud string) *TokenService {
+	if iss != "" {
+		s.issuer = iss
+	}
+	if aud != "" {
+		s.audience = aud
+	}
+	return s
 }
 
 // AccessTTL returns configured access TTL.
@@ -63,7 +78,9 @@ func (s *TokenService) IssueAccessTyped(userID, orgID uuid.UUID, role Role, emai
 		Typ:    typ,
 		Email:  email,
 		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    s.issuer,
 			Subject:   userID.String(),
+			Audience:  jwt.ClaimStrings{s.audience},
 			ExpiresAt: jwt.NewNumericDate(exp),
 			IssuedAt:  jwt.NewNumericDate(time.Now().UTC()),
 			ID:        uuid.NewString(),
@@ -79,12 +96,19 @@ func (s *TokenService) IssueAccessTyped(userID, orgID uuid.UUID, role Role, emai
 
 // ParseAccess validates a member or agent access token.
 func (s *TokenService) ParseAccess(raw string) (*Claims, error) {
+	opts := []jwt.ParserOption{jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()})}
+	if s.issuer != "" {
+		opts = append(opts, jwt.WithIssuer(s.issuer))
+	}
+	if s.audience != "" {
+		opts = append(opts, jwt.WithAudience(s.audience))
+	}
 	tok, err := jwt.ParseWithClaims(raw, &Claims{}, func(t *jwt.Token) (any, error) {
 		if t.Method != jwt.SigningMethodHS256 {
 			return nil, fmt.Errorf("unexpected signing method")
 		}
 		return s.accessSecret, nil
-	})
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}

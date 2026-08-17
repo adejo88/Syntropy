@@ -55,3 +55,18 @@ func (h *Handler) ListRadacct(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
+
+// Overview GET /v1/aaa/overview — live RADIUS counters.
+func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	o, err := h.svc.LiveOverview(r.Context(), c.OrgID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "aaa overview failed")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, o)
+}

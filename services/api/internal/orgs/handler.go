@@ -9,6 +9,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+	"github.com/salanium/syntropy/services/api/internal/privacy"
 )
 
 // Handler serves org routes.
@@ -112,6 +113,32 @@ func (h *Handler) PatchMe(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, org)
 }
 
+// EraseSubject POST /v1/orgs/me/privacy/erase — NDPA erasure for a phone.
+func (h *Handler) EraseSubject(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	if !auth.CanManageMembers(c.Role) {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+		return
+	}
+	var req struct {
+		Phone string `json:"phone"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil || req.Phone == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "phone required")
+		return
+	}
+	n, err := privacy.EraseSubject(r.Context(), h.svc.Pool(), c.OrgID, req.Phone)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "erasure failed")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"erased_rows": n})
+}
+
 // ListMembers handles GET /v1/orgs/me/members.
 func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
@@ -138,15 +165,20 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Email    string    `json:"email"`
-		Role     auth.Role `json:"role"`
-		Password string    `json:"password"`
+		Email    string `json:"email"`
+		Role     string `json:"role"`
+		Password string `json:"password"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "Invalid JSON body")
 		return
 	}
-	m, err := h.svc.InviteMember(r.Context(), c.OrgID, c.UserID, c.Role, req.Email, req.Role, req.Password)
+	role, ok := auth.ParseInviteRole(req.Role)
+	if !ok {
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "role must be admin, cashier, or viewer")
+		return
+	}
+	m, err := h.svc.InviteMember(r.Context(), c.OrgID, c.UserID, c.Role, req.Email, role, req.Password)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrForbidden):

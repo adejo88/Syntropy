@@ -1,0 +1,94 @@
+package config
+
+import "testing"
+
+func TestMockForbidden(t *testing.T) {
+	cases := []struct {
+		name    string
+		mock    bool
+		env     string
+		api     string
+		portal  string
+		wantBan bool
+	}{
+		{name: "lab mock localhost", mock: true, env: "", api: "http://localhost", portal: "http://localhost"},
+		{name: "lab mock 127", mock: true, env: "lab", api: "http://127.0.0.1:8080", portal: "http://127.0.0.1"},
+		{name: "mock off public ok", mock: false, env: "production", api: "https://syntropy.com.ng", portal: "https://syntropy.com.ng"},
+		{name: "explicit production", mock: true, env: "production", api: "http://localhost", wantBan: true},
+		{name: "public https host", mock: true, env: "", api: "https://syntropy.com.ng", portal: "http://localhost", wantBan: true},
+		{name: "public portal", mock: true, env: "", api: "http://localhost", portal: "https://gate.syntropy.io", wantBan: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MockForbidden(tc.mock, tc.env, tc.api, tc.portal)
+			if got != tc.wantBan {
+				t.Fatalf("got %v want %v", got, tc.wantBan)
+			}
+		})
+	}
+}
+
+func TestIsLabHost(t *testing.T) {
+	if !isLabHost("http://localhost") || !isLabHost("http://127.0.0.1:8080") {
+		t.Fatal("lab hosts")
+	}
+	if isLabHost("https://syntropy.com.ng") || isLabHost("https://app.example.com") {
+		t.Fatal("public hosts must not be lab")
+	}
+}
+
+func TestIsPlaceholderSecret(t *testing.T) {
+	placeholders := []string{
+		"lab-hub-token-change-me",
+		"dev-access-secret-change-me-min-32-chars!!",
+		"CHANGE_ME_STRONG",
+		"change-me-hub-agent-token",
+		committedKMSZero,
+		committedKMSCompose,
+	}
+	for _, p := range placeholders {
+		if !IsPlaceholderSecret(p) {
+			t.Fatalf("expected placeholder: %s", p)
+		}
+	}
+	if IsPlaceholderSecret("") {
+		t.Fatal("empty is handled separately")
+	}
+	if IsPlaceholderSecret("xK9fQ2mN8pL4vR7wT1yU6iO3aS5dF0gH") {
+		t.Fatal("random secret must not be a placeholder")
+	}
+}
+
+func TestProductionSecretsError(t *testing.T) {
+	realJWT := "this-is-a-real-jwt-secret-32chars!!"
+	realKMS := "not-the-committed-example-key-value="
+	realHub := "a-long-random-hub-token-not-an-example"
+
+	if err := ProductionSecretsError("production", "https://syntropy.com.ng", "https://syntropy.com.ng",
+		"dev-access-secret-change-me-min-32-chars!!", realJWT, realKMS, realHub); err == nil {
+		t.Fatal("expected jwt placeholder error")
+	}
+	if err := ProductionSecretsError("production", "https://syntropy.com.ng", "https://syntropy.com.ng",
+		realJWT, realJWT, committedKMSCompose, realHub); err == nil {
+		t.Fatal("expected committed kms error")
+	}
+	if err := ProductionSecretsError("production", "https://syntropy.com.ng", "https://syntropy.com.ng",
+		realJWT, realJWT, realKMS, ""); err == nil {
+		t.Fatal("expected empty hub token error")
+	}
+	if err := ProductionSecretsError("production", "https://syntropy.com.ng", "https://syntropy.com.ng",
+		realJWT, realJWT, realKMS, "lab-hub-token-change-me"); err == nil {
+		t.Fatal("expected lab hub token error")
+	}
+	if err := ProductionSecretsError("production", "https://syntropy.com.ng", "https://syntropy.com.ng",
+		realJWT, realJWT, realKMS, realHub); err != nil {
+		t.Fatalf("real secrets must be allowed: %v", err)
+	}
+	if err := ProductionSecretsError("", "http://localhost", "http://localhost",
+		"dev-access-secret-change-me-min-32-chars!!", realJWT, committedKMSCompose, "lab-hub-token-change-me"); err != nil {
+		t.Fatalf("lab must allow placeholders: %v", err)
+	}
+	if !ProductionLocked("production", "http://localhost", "http://localhost") {
+		t.Fatal("explicit production is locked")
+	}
+}

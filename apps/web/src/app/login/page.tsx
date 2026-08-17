@@ -7,7 +7,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
 import { apiBase } from "@/lib/api";
-import { setAdminToken } from "@/lib/auth-storage";
+import { setAdminToken, setRefreshToken } from "@/lib/auth-storage";
 import { loginSchema, type LoginValues } from "@/lib/validation/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
@@ -47,6 +47,7 @@ export default function LoginPage() {
         return;
       }
       setAdminToken(body.access_token as string);
+      if (body.refresh_token) setRefreshToken(body.refresh_token as string);
       router.push("/admin");
     } catch {
       setApiError("Network error. Is the API running?");

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/gateway"
+	"github.com/salanium/syntropy/services/api/internal/metrics"
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
@@ -90,22 +92,30 @@ func (h *Handler) handleProvider(w http.ResponseWriter, r *http.Request, provide
 		}
 		evt, err := gw.ParseWebhook(r.Context(), creds, r.Header, body)
 		if err != nil {
-			httpx.WriteError(w, http.StatusUnauthorized, "WEBHOOK_HMAC_INVALID", err.Error())
+			httpx.WriteError(w, http.StatusUnauthorized, "WEBHOOK_HMAC_INVALID", "invalid signature")
 			return
 		}
 		switch evt.Kind {
 		case "paid":
-			_ = h.pay.MarkPaid(r.Context(), orgID, payments.MarkPaidInput{
+			// ACK-fast: persist + outbox. Worker verifies with the provider API.
+			if err := h.pay.EnqueuePaidHint(r.Context(), orgID, payments.PaidHint{
 				Provider:     provider,
 				Reference:    evt.ProviderReference,
 				ProviderTxID: evt.ProviderTxID,
 				AmountKobo:   evt.AmountKobo,
 				Channel:      evt.Channel,
 				Raw:          body,
-			})
+			}); err != nil {
+				httpx.WriteError(w, http.StatusInternalServerError, "PAY_FULFILL_FAILED", "enqueue failed")
+				return
+			}
 		case "refund", "dispute":
-			_ = h.pay.RevokeByReference(r.Context(), orgID, evt.ProviderReference, evt.Kind)
+			if err := h.pay.RevokeByReference(r.Context(), orgID, evt.ProviderReference, evt.Kind); err != nil && err != payments.ErrNotFound {
+				httpx.WriteError(w, http.StatusInternalServerError, "PAY_REVOKE_FAILED", "revoke failed")
+				return
+			}
 		}
+		metrics.IncWebhookAck()
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		return
 	}
@@ -142,11 +152,25 @@ func (h *Handler) handleProvider(w http.ResponseWriter, r *http.Request, provide
 	switch evt.Event {
 	case "charge.success":
 		if evt.Data.Status == "success" || evt.Data.Status == "" {
-			_ = h.pay.MarkPaidFromWebhook(r.Context(), orgID, evt.Data.Reference, evt.Data.ID, evt.Data.Amount, evt.Data.Channel, body)
+			if err := h.pay.EnqueuePaidHint(r.Context(), orgID, payments.PaidHint{
+				Provider:     gateway.Paystack,
+				Reference:    evt.Data.Reference,
+				ProviderTxID: strconv.FormatInt(evt.Data.ID, 10),
+				AmountKobo:   evt.Data.Amount,
+				Channel:      evt.Data.Channel,
+				Raw:          body,
+			}); err != nil {
+				httpx.WriteError(w, http.StatusInternalServerError, "PAY_FULFILL_FAILED", "enqueue failed")
+				return
+			}
 		}
 	case "charge.refunded", "refund.processed", "charge.dispute.create", "charge.dispute.remind":
-		_ = h.pay.RevokeByReference(r.Context(), orgID, evt.Data.Reference, evt.Event)
+		if err := h.pay.RevokeByReference(r.Context(), orgID, evt.Data.Reference, evt.Event); err != nil && err != payments.ErrNotFound {
+			httpx.WriteError(w, http.StatusInternalServerError, "PAY_REVOKE_FAILED", "revoke failed")
+			return
+		}
 	}
+	metrics.IncWebhookAck()
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -188,4 +212,11 @@ func (h *Handler) Telegram(w http.ResponseWriter, r *http.Request) {
 		reply["note"] = "lab stub — wire metrics in later PR"
 	}
 	httpx.WriteJSON(w, http.StatusOK, reply)
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }

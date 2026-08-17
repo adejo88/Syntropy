@@ -22,12 +22,14 @@ export SYNTROPY_KMS_KEY_ID ?= local/dev
 export SYNTROPY_KMS_KEY_VERSION ?= 1
 export SYNTROPY_LOG_LEVEL ?= info
 export SYNTROPY_PAYSTACK_MOCK ?= 1
+export SYNTROPY_COMMS_MOCK ?= 1
 export SYNTROPY_RADIUS_HOST ?= localhost
 export SYNTROPY_WG_HUB_ENDPOINT ?= localhost:51820
 export SYNTROPY_WG_HUB_PUBLIC_KEY ?= LAB_HUB_PUBLIC_KEY
 export SYNTROPY_HUB_AGENT_BASE_URL ?= http://localhost:8090
 export SYNTROPY_HUB_AGENT_TOKEN ?= lab-hub-token-change-me
 export SYNTROPY_HUB_AGENT_ADDR ?= :8090
+export SYNTROPY_HUB_AGENT_INSECURE_LAB ?= 1
 export NEXT_PUBLIC_SYNTROPY_API_BASE ?= http://localhost:8080
 export SYNTROPY_SEED_ADMIN_EMAIL ?= admin@lab.syntropy.io
 export SYNTROPY_SEED_ADMIN_PASSWORD ?= ChangeMe-Lab-Admin-1!
@@ -57,6 +59,7 @@ up:
 		sleep 1; \
 	done
 	@docker compose -f deploy/compose/docker-compose.yml exec -T postgres pg_isready -U postgres -d syntropy
+	@docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env run --rm --no-deps postgres-roles
 
 down:
 	docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down

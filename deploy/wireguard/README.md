@@ -17,11 +17,12 @@ cat /etc/syntropy/wg/hub.pub
 sudo wg show wg-syntropy public-key
 ```
 
-## Fresh install only if missing
+## Fresh install
+
+`./deploy/vps/deploy.sh user@vps` installs WireGuard when the hub interface is missing. Manual:
 
 ```bash
 sudo bash deploy/wireguard/host-init.sh
-# or remote: ./deploy/vps/deploy.sh user@vps --install-wg
 ```
 
 ## Files (host-init)

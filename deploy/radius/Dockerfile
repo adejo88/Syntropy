@@ -16,6 +16,7 @@ COPY docker-entrypoint.sh /usr/local/bin/syntropy-radius-entrypoint.sh
 RUN chmod +x /usr/local/bin/syntropy-radius-entrypoint.sh \
 	&& ln -sfr /etc/raddb/mods-available/sql /etc/raddb/mods-enabled/sql \
 	&& ln -sfr /etc/raddb/mods-available/expiration /etc/raddb/mods-enabled/expiration \
+	&& ln -sfr /etc/raddb/mods-available/session /etc/raddb/mods-enabled/session \
 	&& rm -f /etc/raddb/sites-enabled/inner-tunnel \
 	&& sed -i \
 		-e 's/^\t#\s*-sql$/\t-sql/' \

@@ -17,6 +17,9 @@ type Resource struct {
 	TotalMemory   int64   `json:"total_memory"`
 	MemoryUsedPct float64 `json:"memory_used_pct"`
 	UptimeSec     int64   `json:"uptime_sec"`
+	FreeHDD       int64   `json:"free_hdd,omitempty"`
+	TotalHDD      int64   `json:"total_hdd,omitempty"`
+	DiskUsedPct   float64 `json:"disk_used_pct"`
 	Version       string  `json:"version,omitempty"`
 	BoardName     string  `json:"board_name,omitempty"`
 	Architecture  string  `json:"architecture_name,omitempty"`
@@ -75,6 +78,71 @@ func (c Client) FetchResource() (Resource, error) {
 	return parseResource(attrs), nil
 }
 
+// InterfaceInfo is one /interface print row.
+type InterfaceInfo struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Running  bool   `json:"running"`
+	Disabled bool   `json:"disabled"`
+	Source   string `json:"source"`
+}
+
+// FetchInterfaces logs in and reads /interface/print.
+func (c Client) FetchInterfaces() ([]InterfaceInfo, error) {
+	if c.Addr == "" {
+		return nil, fmt.Errorf("ros api: address required")
+	}
+	if c.User == "" {
+		c.User = "admin"
+	}
+	if c.Timeout <= 0 {
+		c.Timeout = 8 * time.Second
+	}
+	conn, err := net.DialTimeout("tcp", c.Addr, c.Timeout)
+	if err != nil {
+		return nil, fmt.Errorf("ros dial: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(c.Timeout))
+	api := &apiConn{conn: conn}
+	if err := api.login(c.User, c.Pass); err != nil {
+		return nil, err
+	}
+	replies, err := api.talk([]string{"/interface/print"})
+	if err != nil {
+		return nil, err
+	}
+	var out []InterfaceInfo
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		attrs := map[string]string{}
+		for _, w := range sent[1:] {
+			if strings.HasPrefix(w, "=") {
+				if i := strings.Index(w[1:], "="); i >= 0 {
+					attrs[w[1:1+i]] = w[2+i:]
+				}
+			}
+		}
+		name := attrs["name"]
+		if name == "" {
+			continue
+		}
+		out = append(out, InterfaceInfo{
+			Name:     name,
+			Type:     attrs["type"],
+			Running:  attrs["running"] == "true",
+			Disabled: attrs["disabled"] == "true",
+			Source:   "routeros_api",
+		})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("ros api: no interfaces")
+	}
+	return out, nil
+}
+
 func parseResource(a map[string]string) Resource {
 	r := Resource{
 		Version:      a["version"],
@@ -94,6 +162,15 @@ func parseResource(a map[string]string) Resource {
 		r.MemoryUsedPct = float64(used) * 100 / float64(r.TotalMemory)
 	}
 	r.UptimeSec = parseUptime(a["uptime"])
+	r.FreeHDD = parseInt64(a["free-hdd-space"])
+	r.TotalHDD = parseInt64(a["total-hdd-space"])
+	if r.TotalHDD > 0 {
+		used := r.TotalHDD - r.FreeHDD
+		if used < 0 {
+			used = 0
+		}
+		r.DiskUsedPct = float64(used) * 100 / float64(r.TotalHDD)
+	}
 	return r
 }
 
@@ -277,4 +354,3 @@ func encodeLen(n int) []byte {
 	}
 	return []byte{byte(n>>16) | 0xC0, byte(n >> 8), byte(n)}
 }
-

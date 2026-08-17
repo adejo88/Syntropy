@@ -1,22 +1,12 @@
 "use client";
 
-import type { ComponentType } from "react";
-import {
-  Clock,
-  Database,
-  Gauge,
-  Loader2,
-  Smartphone,
-  Sparkles,
-  Zap,
-} from "lucide-react";
+import { Loader2 } from "lucide-react";
 import {
   formatBytes,
   formatDuration,
   formatNaira,
   type PortalPackage,
 } from "@/lib/api";
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 type PackageCardProps = {
@@ -26,7 +16,55 @@ type PackageCardProps = {
   accent?: string;
   onBuy: (pkg: PortalPackage) => void;
   disabled?: boolean;
+  payLabel?: string;
 };
+
+export type PackageGroup = {
+  id: string;
+  label: string;
+  order: number;
+};
+
+export function packageGroup(pkg: PortalPackage): PackageGroup {
+  if (pkg.service_type === "pppoe") {
+    return { id: "broadband", label: "Broadband", order: 50 };
+  }
+  const n = pkg.name.toLowerCase();
+  if (/\b(month|monthly|30\s*days?)\b/.test(n)) {
+    return { id: "monthly", label: "Monthly", order: 40 };
+  }
+  if (/\b(week|weekly|7\s*days?)\b/.test(n)) {
+    return { id: "weekly", label: "Weekly", order: 30 };
+  }
+  if (/\b(daily|day)\b/.test(n)) {
+    return { id: "daily", label: "Daily", order: 20 };
+  }
+  const s = pkg.duration_sec;
+  if (s > 0 && s < 2 * 3600) {
+    return { id: "hourly", label: "Hourly", order: 10 };
+  }
+  if (s < 2 * 86400) {
+    return { id: "daily", label: "Daily", order: 20 };
+  }
+  if (s < 14 * 86400) {
+    return { id: "weekly", label: "Weekly", order: 30 };
+  }
+  return { id: "monthly", label: "Monthly", order: 40 };
+}
+
+export function groupPackages(items: PortalPackage[]): {
+  group: PackageGroup;
+  items: PortalPackage[];
+}[] {
+  const map = new Map<string, { group: PackageGroup; items: PortalPackage[] }>();
+  for (const pkg of items) {
+    const group = packageGroup(pkg);
+    const cur = map.get(group.id);
+    if (cur) cur.items.push(pkg);
+    else map.set(group.id, { group, items: [pkg] });
+  }
+  return [...map.values()].sort((a, b) => a.group.order - b.group.order);
+}
 
 export function PackageCard({
   pkg,
@@ -35,117 +73,64 @@ export function PackageCard({
   accent = "#0f766e",
   onBuy,
   disabled,
+  payLabel,
 }: PackageCardProps) {
   const devices = pkg.shared_users && pkg.shared_users > 0 ? pkg.shared_users : 1;
   const dataLabel =
     pkg.data_bytes == null || pkg.data_bytes <= 0
-      ? "Unlimited data"
+      ? "Unlimited"
       : formatBytes(pkg.data_bytes);
+  const specs = [
+    formatDuration(pkg.duration_sec),
+    dataLabel,
+    pkg.rate_limit || "Best effort",
+    devices > 1 ? `${devices} devices` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
-    <article
+    <button
+      type="button"
+      disabled={buying || disabled}
+      onClick={() => onBuy(pkg)}
       className={cn(
-        "relative flex flex-col rounded-xl border bg-white p-4 shadow-sm transition",
-        "active:scale-[0.995]",
-        featured
-          ? "border-2 shadow-md"
-          : "border-zinc-200",
+        "relative flex min-h-14 w-full items-center gap-3 rounded-xl border bg-white px-3 py-2.5 text-left transition",
+        "active:scale-[0.99] disabled:opacity-60",
+        featured ? "border-2" : "border-zinc-200",
       )}
-      style={
-        featured
-          ? { borderColor: accent, boxShadow: `0 8px 24px ${accent}22` }
-          : undefined
-      }
+      style={featured ? { borderColor: accent } : undefined}
     >
       {featured && (
         <span
-          className="absolute -top-2.5 right-3 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white"
+          className="absolute -top-2 left-3 rounded-full px-1.5 py-px text-[9px] font-bold uppercase tracking-wide text-white"
           style={{ backgroundColor: accent }}
         >
-          <Sparkles className="size-3" aria-hidden />
           Popular
         </span>
       )}
-
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="text-base font-bold tracking-tight text-zinc-900">
-            {pkg.name}
-          </h3>
-          <p className="mt-0.5 text-xs font-medium text-zinc-500">
-            {pkg.service_type === "pppoe" ? "Broadband" : "Hotspot Wi‑Fi"}
-            {devices > 1 ? ` · ${devices} devices` : ""}
-          </p>
-        </div>
+      <div className="min-w-0 flex-1">
+        <h3 className="truncate text-sm font-bold text-zinc-900">{pkg.name}</h3>
+        <p className="mt-0.5 truncate text-[11px] text-zinc-500">{specs}</p>
+      </div>
+      <div className="shrink-0 text-right">
         <p
-          className="shrink-0 text-xl font-extrabold tabular-nums tracking-tight"
+          className="text-sm font-extrabold tabular-nums leading-none"
           style={{ color: accent }}
         >
           {formatNaira(pkg.price_kobo)}
         </p>
+        <span
+          className="mt-1 inline-flex h-7 min-w-[3.25rem] items-center justify-center rounded-lg px-2 text-[11px] font-bold text-white"
+          style={{ backgroundColor: accent }}
+        >
+          {buying ? (
+            <Loader2 className="size-3.5 animate-spin" aria-hidden />
+          ) : (
+            payLabel || "Pay"
+          )}
+        </span>
       </div>
-
-      <dl className="mt-3 grid grid-cols-2 gap-2">
-        <Spec
-          icon={Clock}
-          label="Duration"
-          value={formatDuration(pkg.duration_sec)}
-        />
-        <Spec
-          icon={Gauge}
-          label="Speed"
-          value={pkg.rate_limit || "Best effort"}
-        />
-        <Spec icon={Database} label="Data" value={dataLabel} />
-        <Spec
-          icon={Smartphone}
-          label="Devices"
-          value={devices === 1 ? "1 device" : `${devices} devices`}
-        />
-      </dl>
-
-      <Button
-        type="button"
-        size="lg"
-        className="mt-4 h-12 w-full rounded-lg text-base font-semibold text-white shadow-none"
-        style={{ backgroundColor: accent }}
-        disabled={buying || disabled}
-        onClick={() => onBuy(pkg)}
-      >
-        {buying ? (
-          <>
-            <Loader2 className="size-4 animate-spin" aria-hidden />
-            Processing…
-          </>
-        ) : (
-          <>
-            <Zap className="size-4" aria-hidden />
-            Buy &amp; connect
-          </>
-        )}
-      </Button>
-    </article>
-  );
-}
-
-function Spec({
-  icon: Icon,
-  label,
-  value,
-}: {
-  icon: ComponentType<{ className?: string }>;
-  label: string;
-  value: string;
-}) {
-  return (
-    <div className="rounded-lg bg-zinc-50 px-2.5 py-2">
-      <dt className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
-        <Icon className="size-3" aria-hidden />
-        {label}
-      </dt>
-      <dd className="mt-0.5 truncate text-sm font-semibold text-zinc-900">
-        {value}
-      </dd>
-    </div>
+    </button>
   );
 }

@@ -1,4 +1,10 @@
-import { isTokenExpired, setAdminToken } from "@/lib/auth-storage";
+import {
+  getRefreshToken,
+  isTokenExpired,
+  setAdminToken,
+  setRefreshToken,
+} from "@/lib/auth-storage";
+import { loadHandoff, storeHandoff } from "@/lib/handoff";
 
 /**
  * Public API origin for browser calls.
@@ -51,6 +57,9 @@ export type PortalBranding = {
   welcome_message?: string | null;
   support_phone?: string | null;
   support_whatsapp?: string | null;
+  facebook_url?: string | null;
+  instagram_url?: string | null;
+  x_url?: string | null;
   terms_url?: string | null;
   background_url?: string | null;
 };
@@ -93,7 +102,10 @@ export type RouterStatus = {
   temperature_c?: number | null;
   tx_bps?: number | null;
   rx_bps?: number | null;
+  disk_used_pct?: number | null;
   telemetry_at?: string | null;
+  live?: boolean;
+  stale?: boolean;
 };
 
 export type ApplyReportItem = {
@@ -395,11 +407,16 @@ export type AuditLog = {
   id: string;
   actor_user_id?: string | null;
   actor_type?: string;
+  actor_email?: string | null;
+  actor_name?: string | null;
+  actor_agent_id?: string | null;
+  actor_agent_name?: string | null;
   action: string;
   /** API field */
   entity_type?: string | null;
   entity_id?: string | null;
   metadata?: Record<string, unknown> | null;
+  ip?: string | null;
   created_at: string;
   /** @deprecated aliases kept for older UI */
   target_type?: string;
@@ -407,29 +424,63 @@ export type AuditLog = {
   details?: Record<string, unknown>;
 };
 
+async function refreshAccess(): Promise<string> {
+  const refresh = getRefreshToken();
+  if (!refresh) return "";
+  const res = await fetch(`${apiBase()}/v1/auth/refresh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh_token: refresh }),
+  });
+  if (!res.ok) {
+    setRefreshToken("");
+    return "";
+  }
+  const body = await res.json().catch(() => ({}));
+  const access = String(body.access_token || "");
+  if (access) setAdminToken(access);
+  if (body.refresh_token) setRefreshToken(String(body.refresh_token));
+  return access;
+}
+
 export async function authFetch(
   path: string,
   token: string,
   init?: RequestInit,
 ) {
-  if (isTokenExpired(token)) {
-    setAdminToken("");
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("syntropy_auth_expired"));
+  let access = token;
+  if (isTokenExpired(access)) {
+    access = await refreshAccess();
+    if (!access) {
+      setAdminToken("");
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("syntropy_auth_expired"));
+      }
+      throw new Error("Session expired. Please log in again.");
     }
-    throw new Error("Session expired. Please log in again.");
   }
 
   const res = await fetch(`${apiBase()}${path}`, {
     ...init,
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${access}`,
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
     },
   });
 
   if (res.status === 401) {
+    const retried = await refreshAccess();
+    if (retried) {
+      return fetch(`${apiBase()}${path}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${retried}`,
+          "Content-Type": "application/json",
+          ...(init?.headers ?? {}),
+        },
+      });
+    }
     setAdminToken("");
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("syntropy_auth_expired"));
@@ -479,6 +530,8 @@ export async function createIntent(body: {
   email?: string;
   mac_address?: string;
   client_ip?: string;
+  link_login?: string;
+  fulfillment?: "session" | "voucher";
 }) {
   const res = await fetch(`${apiBase()}/v1/portal/intents`, {
     method: "POST",
@@ -486,8 +539,35 @@ export async function createIntent(body: {
     body: JSON.stringify(body),
   });
   if (!res.ok) {
+    let msg = `intent ${res.status}`;
+    try {
+      const j = await res.json();
+      msg = j?.error?.message || j?.message || msg;
+    } catch {
+      /* keep */
+    }
+    throw new Error(msg);
+  }
+  const data = await res.json();
+  if (data?.id && data?.handoff_token) {
+    storeHandoff(String(data.id), String(data.handoff_token));
+  }
+  return data;
+}
+
+function handoffHeaders(id: string): HeadersInit {
+  const tok = loadHandoff(id);
+  return tok ? { "X-Handoff-Token": tok } : {};
+}
+
+export async function confirmIntent(id: string) {
+  const res = await fetch(`${apiBase()}/v1/portal/intents/${id}/confirm`, {
+    method: "POST",
+    headers: handoffHeaders(id),
+  });
+  if (!res.ok) {
     const t = await res.text();
-    throw new Error(t || `intent ${res.status}`);
+    throw new Error(t || `confirm ${res.status}`);
   }
   return res.json();
 }
@@ -496,7 +576,12 @@ export async function createIntent(body: {
 export async function redeemVoucher(body: {
   code: string;
   router_slug: string;
-}): Promise<{ entitlement_id: string; status: string }> {
+}): Promise<{
+  entitlement_id: string;
+  status: string;
+  username?: string;
+  password?: string;
+}> {
   const res = await fetch(`${apiBase()}/v1/portal/redeem`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -534,6 +619,7 @@ export async function fetchHotspotLogin(entitlementId: string): Promise<{
 export async function getIntent(id: string) {
   const res = await fetch(`${apiBase()}/v1/portal/intents/${id}`, {
     cache: "no-store",
+    headers: handoffHeaders(id),
   });
   if (!res.ok) {
     throw new Error(`intent ${res.status}`);
@@ -594,7 +680,10 @@ export async function fetchRouterStatuses(
             temperature_c: body.temperature_c ?? null,
             tx_bps: body.tx_bps ?? null,
             rx_bps: body.rx_bps ?? null,
+            disk_used_pct: body.disk_used_pct ?? null,
             telemetry_at: body.telemetry_at ?? null,
+            live: Boolean(body.live),
+            stale: Boolean(body.stale),
           });
         } else {
           result.set(id, { router_id: id, online: false, status: "unknown" });

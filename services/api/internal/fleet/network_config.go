@@ -158,6 +158,9 @@ func RenderNetworkConfigRSC(p NetworkConfigRequest, nasID string) (rsc string, r
 		// /ip hotspot has no "comment" on many ROS 7 builds
 		fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile disabled=no address-pool=hs-pool idle-timeout=5m\n", bridge)
 		b.WriteString(":do { /ip hotspot user profile set [find name=default] session-timeout=0s idle-timeout=none shared-users=1 } on-error={}\n")
+		if p.Hotspot.AntiSharing {
+			WriteSingleDeviceEnforcement(&b, bridge)
+		}
 		fmt.Fprintf(&b, "/ip hotspot walled-garden ip remove [find comment=syntropy-hs-self]\n")
 		fmt.Fprintf(&b, "/ip hotspot walled-garden ip add dst-address=%s comment=syntropy-hs-self\n", hsGWIP)
 		report = append(report,
@@ -204,26 +207,20 @@ func RenderNetworkConfigRSC(p NetworkConfigRequest, nasID string) (rsc string, r
 		if ssid == "" {
 			ssid = "Syntropy Free WiFi"
 		}
-		b.WriteString("\n# --- Open WiFi (captive portal) ---\n")
-		fmt.Fprintf(&b, ":do { /interface wireless set [find default-name=%s] mode=ap-bridge ssid=\"%s\" disabled=no band=2ghz-b/g/n } on-error={}\n", wifiIface, escapeRSC(ssid))
-		fmt.Fprintf(&b, ":do { /interface wireless set [find name=%s] mode=ap-bridge ssid=\"%s\" disabled=no } on-error={}\n", wifiIface, escapeRSC(ssid))
-		fmt.Fprintf(&b, ":do { /interface wireless security-profiles set [find default] mode=none } on-error={}\n")
+		b.WriteString("\n# --- Captive-portal SSID (dedicated profile; never mutate default) ---\n")
+		b.WriteString(":do { /interface wireless security-profiles add name=syntropy-hs-open mode=none } on-error={}\n")
+		fmt.Fprintf(&b, ":do { /interface wireless set [find default-name=%s] mode=ap-bridge ssid=\"%s\" security-profile=syntropy-hs-open disabled=no band=2ghz-b/g/n } on-error={}\n", wifiIface, escapeRSC(ssid))
+		fmt.Fprintf(&b, ":do { /interface wireless set [find name=%s] mode=ap-bridge ssid=\"%s\" security-profile=syntropy-hs-open disabled=no } on-error={}\n", wifiIface, escapeRSC(ssid))
 		fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=%s comment=syntropy-hs-port } on-error={}\n", bridge, wifiIface)
 		report = append(report, ApplyReportItem{Code: "wifi", Message: "WiFi SSID configured: " + ssid, OK: true})
 	}
 
-	// Anti-sharing mangle (one voucher ≈ one device via connection-limit style mark)
-	if p.Hotspot.AntiSharing && enableHS {
-		b.WriteString("\n# --- Anti-sharing protection (mangle) ---\n")
-		b.WriteString("/ip firewall mangle remove [find comment~\"syntropy-antishare-\"]\n")
-		// Mark HTTP auth flows; limit concurrent hosts per hotspot user is primarily RADIUS shared-users.
-		// Mangle supplements by dropping excessive new connections from hotspot clients when marked.
-		fmt.Fprintf(&b, "/ip firewall mangle add chain=prerouting in-interface=%s action=mark-connection \\\n", bridge)
-		b.WriteString("    new-connection-mark=syntropy-hs-conn passthrough=yes comment=syntropy-antishare-mark\n")
-		fmt.Fprintf(&b, "/ip firewall filter add chain=forward in-interface=%s connection-mark=syntropy-hs-conn \\\n", bridge)
-		b.WriteString("    connection-limit=40,32 action=drop comment=syntropy-antishare-limit\n")
-		b.WriteString("/ip firewall filter move [find comment~\"syntropy-antishare-\"] 0\n")
-		report = append(report, ApplyReportItem{Code: "anti_sharing", Message: "Anti-sharing protection enabled", OK: true})
+	if enableHS && p.Hotspot.AntiSharing {
+		report = append(report, ApplyReportItem{
+			Code:    "single_device",
+			Message: "Tethering/hotspot-share block + shared-users=1",
+			OK:      true,
+		})
 	}
 
 	// NTP health (idempotent)

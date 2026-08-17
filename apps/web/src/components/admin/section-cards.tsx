@@ -18,6 +18,10 @@ export type OverviewTelemetry = {
   routersTotal: number;
   routersOnline: number;
   agentFloatKobo: number;
+  provisionedUsers?: number;
+  accepts24h?: number;
+  rejects24h?: number;
+  asOf?: string;
 };
 
 export function SectionCards({
@@ -67,7 +71,12 @@ export function SectionCards({
           </CardAction>
         </CardHeader>
         <CardFooter className="text-sm text-muted-foreground">
-          Subscribers online
+          Live RADIUS accounting
+          {telemetry?.provisionedUsers != null ? (
+            <span className="ml-1">
+              · {telemetry.provisionedUsers} credentials
+            </span>
+          ) : null}
         </CardFooter>
       </Card>
 

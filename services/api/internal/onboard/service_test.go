@@ -13,6 +13,19 @@ func TestSplitHostPort(t *testing.T) {
 	}
 }
 
+func TestCompleteTokenHashRoundTrip(t *testing.T) {
+	raw, hash, err := newCompleteToken()
+	if err != nil || raw == "" || len(hash) != 32 {
+		t.Fatalf("token: %v %s %d", err, raw, len(hash))
+	}
+	if string(hashCompleteToken(raw)) != string(hash) {
+		t.Fatal("hash mismatch")
+	}
+	if string(hashCompleteToken(raw+"x")) == string(hash) {
+		t.Fatal("different input must not match")
+	}
+}
+
 func TestDefaultStepsDBOnly(t *testing.T) {
 	s := defaultSteps()
 	for _, step := range s {

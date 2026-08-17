@@ -17,19 +17,19 @@ const (
 
 // BootstrapParams drives MikroTik .rsc generation (HLD Appendix A + zero-touch redesign).
 type BootstrapParams struct {
-	NasIdentifier       string
-	PortalSlug          string
-	RouterID            string
-	Mode                BootstrapMode
-	RadiusHost          string
-	RadiusSecret        string
-	RadiusAuthPort      int    // default 1812
-	RadiusAcctPort      int    // default 1813
-	RadiusSrcAddress    string // WG client IP without mask; used only when RadiusOverWG
+	NasIdentifier    string
+	PortalSlug       string
+	RouterID         string
+	Mode             BootstrapMode
+	RadiusHost       string
+	RadiusSecret     string
+	RadiusAuthPort   int    // default 1812
+	RadiusAcctPort   int    // default 1813
+	RadiusSrcAddress string // WG client IP without mask; used only when RadiusOverWG
 	// RadiusOverWG binds RADIUS client src-address to the tunnel IP.
 	// Default false (KD-HLD-14 hybrid AAA: public Auth/Acct, CoA over WG).
 	// Set true only when FreeRADIUS is reachable strictly via the WG mgmt plane.
-	RadiusOverWG bool
+	RadiusOverWG        bool
 	WGPrivateKey        string
 	WGPublicKey         string
 	WGEndpoint          string
@@ -457,7 +457,7 @@ func RenderRSC(p BootstrapParams) string {
 	b.WriteString("# --- 5. Hotspot profile + server ---\n")
 	b.WriteString("/ip hotspot profile remove [find name=syntropy-profile]\n")
 	fmt.Fprintf(&b, "/ip hotspot profile add name=syntropy-profile use-radius=yes nas-port-type=wireless-802.11 \\\n")
-	fmt.Fprintf(&b, "    radius-accounting=yes radius-interim-update=2m \\\n")
+	fmt.Fprintf(&b, "    radius-accounting=yes radius-interim-update=1m \\\n")
 	fmt.Fprintf(&b, "    login-by=http-chap,http-pap,cookie,mac-cookie \\\n")
 	fmt.Fprintf(&b, "    http-cookie-lifetime=1d html-directory=hotspot \\\n")
 	fmt.Fprintf(&b, "    hotspot-address=%s dns-name=%s\n", hsGWIP, dnsName)
@@ -471,6 +471,7 @@ func RenderRSC(p BootstrapParams) string {
 	// /ip hotspot has no "comment" property on many ROS 7 builds ("bad parameter comment").
 	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile disabled=no \\\n", bridge)
 	b.WriteString("    address-pool=hs-pool idle-timeout=5m\n")
+	WriteSingleDeviceEnforcement(&b, bridge)
 	// Enforce: server must exist and be enabled (fail loud in log if not)
 	b.WriteString(":if ([:len [/ip hotspot find name=hs-syntropy disabled=no]] = 0) do={\n")
 	b.WriteString("  :log error \"SYNTROPY: hotspot hs-syntropy missing/disabled — clients will have NO captive portal\"\n")

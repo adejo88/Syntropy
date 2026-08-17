@@ -14,26 +14,32 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/comms"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/grace"
+	"github.com/salanium/syntropy/services/api/internal/payments"
+	"github.com/salanium/syntropy/services/api/internal/privacy"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
 // Runner claims outbox events and runs periodic sweepers.
 type Runner struct {
-	pool         *pgxpool.Pool
-	provision    *radiuswriter.Provisioner
-	hub          *fleet.HubClient
-	fleet        *fleet.Service
-	comms        *comms.Service
-	grace        *grace.Service
-	interval     time.Duration
-	acctEvery    time.Duration
-	sweepEvery   time.Duration
+	pool           *pgxpool.Pool
+	provision      *radiuswriter.Provisioner
+	hub            *fleet.HubClient
+	fleet          *fleet.Service
+	comms          *comms.Service
+	grace          *grace.Service
+	pay            *payments.Service
+	radiusSecret   string
+	interval       time.Duration
+	acctEvery      time.Duration
+	sweepEvery     time.Duration
 	handshakeEvery time.Duration
 	reconcileEvery time.Duration
 	lastAcct       time.Time
 	lastSweep      time.Time
 	lastHandshake  time.Time
 	lastReconcile  time.Time
+	lastPrivacy    time.Time
+	privacyEvery   time.Duration
 }
 
 // NewRunner constructs outbox Runner.
@@ -43,12 +49,25 @@ func NewRunner(pool *pgxpool.Pool, prov *radiuswriter.Provisioner, hub *fleet.Hu
 		interval: 2 * time.Second, acctEvery: 30 * time.Second, sweepEvery: 15 * time.Second,
 		handshakeEvery: 10 * time.Second,
 		reconcileEvery: 60 * time.Second,
+		privacyEvery:   6 * time.Hour,
 	}
 }
 
 // WithFleet enables WireGuard handshake sync into routers.status / last_handshake_at.
 func (r *Runner) WithFleet(f *fleet.Service) *Runner {
 	r.fleet = f
+	return r
+}
+
+// WithPayments attaches webhook fulfill/verify worker side.
+func (r *Runner) WithPayments(p *payments.Service) *Runner {
+	r.pay = p
+	return r
+}
+
+// WithRadiusSecret sets the platform RADIUS packet secret used for CoA.
+func (r *Runner) WithRadiusSecret(secret string) *Runner {
+	r.radiusSecret = strings.TrimSpace(secret)
 	return r
 }
 
@@ -78,11 +97,16 @@ func (r *Runner) Run(ctx context.Context) {
 						slog.Info("grace sweep", "expired_intents", n, "component", "worker")
 					}
 				}
-				// Hard-stop expired entitlements: delete RADIUS creds + CoA disconnect
+				// Hard-stop expired entitlements: CoA disconnect; keep radcheck until revoke
 				if n, err := r.sweepExpiredEntitlements(ctx); err != nil {
 					slog.Error("entitlement expiry sweep", "error", err, "component", "worker")
 				} else if n > 0 {
 					slog.Info("entitlement expiry sweep", "expired", n, "component", "worker")
+				}
+				if n, err := r.closeStaleAcct(ctx); err != nil {
+					slog.Error("stale acct sweep", "error", err, "component", "worker")
+				} else if n > 0 {
+					slog.Info("stale acct sweep", "closed", n, "component", "worker")
 				}
 				r.lastSweep = time.Now()
 			}
@@ -109,11 +133,31 @@ func (r *Runner) Run(ctx context.Context) {
 				}
 				r.lastReconcile = time.Now()
 			}
+			if r.lastPrivacy.IsZero() || time.Since(r.lastPrivacy) >= r.privacyEvery {
+				if n, err := privacy.SweepExpiredIdentifiers(ctx, r.pool, privacy.DefaultRetentionDays); err != nil {
+					slog.Error("privacy retention", "error", err, "component", "worker")
+				} else if n > 0 {
+					slog.Info("privacy retention", "cleared", n, "component", "worker")
+				}
+				r.lastPrivacy = time.Now()
+			}
 		}
 	}
 }
 
 func (r *Runner) claimOnce(ctx context.Context) error {
+	// Reclaim crashed workers; poison after 25 attempts (Microsoft outbox).
+	_, _ = r.pool.Exec(ctx, `
+		UPDATE outbox SET status = 'pending', last_error = 'reclaimed stale processing',
+		       next_attempt_at = NOW(), updated_at = NOW()
+		WHERE status = 'processing' AND COALESCE(updated_at, created_at) < NOW() - interval '2 minutes'
+		  AND attempts < 25
+	`)
+	_, _ = r.pool.Exec(ctx, `
+		UPDATE outbox SET status = 'dead', last_error = 'max attempts exceeded', updated_at = NOW()
+		WHERE status IN ('pending', 'processing') AND attempts >= 25
+	`)
+
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -140,7 +184,7 @@ func (r *Runner) claimOnce(ctx context.Context) error {
 		}
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE outbox SET status = 'processing', attempts = attempts + 1 WHERE id = $1`, id); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE outbox SET status = 'processing', attempts = attempts + 1, updated_at = NOW() WHERE id = $1`, id); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -149,7 +193,9 @@ func (r *Runner) claimOnce(ctx context.Context) error {
 
 	var processErr error
 	switch eventType {
-	case "provision", "upgrade":
+	case "upgrade":
+		processErr = r.handleCoA(ctx, id, orgID, payload, "upgrade")
+	case "provision":
 		var p struct {
 			EntitlementID string `json:"entitlement_id"`
 		}
@@ -183,6 +229,26 @@ func (r *Runner) claimOnce(ctx context.Context) error {
 		processErr = r.handleWA(ctx, id, orgID, payload)
 	case "send_telegram":
 		processErr = r.handleTG(ctx, id, orgID, payload)
+	case "verify_and_fulfill":
+		if r.pay == nil {
+			processErr = errors.New("payments fulfiller not configured")
+			break
+		}
+		var hint payments.PaidHint
+		if err := json.Unmarshal(payload, &hint); err != nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'dead', last_error = $2 WHERE id = $1`, id, "bad paid hint")
+			return nil
+		}
+		processErr = r.pay.FulfillPaidHint(ctx, orgID, hint)
+		if errors.Is(processErr, payments.ErrNotPaid) {
+			// Provider says not paid — do not retry forever.
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'not_paid' WHERE id = $1`, id)
+			return nil
+		}
+		if errors.Is(processErr, payments.ErrConflict) {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'terminal' WHERE id = $1`, id)
+			return nil
+		}
 	default:
 		_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'noop event' WHERE id = $1`, id)
 		return nil
@@ -204,8 +270,9 @@ func (r *Runner) claimOnce(ctx context.Context) error {
 
 func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, payload json.RawMessage, action string) error {
 	var p struct {
-		EntitlementID string `json:"entitlement_id"`
-		Reason        string `json:"reason"`
+		EntitlementID  string `json:"entitlement_id"`
+		Reason         string `json:"reason"`
+		SessionTimeout string `json:"session_timeout"`
 	}
 	_ = json.Unmarshal(payload, &p)
 	entID, err := uuid.Parse(p.EntitlementID)
@@ -239,23 +306,33 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 	if acct != nil {
 		sess = *acct
 	}
-	// Org RADIUS secret required for real CoA/DM signature
-	secret := r.orgRadiusSecret(ctx, orgID)
+	secret := r.packetSecret(ctx)
 	if r.hub != nil && target != "" && username != "" {
+		attrs := map[string]string{}
+		if action == "upgrade" && p.SessionTimeout != "" {
+			attrs["Session-Timeout"] = p.SessionTimeout
+		}
 		_, err := r.hub.SendCoA(ctx, fleet.CoARequest{
 			TargetIP: target, NasIdentifier: nasID, AcctSessionID: sess,
 			Username: username, Action: action, Secret: secret, Port: 3799,
+			Attributes: attrs,
 		})
 		if err != nil {
 			slog.Warn("coa send", "error", err, "target", target, "user", username)
 		}
 	}
-	// Always remove RADIUS rows so the user cannot re-auth after exhaust/revoke.
-	if username != "" {
+	if action == "upgrade" {
+		_ = outboxID
+		return nil
+	}
+	// Keep radcheck on time expiry so Expiration/Session-Timeout still
+	// reject reconnects without a "user vanished" race. Wipe only on
+	// revoke, admin kick, or data exhaust.
+	wipe := p.Reason != "time_expired" && p.Reason != "expired"
+	if wipe && username != "" {
 		_, _ = r.pool.Exec(ctx, `DELETE FROM radcheck WHERE username = $1`, username)
 		_, _ = r.pool.Exec(ctx, `DELETE FROM radreply WHERE username = $1`, username)
 	}
-	// expire vs revoke based on reason
 	newStatus := "revoked"
 	if p.Reason == "time_expired" || p.Reason == "data_exhausted" || p.Reason == "expired" {
 		newStatus = "expired"
@@ -268,12 +345,14 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 	return nil
 }
 
-func (r *Runner) orgRadiusSecret(ctx context.Context, orgID uuid.UUID) string {
-	// Prefer dual-store FreeRADIUS nas.secret (same value MikroTik uses).
+func (r *Runner) packetSecret(ctx context.Context) string {
+	if r.radiusSecret != "" {
+		return r.radiusSecret
+	}
 	var secret string
 	err := r.pool.QueryRow(ctx, `
-		SELECT secret FROM nas WHERE org_id = $1 ORDER BY id DESC LIMIT 1
-	`, orgID).Scan(&secret)
+		SELECT secret FROM nas WHERE nasname = '0.0.0.0/0' ORDER BY id DESC LIMIT 1
+	`).Scan(&secret)
 	if err == nil && secret != "" {
 		return secret
 	}
@@ -312,6 +391,23 @@ func (r *Runner) sweepExpiredEntitlements(ctx context.Context) (int, error) {
 		n++
 	}
 	return n, rows.Err()
+}
+
+// closeStaleAcct closes open radacct rows with no interim for 4+ minutes
+// so Simultaneous-Use does not reject the next login.
+func (r *Runner) closeStaleAcct(ctx context.Context) (int, error) {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE radacct
+		SET acctstoptime = NOW(),
+		    acctsessiontime = COALESCE(acctsessiontime, EXTRACT(EPOCH FROM (NOW() - acctstarttime))::bigint),
+		    acctterminatecause = 'Stale-Session'
+		WHERE acctstoptime IS NULL
+		  AND COALESCE(acctupdatetime, acctstarttime) < NOW() - interval '4 minutes'
+	`)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 func (r *Runner) handleSMS(ctx context.Context, id, orgID uuid.UUID, payload json.RawMessage) error {
@@ -386,6 +482,20 @@ func (r *Runner) syncAcct(ctx context.Context) error {
 		_, _ = r.pool.Exec(ctx, `UPDATE entitlements SET bytes_used = $2, updated_at = NOW() WHERE id = $1`, entID, bytes)
 		if sess != nil {
 			_, _ = r.pool.Exec(ctx, `UPDATE session_bindings SET acct_session_id = $2, updated_at = NOW() WHERE entitlement_id = $1`, entID, *sess)
+		}
+		// MAC is a session binding only (ADR 0006) — never a radcheck pin.
+		if user != "" {
+			_, _ = r.pool.Exec(ctx, `
+				UPDATE session_bindings sb
+				SET mac_address = NULLIF(replace(ra.callingstationid, '-', ':'), '')::macaddr,
+				    updated_at = NOW()
+				FROM radacct ra
+				WHERE sb.entitlement_id = $1
+				  AND sb.mac_address IS NULL
+				  AND ra.username = sb.radius_username
+				  AND ra.callingstationid IS NOT NULL
+				  AND btrim(ra.callingstationid) <> ''
+			`, entID)
 		}
 		var limit *int64
 		_ = r.pool.QueryRow(ctx, `SELECT bytes_limit FROM entitlements WHERE id = $1`, entID).Scan(&limit)

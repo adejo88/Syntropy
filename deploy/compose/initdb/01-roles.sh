@@ -1,26 +1,48 @@
 #!/bin/bash
+# First-boot only (empty volume). Ongoing password sync: ../pg-sync-roles.sh
 set -euo pipefail
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
-  DO \$\$
-  BEGIN
-    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'syntropy_migrate') THEN
-      CREATE ROLE syntropy_migrate LOGIN PASSWORD 'syntropy_migrate_dev';
-    END IF;
-    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'syntropy_app') THEN
-      CREATE ROLE syntropy_app LOGIN PASSWORD 'syntropy_app_dev';
-    END IF;
-  END
-  \$\$;
 
-  GRANT ALL PRIVILEGES ON DATABASE syntropy TO syntropy_migrate;
-  GRANT CONNECT ON DATABASE syntropy TO syntropy_app;
+APP_USER="${POSTGRES_APP_USER:-syntropy_app}"
+MIG_USER="${POSTGRES_MIGRATE_USER:-syntropy_migrate}"
+APP_PASSWORD="${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}"
+MIG_PASSWORD="${POSTGRES_MIGRATE_PASSWORD:?POSTGRES_MIGRATE_PASSWORD is required}"
 
-  \c syntropy
+case "$APP_USER" in
+  *[!a-zA-Z0-9_]* | "" ) echo "invalid POSTGRES_APP_USER" >&2; exit 1 ;;
+esac
+case "$MIG_USER" in
+  *[!a-zA-Z0-9_]* | "" ) echo "invalid POSTGRES_MIGRATE_USER" >&2; exit 1 ;;
+esac
 
-  GRANT ALL ON SCHEMA public TO syntropy_migrate;
-  ALTER DEFAULT PRIVILEGES FOR ROLE syntropy_migrate IN SCHEMA public
-    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO syntropy_app;
-  ALTER DEFAULT PRIVILEGES FOR ROLE syntropy_migrate IN SCHEMA public
-    GRANT USAGE, SELECT ON SEQUENCES TO syntropy_app;
-  GRANT USAGE ON SCHEMA public TO syntropy_app;
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+  -v app_user="$APP_USER" \
+  -v mig_user="$MIG_USER" \
+  -v app_password="$APP_PASSWORD" \
+  -v mig_password="$MIG_PASSWORD" <<'EOSQL'
+SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'app_user', :'app_password')
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'app_user')
+\gexec
+
+SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'mig_user', :'mig_password')
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'mig_user')
+\gexec
+
+SELECT format('GRANT ALL PRIVILEGES ON DATABASE %I TO %I', current_database(), :'mig_user')
+\gexec
+SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'app_user')
+\gexec
+
+GRANT ALL ON SCHEMA public TO CURRENT_USER;
+SELECT format('GRANT ALL ON SCHEMA public TO %I', :'mig_user')
+\gexec
+SELECT format('GRANT USAGE ON SCHEMA public TO %I', :'app_user')
+\gexec
+SELECT format(
+  'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I',
+  :'mig_user', :'app_user')
+\gexec
+SELECT format(
+  'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %I',
+  :'mig_user', :'app_user')
+\gexec
 EOSQL

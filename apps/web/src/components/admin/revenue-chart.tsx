@@ -48,7 +48,9 @@ export function RevenueChart({ token }: { token: string }) {
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    if (isMobile) setTimeRange("7d");
+    if (!isMobile) return;
+    const t = window.setTimeout(() => setTimeRange("7d"), 0);
+    return () => window.clearTimeout(t);
   }, [isMobile]);
 
   React.useEffect(() => {

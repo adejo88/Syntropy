@@ -32,13 +32,15 @@ Core workers write `e_<uuid>` rows into `radcheck` (Cleartext-Password).
 | SQL `nas` table (`read_clients = yes`) | **Production** MikroTik clients |
 | `clients.conf` localhost + docker_net | Lab/`radtest` only |
 
-On router bootstrap, Core dual-stores:
+On router bootstrap, Core writes **one** catch-all client:
 
 | Column | Value |
 | :--- | :--- |
 | `nasname` | **`0.0.0.0/0`** (match any source IP — required for CGNAT) |
-| `shortname` | MikroTik NAS-Identifier (`syn-…`) |
-| `secret` | Org RADIUS secret (same string as MikroTik `/radius secret=`) |
+| `shortname` | `syntropy-cgnat` |
+| `secret` | `SYNTROPY_RADIUS_SECRET` (same string as MikroTik `/radius secret=`) |
+
+Tenant isolation is **not** a second catch-all secret (RFC 2865 selects the secret by source IP; only one `0.0.0.0/0` can win). Isolation is `NAS-Identifier` as a radcheck item (`==` the router’s `syn-…` id).
 
 **Never** put NAS-Identifier in `nasname` — FreeRADIUS matches **source IP**, not NAS-ID.  
 **Never** ship a world-open `clients.conf` client with secret `testing123` — it steals all packets and drops MikroTik AAA with “Shared secret is incorrect”.
@@ -67,6 +69,6 @@ docker logs -f syntropy-radius
 | `SYNTROPY_RADIUS_DB_PORT` | `5432` |
 | `SYNTROPY_RADIUS_DB_NAME` | `syntropy` |
 | `SYNTROPY_RADIUS_DB_USER` | `syntropy_app` |
-| `SYNTROPY_RADIUS_DB_PASSWORD` | `syntropy_app_dev` |
+| `SYNTROPY_RADIUS_DB_PASSWORD` | (required; compose has no default) |
 
 Do not commit live secrets.

@@ -17,7 +17,11 @@ import {
   formatNaira,
   newIdempotencyKey,
 } from "@/lib/api";
-import { openVoucherPrintWindow } from "@/lib/voucher-print";
+import {
+  openVoucherPrintWindow,
+  type PrintLayout,
+} from "@/lib/voucher-print";
+import { issueVoucherBatchSchema } from "@/lib/validation/voucher";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -28,26 +32,20 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import { createDataTableColumns } from "@/components/data-table/features";
 
 type Pkg = {
   id: string;
@@ -69,9 +67,13 @@ type VoucherRow = {
   expires_at?: string | null;
   redeemed_at?: string | null;
   created_at: string;
+  batch_id?: string | null;
+  reprintable?: boolean;
 };
 
 type Issued = { id: string; code: string; code_hint: string; price_kobo: number };
+
+const cols = createDataTableColumns<VoucherRow>();
 
 export default function AdminVouchersPage() {
   const { token, logout } = useAdminSession();
@@ -84,14 +86,20 @@ export default function AdminVouchersPage() {
   const [qty, setQty] = useState(10);
   const [issuing, setIssuing] = useState(false);
   const [lastIssued, setLastIssued] = useState<Issued[]>([]);
-  const [filter, setFilter] = useState("");
+  const [printOpen, setPrintOpen] = useState(false);
+  const [printLayout, setPrintLayout] = useState<PrintLayout>("a4-2x4");
+  const [printPrice, setPrintPrice] = useState(true);
+  const [printBarcode, setPrintBarcode] = useState(true);
+  const [printCopies, setPrintCopies] = useState(1);
+  const [printQueue, setPrintQueue] = useState<Issued[]>([]);
+  const [reprinting, setReprinting] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const [vRes, pRes] = await Promise.all([
-        authFetch(`/v1/vouchers${filter ? `?status=${filter}` : ""}`, token),
+        authFetch("/v1/vouchers", token),
         authFetch("/v1/packages", token),
       ]);
       if (vRes.ok) {
@@ -103,15 +111,18 @@ export default function AdminVouchersPage() {
       if (pRes.ok) {
         const body = await pRes.json();
         const list = (body.items ?? body ?? []) as Pkg[];
-        setPackages(list.filter((p) => p.active !== false));
-        if (!pkgId && list[0]) setPkgId(list[0].id);
+        setPackages(list);
+        if (!pkgId && list[0]) {
+          const firstActive = list.find((p) => p.active !== false);
+          setPkgId((firstActive ?? list[0]).id);
+        }
       }
     } catch {
       setError("Network error");
     } finally {
       setLoading(false);
     }
-  }, [token, filter, pkgId]);
+  }, [token, pkgId]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 0);
@@ -119,8 +130,12 @@ export default function AdminVouchersPage() {
   }, [load]);
 
   async function issue() {
-    if (!pkgId) {
-      toast.error("Select a package");
+    const parsed = issueVoucherBatchSchema.safeParse({
+      package_id: pkgId,
+      quantity: qty,
+    });
+    if (!parsed.success) {
+      toast.error(parsed.error.issues[0]?.message ?? "Select a package");
       return;
     }
     setIssuing(true);
@@ -135,15 +150,25 @@ export default function AdminVouchersPage() {
         }),
       });
       if (!res.ok) {
-        const t = await res.text();
-        toast.error(t || "Issue failed");
+        let msg = "Could not generate vouchers";
+        try {
+          const j = (await res.json()) as {
+            error?: { message?: string; code?: string };
+          };
+          msg = j.error?.message || msg;
+        } catch {
+          /* keep */
+        }
+        toast.error(msg);
         return;
       }
       const body = await res.json();
       const codes = (body.vouchers ?? []) as Issued[];
       setLastIssued(codes);
+      setPrintQueue(codes);
       toast.success(`Issued ${codes.length} vouchers`);
       setOpen(false);
+      setPrintOpen(true);
       void load();
     } catch {
       toast.error("Issue failed");
@@ -152,21 +177,71 @@ export default function AdminVouchersPage() {
     }
   }
 
-  function printLast() {
-    if (lastIssued.length === 0) {
-      toast.message("Issue a batch first to print full codes");
+  function runPrint(codes: Issued[]) {
+    if (codes.length === 0) {
+      toast.message("No full codes to print");
       return;
     }
     const pkg = packages.find((p) => p.id === pkgId);
     openVoucherPrintWindow(
-      lastIssued.map((c) => ({
+      codes.map((c) => ({
         code: c.code,
         price_kobo: c.price_kobo,
         package_name: pkg?.name,
         duration_label: pkg ? formatDuration(pkg.duration_sec) : undefined,
         expires_label: "90 days from issue",
       })),
+      {
+        layout: printLayout,
+        showPrice: printPrice,
+        showBarcode: printBarcode,
+        copies: printCopies,
+      },
     );
+  }
+
+  function printLast() {
+    if (lastIssued.length === 0) {
+      toast.message("Issue a batch first, or reprint unused from the table");
+      return;
+    }
+    setPrintQueue(lastIssued);
+    setPrintOpen(true);
+  }
+
+  async function reprintBatch(batchId: string) {
+    setReprinting(batchId);
+    try {
+      const res = await authFetch(`/v1/voucher-batches/${batchId}/print`, token);
+      if (!res.ok) {
+        toast.error("Could not load codes for reprint");
+        return;
+      }
+      const body = await res.json();
+      const codes = ((body.items ?? []) as Array<{
+        code?: string;
+        code_hint: string;
+        price_kobo: number;
+        id: string;
+      }>)
+        .filter((r) => r.code)
+        .map((r) => ({
+          id: r.id,
+          code: r.code as string,
+          code_hint: r.code_hint,
+          price_kobo: r.price_kobo,
+        }));
+      if (codes.length === 0) {
+        toast.message(
+          "This batch is not reprintable. Codes issued before encryption cannot be recovered — void and generate a new batch.",
+        );
+        return;
+      }
+      setPrintQueue(codes);
+      setPrintOpen(true);
+    } finally {
+      setReprinting(null);
+    }
   }
 
   function statusBadge(s: string) {
@@ -244,88 +319,140 @@ export default function AdminVouchersPage() {
           </Card>
         )}
 
-        <div className="flex flex-wrap gap-2">
-          {["", "unused", "redeemed", "expired", "void"].map((s) => (
-            <Button
-              key={s || "all"}
-              type="button"
-              size="sm"
-              variant={filter === s ? "default" : "outline"}
-              onClick={() => setFilter(s)}
-            >
-              {s || "All"}
-            </Button>
-          ))}
-        </div>
-
         <Card size="sm">
-          <CardContent className="pt-4">
-            {loading ? (
-              <Skeleton className="h-40 w-full" />
-            ) : items.length === 0 ? (
-              <div className="py-12 text-center">
-                <Ticket className="mx-auto size-8 text-muted-foreground/50" />
-                <p className="mt-3 text-sm font-medium">No vouchers yet</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Generate a batch from an active package.
-                </p>
-              </div>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Code</TableHead>
-                    <TableHead>Plan</TableHead>
-                    <TableHead>Price</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Expires</TableHead>
-                    <TableHead className="text-right">Created</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((v) => (
-                    <TableRow key={v.id}>
-                      <TableCell className="font-mono text-xs font-semibold">
-                        {v.code_hint}
-                      </TableCell>
-                      <TableCell className="text-sm">
-                        {v.package_name || "—"}
-                        {v.duration_sec ? (
-                          <span className="ml-1 text-xs text-muted-foreground">
-                            · {formatDuration(v.duration_sec)}
-                          </span>
-                        ) : null}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {formatNaira(v.price_kobo)}
-                      </TableCell>
-                      <TableCell>{statusBadge(v.status)}</TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {v.expires_at
-                          ? new Date(v.expires_at).toLocaleDateString()
-                          : "—"}
-                      </TableCell>
-                      <TableCell className="text-right text-xs text-muted-foreground">
-                        {new Date(v.created_at).toLocaleString()}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+          <CardHeader>
+            <CardTitle className="normal-case tracking-tight text-base flex items-center gap-2">
+              <Ticket className="size-4 text-primary" />
+              Vouchers ({items.length})
+            </CardTitle>
+            <CardDescription>
+              Search and filter inventory. Full codes appear only at print time.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <DataTable
+              columns={cols.columns([
+                cols.accessor("code_hint", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Code" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs font-semibold">
+                      {row.original.code_hint}
+                    </span>
+                  ),
+                }),
+                cols.accessor("package_name", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Plan" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="text-sm">
+                      {row.original.package_name || "—"}
+                      {row.original.duration_sec ? (
+                        <span className="ml-1 text-xs text-muted-foreground">
+                          · {formatDuration(row.original.duration_sec)}
+                        </span>
+                      ) : null}
+                    </span>
+                  ),
+                }),
+                cols.accessor("price_kobo", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Price" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs">
+                      {formatNaira(row.original.price_kobo)}
+                    </span>
+                  ),
+                }),
+                cols.accessor("status", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Status" />
+                  ),
+                  cell: ({ row }) => statusBadge(row.original.status),
+                }),
+                cols.accessor("expires_at", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Expires" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="text-xs text-muted-foreground">
+                      {row.original.expires_at
+                        ? new Date(row.original.expires_at).toLocaleDateString()
+                        : "—"}
+                    </span>
+                  ),
+                }),
+                cols.accessor("created_at", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Created" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="text-xs text-muted-foreground">
+                      {new Date(row.original.created_at).toLocaleString()}
+                    </span>
+                  ),
+                }),
+                cols.display({
+                  id: "reprint",
+                  header: () => <span className="sr-only">Reprint</span>,
+                  enableSorting: false,
+                  cell: ({ row }) =>
+                    row.original.status === "unused" && row.original.batch_id ? (
+                      row.original.reprintable ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={reprinting === row.original.batch_id}
+                          onClick={() => void reprintBatch(row.original.batch_id!)}
+                        >
+                          <Printer className="size-3.5" />
+                          Reprint
+                        </Button>
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground">
+                          Not reprintable
+                        </span>
+                      )
+                    ) : null,
+                }),
+              ])}
+              data={items}
+              loading={loading && items.length === 0}
+              searchKeys={["code_hint", "package_name", "status"]}
+              searchPlaceholder="Search code, plan, status…"
+              facets={[
+                {
+                  columnId: "status",
+                  title: "Status",
+                  options: [
+                    { label: "Unused", value: "unused" },
+                    { label: "Redeemed", value: "redeemed" },
+                    { label: "Expired", value: "expired" },
+                    { label: "Void", value: "void" },
+                  ],
+                },
+              ]}
+              getRowId={(v) => v.id}
+              emptyMessage="No vouchers yet. Generate a batch from an active package."
+            />
           </CardContent>
         </Card>
       </div>
 
-      <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent className="sm:max-w-md">
-          <SheetHeader>
-            <SheetTitle>Generate vouchers</SheetTitle>
-            <SheetDescription>
-              Creates unused codes for this organization (no agent float debit).
-            </SheetDescription>
-          </SheetHeader>
-          <div className="mt-6 space-y-4 px-1">
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Generate vouchers</DialogTitle>
+            <DialogDescription>
+              Creates unused codes. Print immediately — you can reprint unused
+              codes later.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
             <div className="space-y-2">
               <Label>Package</Label>
               <select
@@ -337,6 +464,7 @@ export default function AdminVouchersPage() {
                   <option key={p.id} value={p.id}>
                     {p.name} · {formatNaira(p.price_kobo)} ·{" "}
                     {formatDuration(p.duration_sec)}
+                    {p.active === false ? " · unpublished" : ""}
                   </option>
                 ))}
               </select>
@@ -353,7 +481,7 @@ export default function AdminVouchersPage() {
               />
             </div>
           </div>
-          <SheetFooter className="mt-6">
+          <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
               Cancel
             </Button>
@@ -365,9 +493,77 @@ export default function AdminVouchersPage() {
               )}
               Issue
             </Button>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={printOpen} onOpenChange={setPrintOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Print vouchers</DialogTitle>
+            <DialogDescription>
+              {printQueue.length} unused code{printQueue.length === 1 ? "" : "s"}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-2">
+              <Label>Layout</Label>
+              <select
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                value={printLayout}
+                onChange={(e) => setPrintLayout(e.target.value as PrintLayout)}
+              >
+                <option value="a4-2x4">A4 · large cards</option>
+                <option value="a4-3x3">A4 · dense grid</option>
+                <option value="roll-58">58mm thermal</option>
+                <option value="roll-80">80mm thermal</option>
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={printPrice}
+                onChange={(e) => setPrintPrice(e.target.checked)}
+              />
+              Show price
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={printBarcode}
+                onChange={(e) => setPrintBarcode(e.target.checked)}
+              />
+              Show barcode
+            </label>
+            <div className="space-y-2">
+              <Label htmlFor="copies">Copies</Label>
+              <Input
+                id="copies"
+                type="number"
+                min={1}
+                max={5}
+                value={printCopies}
+                onChange={(e) => setPrintCopies(Number(e.target.value) || 1)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setPrintOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                runPrint(printQueue);
+                setPrintOpen(false);
+              }}
+            >
+              <Printer className="size-4" />
+              Print
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </AdminShell>
   );
 }

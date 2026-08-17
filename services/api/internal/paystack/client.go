@@ -10,13 +10,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-// Client talks to Paystack Initialize API (or mock).
+// Client talks to Paystack Initialize / Verify APIs (or mock).
 type Client struct {
 	base string
 	http *http.Client
@@ -31,6 +32,9 @@ func NewClient(mock bool) *Client {
 		mock: mock,
 	}
 }
+
+// Mock reports whether network calls are skipped.
+func (c *Client) Mock() bool { return c.mock }
 
 // InitRequest is initialize transaction body.
 type InitRequest struct {
@@ -48,6 +52,17 @@ type InitResponse struct {
 	Reference        string
 }
 
+// VerifyResponse is a successful GET /transaction/verify/:reference.
+type VerifyResponse struct {
+	Paid      bool
+	Amount    int64
+	Channel   string
+	ID        int64
+	Reference string
+	Status    string
+	Raw       []byte
+}
+
 // Initialize creates a checkout session using tenant secret key.
 func (c *Client) Initialize(ctx context.Context, secretKey string, req InitRequest) (InitResponse, error) {
 	if c.mock {
@@ -57,11 +72,17 @@ func (c *Client) Initialize(ctx context.Context, secretKey string, req InitReque
 			Reference:        req.Reference,
 		}, nil
 	}
+	if secretKey == "" {
+		return InitResponse{}, fmt.Errorf("paystack secret key is required")
+	}
 	body := map[string]any{
 		"email":     req.Email,
 		"amount":    req.Amount,
 		"reference": req.Reference,
 		"currency":  "NGN",
+		// Hosted checkout shows only these methods. Test and live use the
+		// same picker; test cards/USSD are Paystack sandbox, not a different UI.
+		"channels": []string{"card", "bank", "ussd", "bank_transfer", "qr"},
 	}
 	if req.Callback != "" {
 		body["callback_url"] = req.Callback
@@ -81,13 +102,14 @@ func (c *Client) Initialize(ctx context.Context, secretKey string, req InitReque
 		return InitResponse{}, err
 	}
 	defer res.Body.Close()
-	raw, _ := io.ReadAll(res.Body)
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode >= 300 {
-		return InitResponse{}, fmt.Errorf("paystack initialize: %s", string(raw))
+		return InitResponse{}, fmt.Errorf("paystack initialize %d: %s", res.StatusCode, truncate(raw, 400))
 	}
 	var parsed struct {
-		Status bool `json:"status"`
-		Data   struct {
+		Status  bool   `json:"status"`
+		Message string `json:"message"`
+		Data    struct {
 			AuthorizationURL string `json:"authorization_url"`
 			AccessCode       string `json:"access_code"`
 			Reference        string `json:"reference"`
@@ -96,24 +118,82 @@ func (c *Client) Initialize(ctx context.Context, secretKey string, req InitReque
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return InitResponse{}, err
 	}
+	if !parsed.Status || parsed.Data.AuthorizationURL == "" {
+		return InitResponse{}, fmt.Errorf("paystack initialize: %s", firstNonEmpty(parsed.Message, "authorization_url missing"))
+	}
 	return InitResponse{
 		AuthorizationURL: parsed.Data.AuthorizationURL,
 		AccessCode:       parsed.Data.AccessCode,
-		Reference:        parsed.Data.Reference,
+		Reference:        firstNonEmpty(parsed.Data.Reference, req.Reference),
 	}, nil
 }
 
-// NewReference builds a unique Paystack reference.
+// Verify confirms a transaction server-side. Never trust the browser redirect.
+func (c *Client) Verify(ctx context.Context, secretKey, reference string) (VerifyResponse, error) {
+	if c.mock {
+		return VerifyResponse{
+			Paid: true, Reference: reference, ID: 1, Status: "success",
+		}, nil
+	}
+	if secretKey == "" || reference == "" {
+		return VerifyResponse{}, fmt.Errorf("paystack verify: secret and reference required")
+	}
+	u := c.base + "/transaction/verify/" + url.PathEscape(reference)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return VerifyResponse{}, err
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+secretKey)
+	res, err := c.http.Do(httpReq)
+	if err != nil {
+		return VerifyResponse{}, err
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode >= 300 {
+		return VerifyResponse{}, fmt.Errorf("paystack verify %d: %s", res.StatusCode, truncate(raw, 400))
+	}
+	var parsed struct {
+		Status bool `json:"status"`
+		Data   struct {
+			Status    string `json:"status"`
+			Amount    int64  `json:"amount"`
+			Channel   string `json:"channel"`
+			ID        int64  `json:"id"`
+			Reference string `json:"reference"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return VerifyResponse{}, err
+	}
+	if !parsed.Status {
+		return VerifyResponse{Raw: raw, Reference: reference}, nil
+	}
+	return VerifyResponse{
+		Paid:      strings.EqualFold(parsed.Data.Status, "success"),
+		Amount:    parsed.Data.Amount,
+		Channel:   parsed.Data.Channel,
+		ID:        parsed.Data.ID,
+		Reference: firstNonEmpty(parsed.Data.Reference, reference),
+		Status:    parsed.Data.Status,
+		Raw:       raw,
+	}, nil
+}
+
+// NewReference builds a unique Paystack reference (alphanumeric + underscore).
 func NewReference() string {
 	return "syn_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 }
 
-// VerifyHMAC checks x-paystack-signature header (HMAC-SHA512 of body).
+// VerifyHMAC checks x-paystack-signature (HMAC-SHA512 of the raw body).
 func VerifyHMAC(secret string, body []byte, signature string) bool {
+	if secret == "" || signature == "" {
+		return false
+	}
 	mac := hmac.New(sha512.New, []byte(secret))
 	_, _ = mac.Write(body)
 	expected := hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(expected), []byte(signature))
+	return hmac.Equal([]byte(strings.ToLower(expected)), []byte(strings.ToLower(signature)))
 }
 
 // SignHMAC creates signature for tests.
@@ -121,4 +201,19 @@ func SignHMAC(secret string, body []byte) string {
 	mac := hmac.New(sha512.New, []byte(secret))
 	_, _ = mac.Write(body)
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func truncate(b []byte, n int) string {
+	s := string(b)
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
 }

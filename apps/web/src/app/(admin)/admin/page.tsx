@@ -1,17 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAdminSession } from "@/components/admin/use-admin-session";
-import { CreateSiteSheet } from "@/components/admin/create-site-sheet";
-import { CreateRouterSheet } from "@/components/admin/create-router-sheet";
-import { CreatePackageSheet } from "@/components/admin/create-package-sheet";
-import { CreateExpenseSheet } from "@/components/admin/create-expense-sheet";
-import {
-  RouterFleetCard,
-  type FleetRouterRow,
-} from "@/components/admin/router-fleet-card";
+
 import {
   SectionCards,
   type OverviewTelemetry,
@@ -22,9 +14,7 @@ import {
   fetchRouterStatuses,
   formatNaira,
   type Router,
-  type Site,
 } from "@/lib/api";
-import { buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { cn } from "@/lib/utils";
@@ -126,26 +116,26 @@ const paymentColumns = paymentCols.columns([
 export default function AdminHome() {
   const { token, logout } = useAdminSession();
   const [telemetry, setTelemetry] = useState<OverviewTelemetry | null>(null);
-  const [fleet, setFleet] = useState<FleetRouterRow[]>([]);
   const [payments, setPayments] = useState<RecentPayment[]>([]);
-  const [sites, setSites] = useState<Site[]>([]);
   const [orgName, setOrgName] = useState<string>("Lab WISP");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const paymentsLoaded = useRef(false);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
-      const [orgRes, pnlRes, routersRes, sitesRes, agentsRes, entRes, payRes] =
+      const [orgRes, pnlRes, routersRes, agentsRes, aaaRes, payRes] =
         await Promise.all([
           authFetch("/v1/orgs/me", token),
           authFetch("/v1/reports/pnl", token),
           authFetch("/v1/routers", token),
-          authFetch("/v1/sites", token),
           authFetch("/v1/agents", token),
-          authFetch("/v1/entitlements?status=active", token),
-          authFetch("/v1/payments/recent", token),
+          authFetch("/v1/aaa/overview", token),
+          paymentsLoaded.current
+            ? Promise.resolve(null)
+            : authFetch("/v1/payments/recent", token),
         ]);
 
       if (orgRes.ok) {
@@ -161,7 +151,6 @@ export default function AdminHome() {
 
       let rTotal = 0;
       let rOnline = 0;
-      let fleetRows: FleetRouterRow[] = [];
       if (routersRes.ok) {
         const rData = await routersRes.json();
         const items = (rData.items ?? rData ?? []) as Router[];
@@ -172,17 +161,7 @@ export default function AdminHome() {
             items.map((r) => r.id),
           );
           rOnline = [...statuses.values()].filter((s) => s.online).length;
-          fleetRows = items.map((router) => ({
-            router,
-            status: statuses.get(router.id) ?? null,
-          }));
         }
-      }
-      setFleet(fleetRows);
-
-      if (sitesRes.ok) {
-        const sData = await sitesRes.json();
-        setSites(sData.items ?? sData ?? []);
       }
 
       let floatKobo = 0;
@@ -197,14 +176,23 @@ export default function AdminHome() {
       }
 
       let activeEnts = 0;
-      if (entRes.ok) {
-        const eData = await entRes.json();
-        activeEnts = (eData.items ?? eData ?? []).length;
+      let provisioned = 0;
+      let accepts24h = 0;
+      let rejects24h = 0;
+      let asOf: string | undefined;
+      if (aaaRes.ok) {
+        const aaa = await aaaRes.json();
+        activeEnts = aaa.online_sessions ?? 0;
+        provisioned = aaa.provisioned_users ?? 0;
+        accepts24h = aaa.accepts_24h ?? 0;
+        rejects24h = aaa.rejects_24h ?? 0;
+        asOf = aaa.as_of;
       }
 
-      if (payRes.ok) {
+      if (payRes && payRes.ok) {
         const p = await payRes.json();
         setPayments(p.items ?? []);
+        paymentsLoaded.current = true;
       }
 
       setTelemetry({
@@ -213,17 +201,21 @@ export default function AdminHome() {
         routersTotal: rTotal,
         routersOnline: rOnline,
         agentFloatKobo: floatKobo,
+        provisionedUsers: provisioned,
+        accepts24h,
+        rejects24h,
+        asOf,
       });
     } catch {
       setError("Could not reach Syntropy Core API.");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [token]);
 
   useEffect(() => {
-    const t = window.setTimeout(() => void loadData(), 0);
-    const interval = setInterval(() => void loadData(), 5000);
+    const t = window.setTimeout(() => void loadData(false), 0);
+    const interval = setInterval(() => void loadData(true), 15000);
     return () => {
       window.clearTimeout(t);
       clearInterval(interval);
@@ -246,12 +238,6 @@ export default function AdminHome() {
 
         <SectionCards telemetry={telemetry} loading={loading} />
         <RevenueChart token={token} />
-        <RouterFleetCard
-          rows={fleet}
-          loading={loading && fleet.length === 0}
-          token={token}
-          onRefresh={() => void loadData()}
-        />
 
         <DataTable
           columns={paymentColumns}
@@ -282,30 +268,6 @@ export default function AdminHome() {
           ]}
           getRowId={(p) => p.id}
           emptyMessage="When customers buy plans on the captive portal, intents appear here."
-          toolbarExtra={
-            <div className="flex flex-wrap items-center gap-2">
-              <Link
-                href="/admin/entitlements"
-                className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
-              >
-                Subscribers
-              </Link>
-              <Link
-                href="/admin/vouchers"
-                className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
-              >
-                Vouchers
-              </Link>
-              <CreateSiteSheet token={token} onSuccess={() => void loadData()} />
-              <CreateRouterSheet
-                token={token}
-                sites={sites}
-                onSuccess={() => void loadData()}
-              />
-              <CreatePackageSheet token={token} onSuccess={() => void loadData()} />
-              <CreateExpenseSheet token={token} onSuccess={() => void loadData()} />
-            </div>
-          }
         />
       </div>
     </AdminShell>

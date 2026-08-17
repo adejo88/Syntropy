@@ -110,6 +110,41 @@ else
   rm -f "$TCP_SITE"
 fi
 
+# Simultaneous-Use in radcheck is a no-op unless session { sql } is live.
+DEFAULT_SITE="/etc/raddb/sites-enabled/default"
+if [ -f "$DEFAULT_SITE" ] && [ -w "$DEFAULT_SITE" ]; then
+  if grep -q '^session {' "$DEFAULT_SITE"; then
+    awk '
+      BEGIN { in_s=0 }
+      /^session \{/ { in_s=1; print; next }
+      in_s && /^}/ {
+        if (!saw) print "\tsql"
+        in_s=0
+      }
+      in_s && $0 ~ /^[ \t]*sql/ { saw=1 }
+      { print }
+    ' "$DEFAULT_SITE" > "${DEFAULT_SITE}.syn" && mv "${DEFAULT_SITE}.syn" "$DEFAULT_SITE"
+  else
+    printf '\nsession {\n\tsql\n}\n' >> "$DEFAULT_SITE"
+  fi
+  echo "syntropy-radius: session { sql } enabled for Simultaneous-Use" >&2
+fi
+
 echo "syntropy-radius: sql host=${DB_HOST} port=${DB_PORT} db=${DB_NAME} user=${DB_USER}" >&2
+
+# Never persist User-Password in radpostauth. Replace the whole xlat,
+# not %{User-Password} alone — that would leave %{***:-%{Chap-Password}}.
+for q in \
+  /etc/raddb/mods-config/sql/main/postgresql/queries.conf \
+  /etc/freeradius/3.0/mods-config/sql/main/postgresql/queries.conf
+do
+  if [ -f "$q" ] && [ -w "$q" ]; then
+    sed -i \
+      -e "s/'%{User-Password:-%{Chap-Password}}'/'***'/g" \
+      -e "s/'%{User-Password}'/'***'/g" \
+      "$q" || true
+    echo "syntropy-radius: redacted User-Password in $q" >&2
+  fi
+done
 
 exec "$@"

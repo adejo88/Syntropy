@@ -31,7 +31,7 @@ func TestRenderNetworkConfigRSC(t *testing.T) {
 		"hs-syntropy",
 		"syntropy-pppoe",
 		"ssid=\"HixNet WiFi\"",
-		"syntropy-antishare",
+		"syntropy-tether",
 		"syn-test",
 	} {
 		if !strings.Contains(rsc, want) {
@@ -40,6 +40,12 @@ func TestRenderNetworkConfigRSC(t *testing.T) {
 	}
 	if strings.Contains(rsc, "interface=ether1 comment=syntropy-hs-port") {
 		t.Fatal("WAN ether1 must not be added as bridge port")
+	}
+	if !strings.Contains(rsc, "security-profiles add name=syntropy-hs-open") {
+		t.Fatal("captive SSID must use a dedicated open profile")
+	}
+	if strings.Contains(rsc, "security-profiles set [find default] mode=none") {
+		t.Fatal("must not open the default wireless security profile")
 	}
 	if len(report) < 5 {
 		t.Fatalf("expected multi-item apply report, got %d", len(report))

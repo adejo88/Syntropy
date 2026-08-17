@@ -179,6 +179,15 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 	if !strings.Contains(rsc, "login-by=http-chap,http-pap,cookie,mac-cookie") {
 		t.Fatal("login-by must include http-chap and http-pap for Gate + RADIUS")
 	}
+	if !strings.Contains(rsc, "syntropy-tether-ttl1") || !strings.Contains(rsc, "new-ttl=set:1") {
+		t.Fatal("bootstrap must set TTL=1 toward clients (blocks Personal Hotspot)")
+	}
+	if !strings.Contains(rsc, "syntropy-tether-ttl63") || !strings.Contains(rsc, "syntropy-tether-drop") {
+		t.Fatal("bootstrap must emit TTL tethering drop (single-device)")
+	}
+	if !strings.Contains(rsc, "shared-users=1") {
+		t.Fatal("hotspot user profile must set shared-users=1")
+	}
 	// Hotspot DNS static is mandatory for CNA / dns-name
 	if !strings.Contains(rsc, "/ip dns static add name=") {
 		t.Fatal("must add static DNS for hotspot dns-name")

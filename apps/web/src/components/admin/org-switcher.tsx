@@ -36,14 +36,26 @@ export function OrgSwitcher({
     setLoading(true);
     try {
       const res = await authFetch("/v1/auth/memberships", token);
-      if (!res.ok) return;
+      if (!res.ok) {
+        toast.error("Could not load workspaces");
+        return;
+      }
       const body = await res.json();
       setItems(body.items ?? []);
       setCurrentOrgId(body.current_org_id ?? "");
+    } catch {
+      toast.error("Could not load workspaces");
     } finally {
       setLoading(false);
     }
   }, [token]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      void load();
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [load]);
 
   useEffect(() => {
     if (!open) return;
@@ -70,14 +82,17 @@ export function OrgSwitcher({
         return;
       }
       const body = await res.json();
-      if (body.access_token) {
-        setAdminToken(body.access_token);
-        toast.success(`Switched to ${body.member?.email ? "org" : "workspace"}`);
-        setOpen(false);
-        onSwitched?.();
-        // Hard refresh so all pages reload org-scoped data
-        window.location.reload();
+      if (!body.access_token) {
+        toast.error("Switch succeeded but no session token was returned");
+        return;
       }
+      setAdminToken(body.access_token);
+      const name =
+        items.find((i) => i.org_id === orgId)?.org_name || "workspace";
+      toast.success(`Switched to ${name}`);
+      setOpen(false);
+      onSwitched?.();
+      window.location.assign("/admin");
     } catch {
       toast.error("Network error switching org");
     } finally {
@@ -89,37 +104,39 @@ export function OrgSwitcher({
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="max-w-[11rem] truncate"
-          title="Switch organization"
-        >
-          <Building2 className="size-3.5 shrink-0" />
-          <span className="truncate text-xs">
-            {current?.org_name || "Workspace"}
-          </span>
-          <ChevronsUpDown className="size-3.5 shrink-0 opacity-60" />
-        </Button>
+      <SheetTrigger
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-w-[14rem] truncate"
+          />
+        }
+        title="Switch workspace"
+      >
+        <Building2 className="size-3.5 shrink-0" />
+        <span className="truncate text-xs">
+          {current?.org_name || (loading ? "Loading…" : "Workspace")}
+        </span>
+        <ChevronsUpDown className="size-3.5 shrink-0 opacity-60" />
       </SheetTrigger>
       <SheetContent side="right" className="w-full sm:max-w-sm p-6">
         <SheetHeader className="text-left p-0 mb-4">
           <SheetTitle className="normal-case tracking-tight">
-            Organizations
+            Workspaces
           </SheetTitle>
           <SheetDescription>
-            Switch the active business entity for this login.
+            Switch the active organization for this login.
           </SheetDescription>
         </SheetHeader>
 
-        {loading ? (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground py-8">
+        {loading && items.length === 0 ? (
+          <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
             <Loader2 className="size-4 animate-spin" /> Loading…
           </div>
         ) : items.length === 0 ? (
-          <p className="text-sm text-muted-foreground py-6">
+          <p className="py-6 text-sm text-muted-foreground">
             No organization memberships found.
           </p>
         ) : (
@@ -132,16 +149,16 @@ export function OrgSwitcher({
                     type="button"
                     disabled={switching === m.org_id}
                     onClick={() => void switchTo(m.org_id)}
-                    className="w-full flex items-center justify-between gap-2 rounded-none border border-border bg-card/40 px-3 py-3 text-left text-sm hover:bg-sidebar-accent/60 transition-colors"
+                    className="flex w-full items-center justify-between gap-2 rounded-none border border-border bg-card/40 px-3 py-3 text-left text-sm transition-colors hover:bg-sidebar-accent/60"
                   >
                     <div className="min-w-0">
-                      <p className="font-medium truncate">{m.org_name}</p>
-                      <p className="text-[10px] text-muted-foreground font-mono truncate">
+                      <p className="truncate font-medium">{m.org_name}</p>
+                      <p className="truncate font-mono text-[10px] text-muted-foreground">
                         {m.org_id.slice(0, 8)}…
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Badge variant="outline" className="uppercase text-[10px]">
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Badge variant="outline" className="text-[10px] uppercase">
                         {m.role}
                       </Badge>
                       {active ? (

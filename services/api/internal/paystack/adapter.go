@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 )
@@ -21,8 +20,7 @@ func NewAdapter(c *Client) *Adapter { return &Adapter{c: c} }
 func (a *Adapter) Provider() string { return gateway.Paystack }
 
 func (a *Adapter) Initialize(ctx context.Context, creds gateway.Credentials, req gateway.InitRequest) (gateway.InitResult, error) {
-	secret := creds.SecretKey
-	init, err := a.c.Initialize(ctx, secret, InitRequest{
+	init, err := a.c.Initialize(ctx, creds.SecretKey, InitRequest{
 		Email:     req.Email,
 		Amount:    req.AmountKobo,
 		Reference: req.Reference,
@@ -40,46 +38,30 @@ func (a *Adapter) Initialize(ctx context.Context, creds gateway.Credentials, req
 }
 
 func (a *Adapter) Verify(ctx context.Context, creds gateway.Credentials, providerRef string) (gateway.VerifyResult, error) {
-	if a.c.mock {
-		return gateway.VerifyResult{Paid: true, ProviderReference: providerRef, ProviderTxID: "mock-ps-" + providerRef}, nil
-	}
-	// Minimal verify via Paystack API
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, a.c.base+"/transaction/verify/"+providerRef, nil)
+	out, err := a.c.Verify(ctx, creds.SecretKey, providerRef)
 	if err != nil {
-		return gateway.VerifyResult{}, err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+creds.SecretKey)
-	res, err := a.c.http.Do(httpReq)
-	if err != nil {
-		return gateway.VerifyResult{}, err
-	}
-	defer res.Body.Close()
-	var out struct {
-		Data struct {
-			Status  string `json:"status"`
-			Amount  int64  `json:"amount"`
-			Channel string `json:"channel"`
-			ID      int64  `json:"id"`
-			Reference string `json:"reference"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
 		return gateway.VerifyResult{}, err
 	}
 	return gateway.VerifyResult{
-		Paid:              strings.EqualFold(out.Data.Status, "success"),
-		AmountKobo:        out.Data.Amount,
-		Channel:           out.Data.Channel,
-		ProviderTxID:      fmt.Sprintf("%d", out.Data.ID),
-		ProviderReference: firstNonEmpty(out.Data.Reference, providerRef),
+		Paid:              out.Paid,
+		AmountKobo:        out.Amount,
+		Channel:           out.Channel,
+		ProviderTxID:      fmt.Sprintf("%d", out.ID),
+		ProviderReference: firstNonEmpty(out.Reference, providerRef),
+		Raw:               out.Raw,
 	}, nil
 }
 
 func (a *Adapter) ParseWebhook(ctx context.Context, creds gateway.Credentials, headers http.Header, body []byte) (gateway.WebhookEvent, error) {
 	_ = ctx
 	sig := headers.Get("x-paystack-signature")
-	if !a.c.mock && !VerifyHMAC(creds.SecretKey, body, sig) {
-		return gateway.WebhookEvent{}, fmt.Errorf("invalid paystack signature")
+	if sig == "" {
+		sig = headers.Get("X-Paystack-Signature")
+	}
+	if !a.c.mock {
+		if sig == "" || !VerifyHMAC(creds.SecretKey, body, sig) {
+			return gateway.WebhookEvent{}, fmt.Errorf("invalid paystack signature")
+		}
 	}
 	var evt struct {
 		Event string `json:"event"`
@@ -100,8 +82,10 @@ func (a *Adapter) ParseWebhook(ctx context.Context, creds gateway.Credentials, h
 		if evt.Data.Status == "success" || evt.Data.Status == "" {
 			kind = "paid"
 		}
-	case "charge.refunded", "refund.processed", "charge.dispute.create", "charge.dispute.remind":
+	case "charge.refunded", "refund.processed":
 		kind = "refund"
+	case "charge.dispute.create", "charge.dispute.remind":
+		kind = "dispute"
 	}
 	return gateway.WebhookEvent{
 		Kind:              kind,
@@ -111,11 +95,4 @@ func (a *Adapter) ParseWebhook(ctx context.Context, creds gateway.Credentials, h
 		Channel:           evt.Data.Channel,
 		Raw:               body,
 	}, nil
-}
-
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }

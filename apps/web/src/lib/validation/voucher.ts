@@ -11,7 +11,7 @@ export const redeemVoucherSchema = z.object({
   code: z
     .string()
     .trim()
-    .transform((s) => s.replace(/\s+/g, "").toUpperCase())
+    .transform((s) => s.replace(/[\s-]+/g, "").toUpperCase())
     .pipe(z.string().min(4, "Enter your voucher code")),
 });
 

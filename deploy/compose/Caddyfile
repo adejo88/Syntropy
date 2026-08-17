@@ -56,6 +56,12 @@
 	handle /docs/* {
 		reverse_proxy api:8080
 	}
+	handle /openapi.yaml {
+		reverse_proxy api:8080
+	}
+	handle /openapi.json {
+		reverse_proxy api:8080
+	}
 	handle /openapi/* {
 		reverse_proxy api:8080
 	}

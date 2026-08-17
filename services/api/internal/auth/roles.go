@@ -24,3 +24,13 @@ func CanManageMembers(r Role) bool {
 func CanWriteOrg(r Role) bool {
 	return r == RoleOwner || r == RoleAdmin
 }
+
+// ParseInviteRole accepts only assignable member roles (not owner, not manager).
+func ParseInviteRole(raw string) (Role, bool) {
+	switch Role(raw) {
+	case RoleAdmin, RoleCashier, RoleViewer:
+		return Role(raw), true
+	default:
+		return "", false
+	}
+}

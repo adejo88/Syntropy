@@ -14,19 +14,24 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/agents"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
+	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
 var (
-	ErrNotFound     = errors.New("not found")
-	ErrConflict     = errors.New("conflict")
-	ErrInvalidInput = errors.New("invalid input")
-	ErrNoPaystack   = errors.New("paystack not configured")
-	ErrNoProvider   = errors.New("payment provider not configured")
+	ErrNotFound      = errors.New("not found")
+	ErrConflict      = errors.New("conflict")
+	ErrInvalidInput  = errors.New("invalid input")
+	ErrNoPaystack    = errors.New("paystack not configured")
+	ErrNoProvider    = errors.New("payment provider not configured")
+	ErrNotPaid       = errors.New("payment not confirmed by provider")
+	ErrPhoneRequired = errors.New("phone required")
+	ErrCheckout      = errors.New("checkout failed")
 )
 
 // Service creates payment intents and handles paid transitions.
@@ -38,6 +43,7 @@ type Service struct {
 	paystack *paystack.Client
 	gateways gateway.Registry
 	portal   string
+	vouchers *agents.Service
 }
 
 // NewService constructs payments Service.
@@ -51,6 +57,12 @@ func (s *Service) WithGateways(reg gateway.Registry) *Service {
 	return s
 }
 
+// WithVouchers enables pay-to-voucher fulfillment.
+func (s *Service) WithVouchers(a *agents.Service) *Service {
+	s.vouchers = a
+	return s
+}
+
 // CreateIntentRequest is portal intent create.
 type CreateIntentRequest struct {
 	PackageID         uuid.UUID
@@ -61,6 +73,8 @@ type CreateIntentRequest struct {
 	Email             string
 	MacAddress        string
 	ClientIP          string
+	LinkLogin         string
+	Fulfillment       string // session | voucher
 	IdempotencyKey    string
 }
 
@@ -82,6 +96,10 @@ type IntentView struct {
 	HotspotLogin       *HotspotLogin   `json:"hotspot_login,omitempty"`
 	HotspotLoginReveal bool            `json:"hotspot_login_revealed"`
 	EntitlementID      *uuid.UUID      `json:"entitlement_id,omitempty"`
+	Fulfillment        string          `json:"fulfillment,omitempty"`
+	VoucherCode        string          `json:"voucher_code,omitempty"`
+	VoucherHint        string          `json:"voucher_hint,omitempty"`
+	HandoffToken       string          `json:"handoff_token,omitempty"`
 }
 
 // HotspotLogin is username/password handoff.
@@ -93,14 +111,14 @@ type HotspotLogin struct {
 
 // RecentPayment is a compact dashboard row.
 type RecentPayment struct {
-	ID          uuid.UUID `json:"id"`
-	Status      string    `json:"status"`
-	AmountKobo  int64     `json:"amount_kobo"`
-	Currency    string    `json:"currency"`
-	Provider    string    `json:"provider"`
-	PackageName string    `json:"package_name"`
-	Phone       *string   `json:"phone,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          uuid.UUID  `json:"id"`
+	Status      string     `json:"status"`
+	AmountKobo  int64      `json:"amount_kobo"`
+	Currency    string     `json:"currency"`
+	Provider    string     `json:"provider"`
+	PackageName string     `json:"package_name"`
+	Phone       *string    `json:"phone,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 	PaidAt      *time.Time `json:"paid_at,omitempty"`
 }
 
@@ -215,23 +233,94 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	}
 	snap, _ := json.Marshal(snapMap)
 
-	ref := paystack.NewReference()
-	email := req.Email
+	phone := NormalizeNGPhone(req.Phone)
+	if !ValidNGPhone11(phone) {
+		return IntentView{}, ErrPhoneRequired
+	}
+	email := CustomerEmail(req.Email, phone)
 	if email == "" {
-		email = "customer+" + ref + "@portal.syntropy.local"
+		return IntentView{}, ErrPhoneRequired
+	}
+
+	fulfillment := strings.ToLower(strings.TrimSpace(req.Fulfillment))
+	if fulfillment != "voucher" {
+		fulfillment = "session"
+	}
+
+	if req.LinkLogin != "" && !AllowedHotspotLogin(req.LinkLogin) {
+		req.LinkLogin = ""
+	}
+	id := uuid.New()
+	ref := paystack.NewReference()
+	expires := time.Now().UTC().Add(time.Hour)
+	callback := IntentReturnURL(s.portal, req.RouterSlug, id, req.MacAddress, req.ClientIP, req.LinkLogin)
+	handoffRaw, handoffHash, herr := NewHandoffToken()
+	if herr != nil {
+		return IntentView{}, herr
+	}
+
+	// Persist first so the hosted-checkout return URL exists.
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO payment_intents (
+			id, org_id, router_id, package_id, amount_kobo, package_snapshot, phone, email,
+			paystack_reference, provider, provider_reference, provider_metadata,
+			status, channel_preference, payment_intent_expires_at,
+			idempotency_key, access_code, authorization_url, fulfillment, handoff_token_hash
+		) VALUES (
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'{}'::jsonb,
+			'awaiting_customer_payment',$12,$13,$14,'','',$15,$16
+		) RETURNING id
+	`, id, rt.OrgID, rt.ID, pkg.ID, pkg.PriceKobo, snap, nullStr(phone), nullStr(email),
+		ref, provider, ref,
+		nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey), fulfillment, handoffHash,
+	).Scan(&id)
+	if err != nil {
+		err = s.pool.QueryRow(ctx, `
+			INSERT INTO payment_intents (
+				id, org_id, router_id, package_id, amount_kobo, package_snapshot, phone, email,
+				paystack_reference, status, channel_preference, payment_intent_expires_at,
+				idempotency_key, access_code, authorization_url
+			) VALUES (
+				$1,$2,$3,$4,$5,$6,$7,$8,$9,'awaiting_customer_payment',$10,$11,$12,'',''
+			) RETURNING id
+		`, id, rt.OrgID, rt.ID, pkg.ID, pkg.PriceKobo, snap, nullStr(phone), nullStr(email),
+			ref, nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey),
+		).Scan(&id)
+		if err != nil {
+			return IntentView{}, err
+		}
 	}
 
 	var init gateway.InitResult
 	gw := s.gateways.Get(provider)
+	initReq := gateway.InitRequest{
+		Email: email, AmountKobo: pkg.PriceKobo, Reference: ref,
+		CallbackURL: callback, Phone: phone, CustomerName: "Customer",
+		ContractCode: creds.ContractCode,
+		Metadata: map[string]any{
+			"router_slug": req.RouterSlug, "package_id": pkg.ID.String(),
+			"provider": provider, "intent_id": id.String(),
+		},
+	}
+	if s.creds != nil {
+		if list, e := s.creds.ListProviders(ctx, rt.OrgID); e == nil {
+			for _, p := range list {
+				if p.Provider == provider && p.WebhookURL != "" {
+					initReq.WebhookURL = p.WebhookURL
+					break
+				}
+			}
+		}
+	}
 	if gw == nil && provider == gateway.Paystack && s.paystack != nil {
-		// Fallback path
 		initRes, err := s.paystack.Initialize(ctx, creds.SecretKey, paystack.InitRequest{
 			Email: email, Amount: pkg.PriceKobo, Reference: ref,
-			Callback: s.portal + "/p/" + req.RouterSlug + "/intent-return",
-			Metadata: map[string]any{"router_slug": req.RouterSlug, "package_id": pkg.ID.String()},
+			Callback: callback,
+			Metadata: initReq.Metadata,
 		})
 		if err != nil {
-			return IntentView{}, err
+			_, _ = s.pool.Exec(ctx, `DELETE FROM payment_intents WHERE id = $1 AND status = 'awaiting_customer_payment'`, id)
+			return IntentView{}, fmt.Errorf("%w: %v", ErrCheckout, err)
 		}
 		init = gateway.InitResult{
 			CheckoutURL: initRes.AuthorizationURL, ProviderReference: initRes.Reference, AccessCode: initRes.AccessCode,
@@ -239,62 +328,37 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	} else if gw == nil {
 		return IntentView{}, ErrNoProvider
 	} else {
-		init, err = gw.Initialize(ctx, creds, gateway.InitRequest{
-			Email: email, AmountKobo: pkg.PriceKobo, Reference: ref,
-			CallbackURL: s.portal + "/p/" + req.RouterSlug + "/intent-return",
-			Phone: req.Phone, CustomerName: "Customer",
-			ContractCode: creds.ContractCode,
-			Metadata: map[string]any{
-				"router_slug": req.RouterSlug, "package_id": pkg.ID.String(), "provider": provider,
-			},
-		})
+		init, err = gw.Initialize(ctx, creds, initReq)
 		if err != nil {
-			return IntentView{}, err
+			_, _ = s.pool.Exec(ctx, `DELETE FROM payment_intents WHERE id = $1 AND status = 'awaiting_customer_payment'`, id)
+			return IntentView{}, fmt.Errorf("%w: %v", ErrCheckout, err)
 		}
 	}
 	if init.ProviderReference == "" {
 		init.ProviderReference = ref
+	}
+	if init.CheckoutURL == "" {
+		_, _ = s.pool.Exec(ctx, `DELETE FROM payment_intents WHERE id = $1 AND status = 'awaiting_customer_payment'`, id)
+		return IntentView{}, fmt.Errorf("%w: provider returned no checkout URL (check API keys)", ErrCheckout)
 	}
 
 	meta, _ := json.Marshal(init.Metadata)
 	if len(meta) == 0 {
 		meta = []byte("{}")
 	}
-
-	expires := time.Now().UTC().Add(time.Hour)
-	var id uuid.UUID
-	err = s.pool.QueryRow(ctx, `
-		INSERT INTO payment_intents (
-			org_id, router_id, package_id, amount_kobo, package_snapshot, phone, email,
-			paystack_reference, provider, provider_reference, provider_metadata,
-			status, channel_preference, payment_intent_expires_at,
-			idempotency_key, access_code, authorization_url
-		) VALUES (
-			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,
-			'awaiting_customer_payment',$12,$13,$14,$15,$16
-		) RETURNING id
-	`, rt.OrgID, rt.ID, pkg.ID, pkg.PriceKobo, snap, nullStr(req.Phone), nullStr(req.Email),
-		init.ProviderReference, provider, init.ProviderReference, string(meta),
-		nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey), init.AccessCode, init.CheckoutURL,
-	).Scan(&id)
-	if err != nil {
-		// Fallback insert without new columns if migration not applied
-		err = s.pool.QueryRow(ctx, `
-			INSERT INTO payment_intents (
-				org_id, router_id, package_id, amount_kobo, package_snapshot, phone, email,
-				paystack_reference, status, channel_preference, payment_intent_expires_at,
-				idempotency_key, access_code, authorization_url
-			) VALUES (
-				$1,$2,$3,$4,$5,$6,$7,$8,'awaiting_customer_payment',$9,$10,$11,$12,$13
-			) RETURNING id
-		`, rt.OrgID, rt.ID, pkg.ID, pkg.PriceKobo, snap, nullStr(req.Phone), nullStr(req.Email),
-			init.ProviderReference, nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey),
-			init.AccessCode, init.CheckoutURL,
-		).Scan(&id)
-		if err != nil {
-			return IntentView{}, err
-		}
-	}
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE payment_intents
+		SET authorization_url = $2, access_code = $3,
+		    paystack_reference = $4, provider_reference = $4,
+		    provider_metadata = $5::jsonb, updated_at = NOW()
+		WHERE id = $1
+	`, id, init.CheckoutURL, init.AccessCode, init.ProviderReference, string(meta))
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE payment_intents
+		SET authorization_url = $2, access_code = $3, paystack_reference = $4, updated_at = NOW()
+		WHERE id = $1 AND authorization_url IS DISTINCT FROM $2
+	`, id, init.CheckoutURL, init.AccessCode, init.ProviderReference)
+	_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET handoff_token_hash = $2 WHERE id = $1 AND handoff_token_hash IS NULL`, id, handoffHash)
 
 	return IntentView{
 		ID:                id,
@@ -310,11 +374,13 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 		AccessCode:        init.AccessCode,
 		PublicKey:         creds.PublicKey,
 		ExpiresAt:         expires,
+		Fulfillment:       fulfillment,
+		HandoffToken:      handoffRaw,
 	}, nil
 }
 
-// GetIntent loads intent by id (public portal).
-func (s *Service) GetIntent(ctx context.Context, intentID uuid.UUID) (IntentView, error) {
+// GetIntent loads intent by id (public portal). Secrets require a valid handoff token.
+func (s *Service) GetIntent(ctx context.Context, intentID uuid.UUID, handoff string) (IntentView, error) {
 	var v IntentView
 	var orgID uuid.UUID
 	var prov, pref string
@@ -359,6 +425,31 @@ func (s *Service) GetIntent(ctx context.Context, intentID uuid.UUID) (IntentView
 		}
 	}
 
+	var fulfill string
+	var voucherID *uuid.UUID
+	var revealed *time.Time
+	_ = s.pool.QueryRow(ctx, `
+		SELECT COALESCE(fulfillment,'session'), voucher_id, voucher_revealed_at
+		FROM payment_intents WHERE id = $1
+	`, intentID).Scan(&fulfill, &voucherID, &revealed)
+	if fulfill == "" {
+		fulfill = "session"
+	}
+	v.Fulfillment = fulfill
+	if fulfill == "voucher" && voucherID != nil && s.vouchers != nil {
+		var stored []byte
+		_ = s.pool.QueryRow(ctx, `SELECT handoff_token_hash FROM payment_intents WHERE id = $1`, intentID).Scan(&stored)
+		canReveal := HandoffOK(handoff, stored)
+		hint, code := s.revealVoucher(ctx, orgID, *voucherID, canReveal)
+		v.VoucherHint = hint
+		if canReveal {
+			v.VoucherCode = code
+			if code != "" && revealed == nil {
+				_, _ = s.pool.Exec(ctx, `UPDATE payment_intents SET voucher_revealed_at = NOW() WHERE id = $1`, intentID)
+			}
+		}
+	}
+
 	// Attach entitlement + optional hotspot login if fulfilled
 	var entID uuid.UUID
 	var entStatus string
@@ -376,16 +467,217 @@ func (s *Service) GetIntent(ctx context.Context, intentID uuid.UUID) (IntentView
 	return v, nil
 }
 
+// ValidHandoffForEntitlement is true when the reveal token matches the entitlement or its intent.
+func (s *Service) ValidHandoffForEntitlement(ctx context.Context, entitlementID uuid.UUID, raw string) bool {
+	if raw == "" {
+		return false
+	}
+	var hash []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(e.handoff_token_hash, pi.handoff_token_hash)
+		FROM entitlements e
+		LEFT JOIN payment_intents pi ON pi.id = e.payment_intent_id
+		WHERE e.id = $1
+	`, entitlementID).Scan(&hash)
+	if err != nil {
+		return false
+	}
+	return HandoffOK(raw, hash)
+}
+
+// ConfirmIntent verifies the intent with the provider and fulfills if paid.
+// Safe to call from the public portal return page. Pending payments return the current view.
+func (s *Service) ConfirmIntent(ctx context.Context, intentID uuid.UUID, handoff string) (IntentView, error) {
+	view, err := s.confirm(ctx, uuid.Nil, intentID, "", false, handoff)
+	return view, err
+}
+
+// AdminVerify looks up a reference for an org and fulfills only if the provider says paid.
+func (s *Service) AdminVerify(ctx context.Context, orgID uuid.UUID, reference string) (map[string]any, error) {
+	view, err := s.confirm(ctx, orgID, uuid.Nil, reference, true, "")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"status":         view.Status,
+		"reference":      firstNonEmpty(view.ProviderReference, view.PaystackReference),
+		"intent_id":      view.ID,
+		"fulfilled_path": view.Status == "fulfillment_pending" || view.Status == "fulfilled" || view.Status == "paid",
+	}, nil
+}
+
+func (s *Service) confirm(ctx context.Context, orgID, intentID uuid.UUID, reference string, failIfUnpaid bool, handoff string) (IntentView, error) {
+	var (
+		id, org uuid.UUID
+		status  string
+		amount  int64
+		prov    string
+		pref    string
+	)
+	var err error
+	if intentID != uuid.Nil {
+		err = s.pool.QueryRow(ctx, `
+			SELECT id, org_id, status, amount_kobo,
+			       COALESCE(provider,'paystack'),
+			       COALESCE(NULLIF(provider_reference,''), paystack_reference)
+			FROM payment_intents WHERE id = $1
+		`, intentID).Scan(&id, &org, &status, &amount, &prov, &pref)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			err = s.pool.QueryRow(ctx, `
+				SELECT id, org_id, status, amount_kobo, 'paystack', paystack_reference
+				FROM payment_intents WHERE id = $1
+			`, intentID).Scan(&id, &org, &status, &amount, &prov, &pref)
+		}
+	} else {
+		err = s.pool.QueryRow(ctx, `
+			SELECT id, org_id, status, amount_kobo,
+			       COALESCE(provider,'paystack'),
+			       COALESCE(NULLIF(provider_reference,''), paystack_reference)
+			FROM payment_intents
+			WHERE org_id = $1 AND (provider_reference = $2 OR paystack_reference = $2)
+			ORDER BY created_at DESC LIMIT 1
+		`, orgID, reference).Scan(&id, &org, &status, &amount, &prov, &pref)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			err = s.pool.QueryRow(ctx, `
+				SELECT id, org_id, status, amount_kobo, 'paystack', paystack_reference
+				FROM payment_intents WHERE org_id = $1 AND paystack_reference = $2
+			`, orgID, reference).Scan(&id, &org, &status, &amount, &prov, &pref)
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return IntentView{}, ErrNotFound
+	}
+	if err != nil {
+		return IntentView{}, err
+	}
+	if IsTerminalMoneyStatus(status) {
+		return IntentView{}, ErrConflict
+	}
+	if status == "paid" || status == "fulfillment_pending" || status == "fulfilled" {
+		return s.GetIntent(ctx, id, handoff)
+	}
+
+	creds, err := s.creds.DecryptProviderForWebhook(ctx, org, prov)
+	if err != nil {
+		if prov == gateway.Paystack {
+			return IntentView{}, ErrNoPaystack
+		}
+		return IntentView{}, ErrNoProvider
+	}
+	gw := s.gateways.Get(prov)
+	if gw == nil {
+		return IntentView{}, ErrNoProvider
+	}
+	vr, err := gw.Verify(ctx, creds, pref)
+	if err != nil {
+		return IntentView{}, err
+	}
+	if !vr.Paid {
+		if failIfUnpaid {
+			return IntentView{}, ErrNotPaid
+		}
+		return s.GetIntent(ctx, id, handoff)
+	}
+	if err := s.MarkPaid(ctx, org, MarkPaidInput{
+		Provider:     prov,
+		Reference:    firstNonEmpty(vr.ProviderReference, pref),
+		ProviderTxID: vr.ProviderTxID,
+		AmountKobo:   vr.AmountKobo,
+		Channel:      firstNonEmpty(vr.Channel, "checkout"),
+		Raw:          vr.Raw,
+	}); err != nil {
+		return IntentView{}, err
+	}
+	return s.GetIntent(ctx, id, handoff)
+}
+
+// PaidHint is a verified-signature webhook that still needs provider Verify + MarkPaid.
+type PaidHint struct {
+	Provider     string
+	Reference    string
+	ProviderTxID string
+	AmountKobo   int64
+	Channel      string
+	Raw          json.RawMessage
+}
+
+// EnqueuePaidHint records the webhook and enqueues worker verify+fulfill (ACK-fast).
+func (s *Service) EnqueuePaidHint(ctx context.Context, orgID uuid.UUID, in PaidHint) error {
+	if in.Reference == "" && in.ProviderTxID == "" {
+		return ErrInvalidInput
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	_, _ = tx.Exec(ctx, `
+		INSERT INTO webhook_events (org_id, provider, provider_reference, provider_transaction_id, amount_kobo, raw_event)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		ON CONFLICT (provider, provider_transaction_id) DO NOTHING
+	`, orgID, in.Provider, in.Reference, firstNonEmpty(in.ProviderTxID, in.Reference), in.AmountKobo, in.Raw)
+	payload, _ := json.Marshal(in)
+	agg := orgID
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload, status)
+		VALUES ($1, 'payment_intent', $2, 'verify_and_fulfill', $3, 'pending')
+	`, orgID, agg, payload); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// FulfillPaidHint is the worker side: Verify with the provider, then MarkPaid.
+func (s *Service) FulfillPaidHint(ctx context.Context, orgID uuid.UUID, in PaidHint) error {
+	if in.Provider == "" {
+		in.Provider = gateway.Paystack
+	}
+	ref := firstNonEmpty(in.Reference, in.ProviderTxID)
+	creds, err := s.creds.DecryptProviderForWebhook(ctx, orgID, in.Provider)
+	if err != nil {
+		if in.Provider == gateway.Paystack {
+			return ErrNoPaystack
+		}
+		return ErrNoProvider
+	}
+	gw := s.gateways.Get(in.Provider)
+	if gw == nil {
+		return ErrNoProvider
+	}
+	vr, err := gw.Verify(ctx, creds, ref)
+	if err != nil {
+		return err
+	}
+	if !vr.Paid {
+		return ErrNotPaid
+	}
+	return s.MarkPaid(ctx, orgID, MarkPaidInput{
+		Provider:     in.Provider,
+		Reference:    firstNonEmpty(vr.ProviderReference, ref),
+		ProviderTxID: firstNonEmpty(vr.ProviderTxID, in.ProviderTxID),
+		AmountKobo:   vr.AmountKobo,
+		Channel:      firstNonEmpty(vr.Channel, in.Channel),
+		Raw:          firstRaw(vr.Raw, in.Raw),
+	})
+}
+
+func firstRaw(a, b json.RawMessage) json.RawMessage {
+	if len(a) > 0 {
+		return a
+	}
+	return b
+}
+
 // MarkPaidFromWebhook is the Paystack-compatible path (numeric transaction id).
 func (s *Service) MarkPaidFromWebhook(ctx context.Context, orgID uuid.UUID, reference string, txID int64, amountKobo int64, channel string, raw json.RawMessage) error {
 	return s.MarkPaid(ctx, orgID, MarkPaidInput{
-		Provider:          gateway.Paystack,
-		Reference:         reference,
-		ProviderTxID:      strconv.FormatInt(txID, 10),
-		NumericTxID:       txID,
-		AmountKobo:        amountKobo,
-		Channel:           channel,
-		Raw:               raw,
+		Provider:     gateway.Paystack,
+		Reference:    reference,
+		ProviderTxID: strconv.FormatInt(txID, 10),
+		NumericTxID:  txID,
+		AmountKobo:   amountKobo,
+		Channel:      channel,
+		Raw:          raw,
 	})
 }
 
@@ -433,9 +725,12 @@ func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInpu
 	var snap json.RawMessage
 	var routerID uuid.UUID
 	var phone *string
+	var fulfillment string
+	var packageID uuid.UUID
 	// Match multi-provider reference first, then legacy paystack_reference
 	err = tx.QueryRow(ctx, `
-		SELECT id, status, amount_kobo, package_snapshot, router_id, phone
+		SELECT id, status, amount_kobo, package_snapshot, router_id, phone,
+		       COALESCE(fulfillment,'session'), package_id
 		FROM payment_intents
 		WHERE org_id = $1 AND (
 			provider_reference = $2
@@ -444,7 +739,7 @@ func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInpu
 		ORDER BY CASE WHEN provider_reference = $2 THEN 0 ELSE 1 END
 		LIMIT 1
 		FOR UPDATE
-	`, orgID, in.Reference).Scan(&intentID, &status, &amount, &snap, &routerID, &phone)
+	`, orgID, in.Reference).Scan(&intentID, &status, &amount, &snap, &routerID, &phone, &fulfillment, &packageID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Migration may not have provider_reference
 		err = tx.QueryRow(ctx, `
@@ -460,9 +755,13 @@ func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInpu
 		return err
 	}
 
-	// Already paid path: ensure payment row exists
-	if status == "paid" || status == "fulfillment_pending" || status == "fulfilled" {
-		_ = s.insertPaymentRow(ctx, tx, orgID, intentID, in.Reference, txID, amount, in.Channel, in.Raw, in.Provider, providerTx)
+	if IsTerminalMoneyStatus(status) {
+		return fmt.Errorf("%w: intent is %s", ErrConflict, status)
+	}
+
+	// Already paid path: ensure payment row exists (idempotent webhook retry)
+	if !CanFulfillStatus(status) {
+		_ = s.insertPaymentRow(ctx, tx, orgID, intentID, in.Reference, txID, in.AmountKobo, in.Channel, in.Raw, in.Provider, providerTx)
 		return tx.Commit(ctx)
 	}
 
@@ -486,12 +785,39 @@ func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInpu
 		}
 	}
 
-	if in.AmountKobo > 0 && in.AmountKobo != amount {
-		return fmt.Errorf("%w: amount mismatch", ErrInvalidInput)
+	if err := AcceptPaidAmount(in.AmountKobo, amount); err != nil {
+		return err
 	}
 
-	if err := s.insertPaymentRow(ctx, tx, orgID, intentID, in.Reference, txID, amount, in.Channel, in.Raw, in.Provider, providerTx); err != nil {
+	if err := s.insertPaymentRow(ctx, tx, orgID, intentID, in.Reference, txID, in.AmountKobo, in.Channel, in.Raw, in.Provider, providerTx); err != nil {
 		return err
+	}
+
+	if fulfillment == "voucher" && s.vouchers != nil && packageID != uuid.Nil {
+		issued, _, err := s.vouchers.InsertPaidVoucher(ctx, tx, orgID, packageID, snap, amount)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE payment_intents SET status = 'fulfilled', paid_at = NOW(),
+			    voucher_id = $2, updated_at = NOW()
+			WHERE id = $1
+		`, intentID, issued.ID)
+		if err != nil {
+			return err
+		}
+		if phone != nil && *phone != "" {
+			smsPayload, _ := json.Marshal(map[string]string{
+				"phone":      *phone,
+				"event_type": "payment_receipt",
+				"body":       fmt.Sprintf("Syntropy: Paid. Voucher %s", issued.Code),
+			})
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload, status)
+				VALUES ($1, 'payment_intent', $2, 'send_sms', $3, 'pending')
+			`, orgID, intentID, smsPayload)
+		}
+		return tx.Commit(ctx)
 	}
 
 	_, err = tx.Exec(ctx, `
@@ -535,18 +861,23 @@ func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInpu
 		svcType = st
 	}
 
-	var entID uuid.UUID
+	entID := uuid.New()
+	login := radiuswriter.LoginUsername(svcType, "", "", entID)
 	err = tx.QueryRow(ctx, `
 		INSERT INTO entitlements (
-			org_id, router_id, site_id, service_type, source, source_id, package_snapshot,
-			starts_at, expires_at, bytes_limit, status, phone, payment_intent_id
+			id, org_id, router_id, site_id, service_type, source, source_id, package_snapshot,
+			starts_at, expires_at, bytes_limit, status, phone, payment_intent_id, radius_username
 		) VALUES (
-			$1,$2,$3,$4,'payment',$5,$6,$7,$8,$9,'pending_fulfillment',$10,$5
+			$1,$2,$3,$4,$5,'payment',$6,$7,$8,$9,$10,'pending_fulfillment',$11,$6,$12
 		) RETURNING id
-	`, orgID, routerID, siteID, svcType, intentID, snap, now, exp, bytesLimit, phone).Scan(&entID)
+	`, entID, orgID, routerID, siteID, svcType, intentID, snap, now, exp, bytesLimit, phone, login).Scan(&entID)
 	if err != nil {
 		return err
 	}
+	_, _ = tx.Exec(ctx, `
+		UPDATE entitlements SET handoff_token_hash = pi.handoff_token_hash
+		FROM payment_intents pi WHERE entitlements.id = $1 AND pi.id = $2
+	`, entID, intentID)
 
 	// Outbox provision
 	payload, _ := json.Marshal(map[string]any{
@@ -612,17 +943,25 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// RevokeByReference handles refund/dispute → revoke + CoA outbox.
+// RevokeByReference handles refund/dispute → revoke + CoA outbox + void unused voucher.
 func (s *Service) RevokeByReference(ctx context.Context, orgID uuid.UUID, reference, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
 	var intentID uuid.UUID
-	err := s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT id FROM payment_intents
 		WHERE org_id = $1 AND (provider_reference = $2 OR paystack_reference = $2)
 		LIMIT 1
+		FOR UPDATE
 	`, orgID, reference).Scan(&intentID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = s.pool.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			SELECT id FROM payment_intents WHERE org_id = $1 AND paystack_reference = $2
+			FOR UPDATE
 		`, orgID, reference).Scan(&intentID)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -632,29 +971,51 @@ func (s *Service) RevokeByReference(ctx context.Context, orgID uuid.UUID, refere
 		return err
 	}
 	status := "refunded"
-	if reason == "charge.dispute.create" || reason == "charge.dispute.remind" {
+	if reason == "charge.dispute.create" || reason == "charge.dispute.remind" || reason == "dispute" {
 		status = "disputed"
 	}
-	_, _ = s.pool.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 		UPDATE payment_intents SET status = $2, updated_at = NOW() WHERE id = $1
-	`, intentID, status)
-	rows, err := s.pool.Query(ctx, `
+	`, intentID, status); err != nil {
+		return err
+	}
+	_, _ = tx.Exec(ctx, `
+		UPDATE vouchers SET status = 'void'
+		WHERE id = (SELECT voucher_id FROM payment_intents WHERE id = $1)
+		  AND status = 'unused'
+	`, intentID)
+	rows, err := tx.Query(ctx, `
 		SELECT id FROM entitlements WHERE payment_intent_id = $1 AND status IN ('active','pending_fulfillment','grace')
 	`, intentID)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	var ents []uuid.UUID
 	for rows.Next() {
 		var entID uuid.UUID
-		_ = rows.Scan(&entID)
+		if err := rows.Scan(&entID); err != nil {
+			rows.Close()
+			return err
+		}
+		ents = append(ents, entID)
+	}
+	rows.Close()
+	for _, entID := range ents {
+		if _, err := tx.Exec(ctx, `
+			UPDATE entitlements SET status = 'revoked', updated_at = NOW()
+			WHERE id = $1 AND status IN ('active','pending_fulfillment','grace')
+		`, entID); err != nil {
+			return err
+		}
 		payload, _ := json.Marshal(map[string]string{"entitlement_id": entID.String(), "reason": reason})
-		_, _ = s.pool.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
 			VALUES ($1, 'entitlement', $2, 'coa_disconnect', $3)
-		`, orgID, entID, payload)
+		`, orgID, entID, payload); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func nullStr(s string) any {

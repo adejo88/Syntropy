@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Deploy Syntropy to a single VPS from your laptop (DevOps entrypoint).
+# Deploy Syntropy to a single VPS from your laptop (fresh or existing).
 #
-# Best practices:
-#   - SSH ControlMaster → password (or key unlock) once per run
-#   - Prefer: ssh-copy-id root@HOST  (zero prompts after)
-#   - Never stores passwords; never commits .env
+# Fresh wipe (Ubuntu): one command installs OS packages, Docker, WireGuard,
+# firewall persist, generates production secrets, builds the stack.
+#
+#   ssh-copy-id root@HOST
+#   ./deploy/vps/deploy.sh root@HOST
 #
 # Usage:
 #   ./deploy/vps/deploy.sh root@169.58.144.247
 #   ENV_FILE=./deploy/compose/.env ./deploy/vps/deploy.sh root@HOST
-#   ./deploy/vps/deploy.sh root@HOST --install-wg     # only if WG missing
+#   ./deploy/vps/deploy.sh root@HOST --no-install-wg
 #   ./deploy/vps/deploy.sh root@HOST --no-strict-wg
 #
 set -euo pipefail
@@ -21,7 +22,7 @@ EXTRA_REMOTE_ARGS=()
 
 TARGET="${1:-${VPS:-}}"
 if [[ -z "$TARGET" || "$TARGET" == -* ]]; then
-  echo "Usage: $0 user@host [--install-wg] [--no-strict-wg]" >&2
+  echo "Usage: $0 user@host [--no-install-wg] [--no-strict-wg]" >&2
   echo "  ENV_FILE=path/to/.env REMOTE_DIR=/opt/syntropy $0 user@host" >&2
   exit 1
 fi
@@ -30,14 +31,11 @@ for arg in "$@"; do
   EXTRA_REMOTE_ARGS+=("$arg")
 done
 
-if [[ ! -f "$ENV_FILE" ]]; then
-  echo "error: env file not found: $ENV_FILE" >&2
-  echo "  cp deploy/vps/env.example deploy/compose/.env && edit secrets" >&2
-  exit 1
-fi
-
 log() { echo "==> $*"; }
 die() { echo "error: $*" >&2; exit 1; }
+
+log "Provisioning $ENV_FILE (create + fill placeholder secrets)"
+bash "$ROOT/deploy/vps/provision-env.sh" "$ENV_FILE"
 
 # --- SSH multiplexing: one auth for ssh / rsync / scp ---
 # Prefer: ssh-copy-id (no password). Else:
@@ -105,6 +103,14 @@ fi
 # Opens ControlMaster; subsequent commands reuse it
 ssh_c "$TARGET" "mkdir -p '$REMOTE_DIR' && echo ok" >/dev/null
 
+log "Installing bootstrap tools on the VPS (rsync, curl, ca-certificates)"
+ssh_c "$TARGET" "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq
+    apt-get install -y -qq rsync curl ca-certificates
+  fi
+  mkdir -p '$REMOTE_DIR'"
+
 log "Syncing repository (rsync)"
 rsync -az --delete \
   -e "$RSYNC_RSH" \
@@ -124,10 +130,14 @@ log "Uploading env → $REMOTE_DIR/deploy/compose/.env"
 scp_c -q "$ENV_FILE" "$TARGET:$REMOTE_DIR/deploy/compose/.env"
 ssh_c "$TARGET" "chmod 600 '$REMOTE_DIR/deploy/compose/.env'"
 
-log "Remote bootstrap (noninteractive Docker + compose)"
+log "Remote bootstrap (packages + Docker + WireGuard + firewall + compose)"
 # shellcheck disable=SC2029
 REMOTE_ARGS="${EXTRA_REMOTE_ARGS[*]:-}"
 ssh_c "$TARGET" "cd '$REMOTE_DIR' && bash deploy/vps/remote-bootstrap.sh $REMOTE_ARGS"
+
+log "Pulling updated .env (live WireGuard public key)"
+scp_c -q "$TARGET:$REMOTE_DIR/deploy/compose/.env" "$ENV_FILE"
+chmod 600 "$ENV_FILE"
 
 log "Done."
 PUBLIC_HOST="$(grep -E '^SYNTROPY_PUBLIC_HOST=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"

@@ -41,9 +41,14 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows, err := h.pool.Query(r.Context(), `
-		SELECT id, actor_user_id, actor_type, action, entity_type, entity_id, metadata, created_at
-		FROM audit_logs WHERE org_id = $1
-		ORDER BY created_at DESC LIMIT $2
+		SELECT a.id, a.actor_user_id, a.actor_type, a.action, a.entity_type, a.entity_id,
+		       a.metadata, host(a.ip), a.created_at, a.actor_agent_id,
+		       u.email, u.display_name, ag.name
+		FROM audit_logs a
+		LEFT JOIN users u ON u.id = a.actor_user_id
+		LEFT JOIN agents ag ON ag.id = a.actor_agent_id
+		WHERE a.org_id = $1
+		ORDER BY a.created_at DESC LIMIT $2
 	`, c.OrgID, limit)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list audit failed")
@@ -51,20 +56,29 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type item struct {
-		ID          uuid.UUID  `json:"id"`
-		ActorUserID *uuid.UUID `json:"actor_user_id,omitempty"`
-		ActorType   string     `json:"actor_type"`
-		Action      string     `json:"action"`
-		EntityType  *string    `json:"entity_type,omitempty"`
-		EntityID    *uuid.UUID `json:"entity_id,omitempty"`
-		Metadata    jsonRaw    `json:"metadata"`
-		CreatedAt   time.Time  `json:"created_at"`
+		ID             uuid.UUID  `json:"id"`
+		ActorUserID    *uuid.UUID `json:"actor_user_id,omitempty"`
+		ActorType      string     `json:"actor_type"`
+		ActorEmail     *string    `json:"actor_email,omitempty"`
+		ActorName      *string    `json:"actor_name,omitempty"`
+		ActorAgentID   *uuid.UUID `json:"actor_agent_id,omitempty"`
+		ActorAgentName *string    `json:"actor_agent_name,omitempty"`
+		Action         string     `json:"action"`
+		EntityType     *string    `json:"entity_type,omitempty"`
+		EntityID       *uuid.UUID `json:"entity_id,omitempty"`
+		Metadata       jsonRaw    `json:"metadata"`
+		IP             *string    `json:"ip,omitempty"`
+		CreatedAt      time.Time  `json:"created_at"`
 	}
 	var items []item
 	for rows.Next() {
 		var it item
 		var meta []byte
-		if err := rows.Scan(&it.ID, &it.ActorUserID, &it.ActorType, &it.Action, &it.EntityType, &it.EntityID, &meta, &it.CreatedAt); err != nil {
+		if err := rows.Scan(
+			&it.ID, &it.ActorUserID, &it.ActorType, &it.Action, &it.EntityType, &it.EntityID,
+			&meta, &it.IP, &it.CreatedAt, &it.ActorAgentID,
+			&it.ActorEmail, &it.ActorName, &it.ActorAgentName,
+		); err != nil {
 			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "scan failed")
 			return
 		}

@@ -68,7 +68,14 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "ONBOARD_INVALID_REQUEST", "invalid job id")
 		return
 	}
-	pair, err := h.svc.CompleteTokens(r.Context(), id)
+	var req struct {
+		CompleteToken string `json:"complete_token"`
+	}
+	_ = httpx.DecodeJSON(r, &req)
+	if req.CompleteToken == "" {
+		req.CompleteToken = r.URL.Query().Get("complete_token")
+	}
+	pair, err := h.svc.CompleteTokens(r.Context(), id, req.CompleteToken)
 	if err != nil {
 		writeOnboardErr(w, err)
 		return
@@ -107,6 +114,8 @@ func writeOnboardErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusBadRequest, "ONBOARD_INVALID_REQUEST", err.Error())
 	case errors.Is(err, ErrNotReady):
 		httpx.WriteError(w, http.StatusConflict, "ONBOARD_NOT_READY", "Provisioning is not complete yet")
+	case errors.Is(err, ErrUsed):
+		httpx.WriteError(w, http.StatusConflict, "ONBOARD_ALREADY_COMPLETED", "Sign in with your password")
 	default:
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Onboarding failed")
 	}

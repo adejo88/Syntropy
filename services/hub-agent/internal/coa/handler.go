@@ -90,7 +90,28 @@ func (h *Handler) Post(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// upgrade / other actions not yet implemented as real CoA-Request
+	if strings.EqualFold(req.Action, "upgrade") || strings.EqualFold(req.Action, "coa") {
+		if req.Secret == "" {
+			writeJSON(w, http.StatusOK, coaResponse{
+				Accepted: false, Code: "COA_NO_SECRET",
+				Message: "RADIUS secret missing", LatencyMS: time.Since(start).Milliseconds(),
+			})
+			return
+		}
+		code, msg, err := sendCoA(req.TargetIP, port, req.Secret, req.Username, req.AcctSessionID, req.NasIdentifier, req.Attributes)
+		if err != nil {
+			writeJSON(w, http.StatusOK, coaResponse{
+				Accepted: false, Code: code, Message: msg + ": " + err.Error(),
+				LatencyMS: time.Since(start).Milliseconds(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, coaResponse{
+			Accepted: code == "CoA-ACK", Code: code, Message: msg,
+			LatencyMS: time.Since(start).Milliseconds(),
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, coaResponse{
 		Accepted:  false,
 		Code:      "COA_UNSUPPORTED",
@@ -100,17 +121,38 @@ func (h *Handler) Post(w http.ResponseWriter, r *http.Request) {
 }
 
 func sendDisconnect(host string, port int, secret, username, acctSessionID, nasIdent string) (code, message string, err error) {
+	return sendRADIUS(40, host, port, secret, username, acctSessionID, nasIdent, nil)
+}
+
+func sendCoA(host string, port int, secret, username, acctSessionID, nasIdent string, extra map[string]string) (code, message string, err error) {
+	return sendRADIUS(43, host, port, secret, username, acctSessionID, nasIdent, extra)
+}
+
+func sendRADIUS(pktCode byte, host string, port int, secret, username, acctSessionID, nasIdent string, extra map[string]string) (code, message string, err error) {
 	attrs := make([]byte, 0, 128)
 	if username != "" {
-		attrs = append(attrs, encodeAttr(1, []byte(username))...) // User-Name
+		attrs = append(attrs, encodeAttr(1, []byte(username))...)
 	}
 	if acctSessionID != "" {
-		attrs = append(attrs, encodeAttr(44, []byte(acctSessionID))...) // Acct-Session-Id
+		attrs = append(attrs, encodeAttr(44, []byte(acctSessionID))...)
 	}
 	if nasIdent != "" {
-		attrs = append(attrs, encodeAttr(32, []byte(nasIdent))...) // NAS-Identifier
+		attrs = append(attrs, encodeAttr(32, []byte(nasIdent))...)
 	}
-	// Event-Timestamp
+	if extra != nil {
+		if sec := extra["Session-Timeout"]; sec != "" {
+			var n uint32
+			for _, r := range sec {
+				if r < '0' || r > '9' {
+					continue
+				}
+				n = n*10 + uint32(r-'0')
+			}
+			buf := make([]byte, 4)
+			binary.BigEndian.PutUint32(buf, n)
+			attrs = append(attrs, encodeAttr(27, buf)...)
+		}
+	}
 	ts := make([]byte, 4)
 	binary.BigEndian.PutUint32(ts, uint32(time.Now().Unix()))
 	attrs = append(attrs, encodeAttr(55, ts)...)
@@ -118,15 +160,11 @@ func sendDisconnect(host string, port int, secret, username, acctSessionID, nasI
 	var idByte [1]byte
 	_, _ = rand.Read(idByte[:])
 	id := idByte[0]
-
-	// Authenticator: 16 zero bytes for request, then MD5(Code+ID+Len+Auth+Attrs+Secret) for Request Authenticator of Accounting/CoA variants.
-	// Disconnect-Request (40): Request Authenticator = MD5(Code+ID+Length+16zero+Attributes+Secret)
 	length := 20 + len(attrs)
 	buf := make([]byte, length)
-	buf[0] = 40 // Disconnect-Request
+	buf[0] = pktCode
 	buf[1] = id
 	binary.BigEndian.PutUint16(buf[2:4], uint16(length))
-	// zeros for authenticator at [4:20]
 	copy(buf[20:], attrs)
 
 	h := md5.New()
@@ -147,8 +185,7 @@ func sendDisconnect(host string, port int, secret, username, acctSessionID, nasI
 	resp := make([]byte, 4096)
 	n, err := conn.Read(resp)
 	if err != nil {
-		// MikroTik sometimes drops silently; credentials already deleted in Core.
-		return "COA_TIMEOUT", "no Disconnect-ACK (NAS may still drop on next interim)", err
+		return "COA_TIMEOUT", "no RADIUS ACK (NAS may apply on next interim)", err
 	}
 	if n < 20 {
 		return "COA_SHORT", "short response", fmt.Errorf("len=%d", n)
@@ -158,6 +195,10 @@ func sendDisconnect(host string, port int, secret, username, acctSessionID, nasI
 		return "Disconnect-ACK", "session disconnected", nil
 	case 42:
 		return "Disconnect-NAK", "NAS rejected disconnect", fmt.Errorf("nak")
+	case 44:
+		return "CoA-ACK", "authorization updated", nil
+	case 45:
+		return "CoA-NAK", "NAS rejected CoA", fmt.Errorf("nak")
 	default:
 		return fmt.Sprintf("CODE_%d", resp[0]), "unexpected RADIUS code", nil
 	}

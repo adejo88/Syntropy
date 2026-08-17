@@ -83,6 +83,12 @@ export function DataTable<TData extends RowData>({
     {},
   );
 
+  function resetPage() {
+    setPagination((prev) =>
+      prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 },
+    );
+  }
+
   const viewData = React.useMemo(() => {
     let rows = data;
     const q = search.trim().toLowerCase();
@@ -121,10 +127,6 @@ export function DataTable<TData extends RowData>({
     onPaginationChange: setPagination,
   });
 
-  React.useEffect(() => {
-    setPagination((prev) => ({ ...prev, pageIndex: 0 }));
-  }, [search, facetState, data.length]);
-
   const hideable = table
     .getAllColumns()
     .filter(
@@ -145,7 +147,10 @@ export function DataTable<TData extends RowData>({
               <Input
                 id="table-search"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  resetPage();
+                }}
                 placeholder={searchPlaceholder}
                 className="h-9 pl-8"
               />
@@ -155,7 +160,10 @@ export function DataTable<TData extends RowData>({
                   variant="ghost"
                   size="icon-xs"
                   className="absolute top-1/2 right-1 -translate-y-1/2"
-                  onClick={() => setSearch("")}
+                  onClick={() => {
+                    setSearch("");
+                    resetPage();
+                  }}
                 >
                   <X className="size-3.5" />
                   <span className="sr-only">Clear search</span>
@@ -169,9 +177,10 @@ export function DataTable<TData extends RowData>({
               title={facet.title}
               options={facet.options}
               selected={facetState[facet.columnId] ?? []}
-              onSelectedChange={(next) =>
-                setFacetState((prev) => ({ ...prev, [facet.columnId]: next }))
-              }
+              onSelectedChange={(next) => {
+                setFacetState((prev) => ({ ...prev, [facet.columnId]: next }));
+                resetPage();
+              }}
             />
           ))}
         </div>

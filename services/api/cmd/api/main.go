@@ -25,8 +25,8 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/health"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/monnify"
-	"github.com/salanium/syntropy/services/api/internal/opay"
 	"github.com/salanium/syntropy/services/api/internal/onboard"
+	"github.com/salanium/syntropy/services/api/internal/opay"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/payments"
@@ -38,6 +38,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/portal"
 	"github.com/salanium/syntropy/services/api/internal/radiusops"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"github.com/salanium/syntropy/services/api/internal/reports"
 	"github.com/salanium/syntropy/services/api/internal/restore"
 	"github.com/salanium/syntropy/services/api/internal/seed"
@@ -48,14 +49,13 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	slog.SetDefault(logger)
-
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("config", "error", err)
 		os.Exit(1)
 	}
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: config.ParseLogLevel(cfg.LogLevel)}))
+	slog.SetDefault(logger)
 
 	ctx := context.Background()
 
@@ -93,7 +93,8 @@ func main() {
 		slog.Info("seed admin skipped (no SYNTROPY_SEED_ADMIN_EMAIL/PASSWORD)")
 	}
 
-	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
+	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL).
+		WithIssuerAudience(cfg.JWTIssuer, cfg.JWTAudience)
 	authSvc := auth.NewService(pool, tokenSvc)
 	orgSvc := orgs.NewService(pool, kmsProvider)
 	onboardSvc := onboard.NewService(pool, kmsProvider, orgSvc, authSvc, onboard.EdgeConfig{
@@ -114,7 +115,8 @@ func main() {
 	fleetSvc := fleet.NewService(pool, kmsProvider, hubClient, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).
 		WithRadiusPorts(cfg.RadiusAuthPort, cfg.RadiusAcctPort).
 		WithBootstrapEnvFallback(cfg.BootstrapAllowEnvFallback).
-		WithWGSubnet(cfg.WGSubnet)
+		WithWGSubnet(cfg.WGSubnet).
+		WithRadiusSecret(cfg.RadiusSecret)
 	pkgSvc := packages.NewService(pool)
 	psClient := paystack.NewClient(cfg.PaystackMock)
 	// Multi-gateway registry (BYOK Paystack / Monnify / OPay)
@@ -127,7 +129,8 @@ func main() {
 	graceSvc := grace.NewService(pool)
 	restoreSvc := restore.NewService(pool)
 	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
-	agentSvc := agents.NewService(pool, tokenSvc)
+	agentSvc := agents.NewService(pool, tokenSvc).WithKMS(kmsProvider).WithProvisioner(prov)
+	paySvc = paySvc.WithVouchers(agentSvc)
 	reportSvc := reports.NewService(pool)
 	entSvc := entitlements.NewService(pool)
 	radiusOpsSvc := radiusops.NewService(pool)
@@ -154,6 +157,7 @@ func main() {
 	r.Use(chimw.Recoverer)
 	r.Use(chimw.RealIP)
 	r.Use(middleware.RequestID)
+	r.Use(middleware.AccessLog)
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   cfg.CORSOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
@@ -165,13 +169,15 @@ func main() {
 
 	r.Get("/healthz", healthH.Live)
 	r.Get("/readyz", healthH.Ready)
+	r.Get("/metrics", healthH.Metrics)
 	// MikroTik captive portal login.html (fetched by bootstrap .rsc onto the router)
 	r.Get("/hotspot/{slug}/login.html", fleet.ServeHotspotLogin(cfg.PublicPortalBase))
-	// OpenAPI + Scalar API Reference (PR-29 surface)
-	r.Get("/openapi.yaml", docsH.OpenAPI)
-	r.Get("/openapi.json", docsH.OpenAPI) // same YAML payload; clients may request either path
-	r.Get("/docs", docsH.Scalar)
-	r.Get("/docs/", docsH.Scalar)
+	if cfg.DocsPublic || !config.ProductionLocked(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase) {
+		r.Get("/openapi.yaml", docsH.OpenAPI)
+		r.Get("/openapi.json", docsH.OpenAPI)
+		r.Get("/docs", docsH.Scalar)
+		r.Get("/docs/", docsH.Scalar)
+	}
 
 	r.Route("/v1", func(r chi.Router) {
 		r.Post("/auth/login", authH.Login)
@@ -179,19 +185,31 @@ func main() {
 		r.Post("/auth/refresh", authH.Refresh)
 		r.With(middleware.Authenticate(tokenSvc)).Post("/auth/logout", authH.Logout)
 
-		r.Post("/orgs", orgH.Create)
-
 		r.Get("/portal/{routerSlug}/packages", portalH.ListPackages)
 		r.Get("/portal/{routerSlug}/payment-methods", portalH.ListPaymentMethods)
 		r.Post("/portal/intents", portalH.CreateIntent)
 		r.Get("/portal/intents/{intentId}", portalH.GetIntent)
+		r.Post("/portal/intents/{intentId}/confirm", portalH.ConfirmIntent)
 		r.Post("/portal/intents/{intentId}/grace", portalH.StartGrace)
 		r.Post("/portal/restore", portalH.Restore)
 		r.Post("/portal/redeem", agentH.Redeem)
+		revealRL := ratelimit.New(20, time.Minute)
 		r.Get("/portal/entitlements/{entitlementId}/hotspot_login", func(w http.ResponseWriter, req *http.Request) {
+			if !revealRL.Allow("hs:" + req.RemoteAddr) {
+				httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+				return
+			}
 			id, err := uuid.Parse(chi.URLParam(req, "entitlementId"))
 			if err != nil {
 				httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid id")
+				return
+			}
+			tok := req.Header.Get("X-Handoff-Token")
+			if tok == "" {
+				tok = req.URL.Query().Get("handoff")
+			}
+			if !paySvc.ValidHandoffForEntitlement(req.Context(), id, tok) {
+				httpx.WriteError(w, http.StatusUnauthorized, "HANDOFF_REQUIRED", "reveal token required")
 				return
 			}
 			res, err := prov.RevealCredentials(req.Context(), id)
@@ -220,9 +238,21 @@ func main() {
 		})
 		// Phase 4 — once-only PPPoE credentials
 		r.Get("/portal/pppoe/credentials/{entitlementId}", func(w http.ResponseWriter, req *http.Request) {
+			if !revealRL.Allow("pp:" + req.RemoteAddr) {
+				httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+				return
+			}
 			id, err := uuid.Parse(chi.URLParam(req, "entitlementId"))
 			if err != nil {
 				httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid id")
+				return
+			}
+			tok := req.Header.Get("X-Handoff-Token")
+			if tok == "" {
+				tok = req.URL.Query().Get("handoff")
+			}
+			if !paySvc.ValidHandoffForEntitlement(req.Context(), id, tok) {
+				httpx.WriteError(w, http.StatusUnauthorized, "HANDOFF_REQUIRED", "reveal token required")
 				return
 			}
 			res, err := prov.RevealCredentials(req.Context(), id)
@@ -271,12 +301,19 @@ func main() {
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Authenticate(tokenSvc))
+			r.Post("/agents/{agentId}/vouchers/batches", agentH.IssueVouchers)
+		})
+
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Authenticate(tokenSvc))
+			r.Use(middleware.RequireTyp("member"))
 
 			r.Get("/auth/memberships", orgH.ListMemberships)
 			r.Post("/auth/switch-org", orgH.SwitchOrg)
 
 			r.Get("/orgs/me", orgH.GetMe)
 			r.Patch("/orgs/me", orgH.PatchMe)
+			r.Post("/orgs/me/privacy/erase", orgH.EraseSubject)
 			r.Get("/orgs/me/network-profile", onboardH.GetNetworkProfile)
 			r.Get("/orgs/me/members", orgH.ListMembers)
 			r.Post("/orgs/me/members", orgH.InviteMember)
@@ -301,6 +338,7 @@ func main() {
 			r.Post("/routers/{routerId}/bootstrap", fleetH.Bootstrap)
 			r.Get("/routers/{routerId}/status", fleetH.GetRouterStatus)
 			r.Get("/routers/{routerId}/metrics-enable-rsc", fleetH.MetricsEnableScript)
+			r.Get("/routers/{routerId}/tether-enable-rsc", fleetH.TetherEnableScript)
 			r.Get("/routers/{routerId}/setup-state", fleetH.GetSetupState)
 			r.Get("/routers/{routerId}/interfaces", fleetH.ListInterfaces)
 			r.Post("/routers/{routerId}/network-config", fleetH.ApplyNetworkConfig)
@@ -324,6 +362,7 @@ func main() {
 
 			r.Get("/radius/radcheck", radiusOpsH.ListRadcheck)
 			r.Get("/radius/radacct", radiusOpsH.ListRadacct)
+			r.Get("/aaa/overview", radiusOpsH.Overview)
 
 			r.Get("/payments/recent", payAdminH.ListRecent)
 			r.Post("/payments/verify", payAdminH.VerifyPaystack)
@@ -331,7 +370,6 @@ func main() {
 			r.Get("/agents", agentH.List)
 			r.Post("/agents", agentH.Create)
 			r.Post("/agents/{agentId}/wallet/topup", agentH.TopUp)
-			r.Post("/agents/{agentId}/vouchers/batches", agentH.IssueVouchers)
 			r.Post("/vouchers/batches", agentH.IssueOrgVouchers)
 			r.Get("/vouchers", agentH.ListVouchers)
 			r.Get("/voucher-batches/{batchId}/print", agentH.PrintBatch)

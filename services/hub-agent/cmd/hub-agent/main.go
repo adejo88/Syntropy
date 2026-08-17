@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
+	"github.com/salanium/syntropy/services/hub-agent/internal/authn"
 	"github.com/salanium/syntropy/services/hub-agent/internal/coa"
 	"github.com/salanium/syntropy/services/hub-agent/internal/peers"
 	"github.com/salanium/syntropy/services/hub-agent/internal/ros"
@@ -29,8 +30,12 @@ func main() {
 		}
 		addr = p
 	}
-	token := env("SYNTROPY_HUB_AGENT_TOKEN", "lab-hub-token-change-me")
-	insecureLab := env("SYNTROPY_HUB_AGENT_INSECURE_LAB", "1") == "1"
+	token := env("SYNTROPY_HUB_AGENT_TOKEN", "")
+	insecureLab := env("SYNTROPY_HUB_AGENT_INSECURE_LAB", "0") == "1"
+	if authn.TokenForbidden(token, insecureLab) {
+		slog.Error("hub-agent token is empty or a known placeholder; set SYNTROPY_HUB_AGENT_TOKEN or SYNTROPY_HUB_AGENT_INSECURE_LAB=1")
+		os.Exit(1)
+	}
 	persistPath := env("SYNTROPY_PEERS_PERSIST_PATH", "/var/lib/syntropy/hub-agent/peers.json")
 
 	wgCfg := wghost.FromEnv()
@@ -63,14 +68,14 @@ func main() {
 		r.Use(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				if insecureLab {
-					if token != "" && req.Header.Get("X-Hub-Token") != token {
+					if token != "" && !authn.TokenMatch(req.Header.Get("X-Hub-Token"), token) {
 						http.Error(w, `{"error":{"code":"AUTH_UNAUTHORIZED","message":"invalid hub token"}}`, http.StatusUnauthorized)
 						return
 					}
 					next.ServeHTTP(w, req)
 					return
 				}
-				if token == "" || req.Header.Get("X-Hub-Token") != token {
+				if !authn.TokenMatch(req.Header.Get("X-Hub-Token"), token) {
 					http.Error(w, `{"error":{"code":"AUTH_UNAUTHORIZED","message":"invalid hub token"}}`, http.StatusUnauthorized)
 					return
 				}

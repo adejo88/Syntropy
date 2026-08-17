@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
 var (
@@ -33,28 +34,28 @@ func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
 
 // Entitlement is the admin list row.
 type Entitlement struct {
-	ID                      uuid.UUID       `json:"id"`
-	OrgID                   uuid.UUID       `json:"org_id"`
-	RouterID                *uuid.UUID      `json:"router_id,omitempty"`
-	SiteID                  *uuid.UUID      `json:"site_id,omitempty"`
-	ServiceType             string          `json:"service_type"`
-	Source                  string          `json:"source"`
-	Status                  string          `json:"status"`
-	PackageSnapshot         json.RawMessage `json:"package_snapshot"`
-	PackageName             string          `json:"package_name,omitempty"`
-	StartsAt                time.Time       `json:"starts_at"`
-	ExpiresAt               time.Time       `json:"expires_at"`
-	BytesLimit              *int64          `json:"bytes_limit,omitempty"`
-	BytesUsed               int64           `json:"bytes_used"`
-	Phone                   *string         `json:"phone,omitempty"`
-	PPPoEUsername           *string         `json:"pppoe_username,omitempty"`
-	RadiusUsername          *string         `json:"radius_username,omitempty"`
-	DisplayName             string          `json:"display_name"`
-	CredentialsDeliveredAt  *time.Time      `json:"credentials_delivered_at,omitempty"`
-	PaymentIntentID         *uuid.UUID      `json:"payment_intent_id,omitempty"`
-	RouterName              *string         `json:"router_name,omitempty"`
-	SiteName                *string         `json:"site_name,omitempty"`
-	CreatedAt               time.Time       `json:"created_at"`
+	ID                     uuid.UUID       `json:"id"`
+	OrgID                  uuid.UUID       `json:"org_id"`
+	RouterID               *uuid.UUID      `json:"router_id,omitempty"`
+	SiteID                 *uuid.UUID      `json:"site_id,omitempty"`
+	ServiceType            string          `json:"service_type"`
+	Source                 string          `json:"source"`
+	Status                 string          `json:"status"`
+	PackageSnapshot        json.RawMessage `json:"package_snapshot"`
+	PackageName            string          `json:"package_name,omitempty"`
+	StartsAt               time.Time       `json:"starts_at"`
+	ExpiresAt              time.Time       `json:"expires_at"`
+	BytesLimit             *int64          `json:"bytes_limit,omitempty"`
+	BytesUsed              int64           `json:"bytes_used"`
+	Phone                  *string         `json:"phone,omitempty"`
+	PPPoEUsername          *string         `json:"pppoe_username,omitempty"`
+	RadiusUsername         *string         `json:"radius_username,omitempty"`
+	DisplayName            string          `json:"display_name"`
+	CredentialsDeliveredAt *time.Time      `json:"credentials_delivered_at,omitempty"`
+	PaymentIntentID        *uuid.UUID      `json:"payment_intent_id,omitempty"`
+	RouterName             *string         `json:"router_name,omitempty"`
+	SiteName               *string         `json:"site_name,omitempty"`
+	CreatedAt              time.Time       `json:"created_at"`
 }
 
 // ListFilter filters list query.
@@ -166,16 +167,28 @@ func (s *Service) Extend(ctx context.Context, orgID, id, actor uuid.UUID, role a
 		return Entitlement{}, err
 	}
 
-	// Refresh Session-Timeout to remaining seconds from now (best-effort).
+	remain := int(time.Until(newExp).Seconds())
+	if remain < 1 {
+		remain = 1
+	}
 	if username != nil && *username != "" {
-		remain := int(time.Until(newExp).Seconds())
-		if remain < 60 {
-			remain = 60
-		}
 		_, _ = tx.Exec(ctx, `DELETE FROM radreply WHERE username = $1 AND attribute = 'Session-Timeout'`, *username)
 		_, _ = tx.Exec(ctx, `
 			INSERT INTO radreply (username, attribute, op, value) VALUES ($1,'Session-Timeout','=',$2)
 		`, *username, strconv.Itoa(remain))
+		_, _ = tx.Exec(ctx, `DELETE FROM radcheck WHERE username = $1 AND attribute = 'Expiration'`, *username)
+		if attr, op, val, ok := radiuswriter.BuildExpirationCheck(newExp); ok {
+			_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,$2,$3,$4)`, *username, attr, op, val)
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"entitlement_id":  id.String(),
+			"reason":          "extend",
+			"session_timeout": strconv.Itoa(remain),
+		})
+		_, _ = tx.Exec(ctx, `
+			INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
+			VALUES ($1, 'entitlement', $2, 'upgrade', $3)
+		`, orgID, id, payload)
 	}
 
 	meta, _ := json.Marshal(map[string]any{

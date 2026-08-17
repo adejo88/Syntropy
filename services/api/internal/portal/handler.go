@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -184,6 +185,8 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 		Email             string `json:"email"`
 		MacAddress        string `json:"mac_address"`
 		ClientIP          string `json:"client_ip"`
+		LinkLogin         string `json:"link_login"`
+		Fulfillment       string `json:"fulfillment"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid json")
@@ -198,13 +201,19 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 	view, err := h.pay.CreateIntent(r.Context(), payments.CreateIntentRequest{
 		PackageID: pkgID, RouterSlug: req.RouterSlug, Provider: req.Provider,
 		ChannelPreference: req.ChannelPreference,
-		Phone: req.Phone, Email: req.Email, MacAddress: req.MacAddress, ClientIP: req.ClientIP,
+		Phone:             req.Phone, Email: req.Email, MacAddress: req.MacAddress, ClientIP: req.ClientIP,
+		LinkLogin:      req.LinkLogin,
+		Fulfillment:    req.Fulfillment,
 		IdempotencyKey: idem,
 	})
 	if err != nil {
 		switch {
 		case errors.Is(err, payments.ErrNoPaystack), errors.Is(err, payments.ErrNoProvider):
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "PAY_NOT_CONFIGURED", "Selected payment method is not configured")
+		case errors.Is(err, payments.ErrPhoneRequired):
+			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_PHONE_REQUIRED", "Enter an 11-digit phone number like 08012345678")
+		case errors.Is(err, payments.ErrCheckout):
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "PAY_CHECKOUT_FAILED", "Could not start Paystack checkout. In Settings → Payments, paste pk_test_/sk_test_ keys (not an email).")
 		case errors.Is(err, payments.ErrInvalidInput), errors.Is(err, fleet.ErrNotFound), errors.Is(err, packages.ErrNotFound):
 			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid package, router, or provider")
 		default:
@@ -222,13 +231,36 @@ func (h *Handler) GetIntent(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid intent id")
 		return
 	}
-	view, err := h.pay.GetIntent(r.Context(), id)
+	view, err := h.pay.GetIntent(r.Context(), id, handoffToken(r))
 	if err != nil {
 		if errors.Is(err, payments.ErrNotFound) {
 			httpx.WriteError(w, http.StatusNotFound, "PAY_NOT_FOUND", "intent not found")
 			return
 		}
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "get intent failed")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, view)
+}
+
+// ConfirmIntent POST /v1/portal/intents/{intentId}/confirm
+func (h *Handler) ConfirmIntent(w http.ResponseWriter, r *http.Request) {
+	if !h.rl.allow("confirm:" + r.RemoteAddr) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "intentId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid intent id")
+		return
+	}
+	view, err := h.pay.ConfirmIntent(r.Context(), id, handoffToken(r))
+	if err != nil {
+		if errors.Is(err, payments.ErrNotFound) {
+			httpx.WriteError(w, http.StatusNotFound, "PAY_NOT_FOUND", "intent not found")
+			return
+		}
+		httpx.WriteError(w, http.StatusBadGateway, "PAY_VERIFY_FAILED", "could not confirm payment")
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, view)
@@ -251,13 +283,17 @@ func (h *Handler) StartGrace(w http.ResponseWriter, r *http.Request) {
 		Phone      string `json:"phone"`
 	}
 	_ = httpx.DecodeJSON(r, &req)
-	exp, err := h.grace.StartGrace(r.Context(), id, req.MacAddress, req.ClientIP, req.Phone)
+	// Never trust body client_ip — use the socket/proxy-observed address.
+	ip := observedIP(r)
+	exp, err := h.grace.StartGrace(r.Context(), id, req.MacAddress, ip, req.Phone)
 	if err != nil {
 		switch {
 		case errors.Is(err, grace.ErrRateLimited):
 			httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "grace rate limited")
+		case errors.Is(err, grace.ErrInvalidInput):
+			httpx.WriteError(w, http.StatusBadRequest, "GRACE_IDENTITY_REQUIRED", "mac or network identity required")
 		case errors.Is(err, grace.ErrNotAllowed), errors.Is(err, grace.ErrNotFound):
-			httpx.WriteError(w, http.StatusUnprocessableEntity, "GRACE_NOT_ALLOWED", err.Error())
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "GRACE_NOT_ALLOWED", "grace not allowed")
 		default:
 			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "grace failed")
 		}
@@ -305,6 +341,21 @@ type rateLimiter struct {
 	limit   int
 	window  time.Duration
 	buckets map[string][]time.Time
+}
+
+func handoffToken(r *http.Request) string {
+	if t := strings.TrimSpace(r.Header.Get("X-Handoff-Token")); t != "" {
+		return t
+	}
+	return strings.TrimSpace(r.URL.Query().Get("handoff"))
+}
+
+func observedIP(r *http.Request) string {
+	host := r.RemoteAddr
+	if i := strings.LastIndex(host, ":"); i > 0 {
+		host = host[:i]
+	}
+	return strings.Trim(host, "[]")
 }
 
 func newRateLimiter(limit int, window time.Duration) *rateLimiter {

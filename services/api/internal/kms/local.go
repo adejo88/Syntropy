@@ -37,18 +37,19 @@ func (p *LocalProvider) KeyID() string   { return p.keyID }
 func (p *LocalProvider) KeyVersion() int { return p.keyVersion }
 
 // Encrypt generates a DEK, encrypts plaintext, wraps DEK with master key.
-func (p *LocalProvider) Encrypt(plaintext []byte) (Envelope, error) {
+// aad is authenticated with both the data blob and the wrapped DEK.
+func (p *LocalProvider) Encrypt(plaintext, aad []byte) (Envelope, error) {
 	dek := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, dek); err != nil {
 		return Envelope{}, fmt.Errorf("generate dek: %w", err)
 	}
 	defer zero(dek)
 
-	ct, err := aesGCMSeal(dek, plaintext)
+	ct, err := aesGCMSeal(dek, plaintext, aad)
 	if err != nil {
 		return Envelope{}, err
 	}
-	wrapped, err := aesGCMSeal(p.masterKey, dek)
+	wrapped, err := aesGCMSeal(p.masterKey, dek, aad)
 	if err != nil {
 		return Envelope{}, err
 	}
@@ -61,20 +62,32 @@ func (p *LocalProvider) Encrypt(plaintext []byte) (Envelope, error) {
 }
 
 // Decrypt unwraps DEK and opens ciphertext.
-func (p *LocalProvider) Decrypt(env Envelope) ([]byte, error) {
-	dek, err := aesGCMOpen(p.masterKey, env.DEKWrapped)
+// Tries aad first, then nil AAD so envelopes written before AAD still open.
+func (p *LocalProvider) Decrypt(env Envelope, aad []byte) ([]byte, error) {
+	pt, err := p.decryptWith(env, aad)
+	if err == nil {
+		return pt, nil
+	}
+	if len(aad) == 0 {
+		return nil, err
+	}
+	return p.decryptWith(env, nil)
+}
+
+func (p *LocalProvider) decryptWith(env Envelope, aad []byte) ([]byte, error) {
+	dek, err := aesGCMOpen(p.masterKey, env.DEKWrapped, aad)
 	if err != nil {
 		return nil, ErrDecrypt
 	}
 	defer zero(dek)
-	pt, err := aesGCMOpen(dek, env.Ciphertext)
+	pt, err := aesGCMOpen(dek, env.Ciphertext, aad)
 	if err != nil {
 		return nil, ErrDecrypt
 	}
 	return pt, nil
 }
 
-func aesGCMSeal(key, plaintext []byte) ([]byte, error) {
+func aesGCMSeal(key, plaintext, aad []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -87,10 +100,10 @@ func aesGCMSeal(key, plaintext []byte) ([]byte, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
-	return gcm.Seal(nonce, nonce, plaintext, nil), nil
+	return gcm.Seal(nonce, nonce, plaintext, aad), nil
 }
 
-func aesGCMOpen(key, blob []byte) ([]byte, error) {
+func aesGCMOpen(key, blob, aad []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -103,7 +116,7 @@ func aesGCMOpen(key, blob []byte) ([]byte, error) {
 		return nil, ErrDecrypt
 	}
 	nonce, ct := blob[:gcm.NonceSize()], blob[gcm.NonceSize():]
-	pt, err := gcm.Open(nil, nonce, ct, nil)
+	pt, err := gcm.Open(nil, nonce, ct, aad)
 	if err != nil {
 		return nil, ErrDecrypt
 	}

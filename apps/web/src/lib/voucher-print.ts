@@ -57,14 +57,37 @@ export function formatMoneyKobo(kobo: number): string {
   }).format(kobo / 100);
 }
 
+export type PrintLayout = "a4-2x4" | "a4-3x3" | "roll-58" | "roll-80";
+
+export type PrintOpts = {
+  brand?: string;
+  layout?: PrintLayout;
+  showPrice?: boolean;
+  showBarcode?: boolean;
+  copies?: number;
+};
+
 export function buildPremiumVoucherPrintHTML(
   vouchers: PrintVoucher[],
-  opts?: { brand?: string },
+  opts?: PrintOpts,
 ): string {
   const brand = opts?.brand || "Syntropy";
+  const layout = opts?.layout || "a4-2x4";
+  const showPrice = opts?.showPrice !== false;
+  const showBarcode = opts?.showBarcode !== false;
+  const copies = Math.min(5, Math.max(1, opts?.copies ?? 1));
+  const minWidth =
+    layout === "roll-58" ? "200px" : layout === "roll-80" ? "260px" : layout === "a4-3x3" ? "180px" : "240px";
+  const pageSize =
+    layout === "roll-58"
+      ? "58mm auto"
+      : layout === "roll-80"
+        ? "80mm auto"
+        : "A4";
   const cards = vouchers
     .map((v) => {
-      const code = v.code.toUpperCase();
+      const raw = v.code.replace(/[\s-]+/g, "").toUpperCase();
+      const code = raw.length === 10 ? `${raw.slice(0, 5)}-${raw.slice(5)}` : raw;
       const barcode = code128Svg(code, 44);
       return `
       <article class="card">
@@ -74,9 +97,9 @@ export function buildPremiumVoucherPrintHTML(
         </header>
         <p class="plan">${escapeHtml(v.package_name || "Wi‑Fi access")}</p>
         <div class="code">${escapeHtml(code)}</div>
-        <div class="barcode">${barcode}</div>
+        ${showBarcode ? `<div class="barcode">${barcode}</div>` : ""}
         <dl class="meta">
-          <div><dt>Price</dt><dd>${formatMoneyKobo(v.price_kobo)}</dd></div>
+          ${showPrice ? `<div><dt>Price</dt><dd>${formatMoneyKobo(v.price_kobo)}</dd></div>` : ""}
           <div><dt>Duration</dt><dd>${escapeHtml(v.duration_label || "—")}</dd></div>
           <div><dt>Valid until</dt><dd>${escapeHtml(v.expires_label || "90 days")}</dd></div>
         </dl>
@@ -87,6 +110,7 @@ export function buildPremiumVoucherPrintHTML(
       </article>`;
     })
     .join("");
+  const repeated = Array.from({ length: copies }, () => cards).join("");
 
   return `<!doctype html>
 <html lang="en">
@@ -94,7 +118,7 @@ export function buildPremiumVoucherPrintHTML(
   <meta charset="utf-8" />
   <title>${escapeHtml(brand)} Vouchers</title>
   <style>
-    @page { margin: 10mm; size: auto; }
+    @page { margin: 10mm; size: ${pageSize}; }
     * { box-sizing: border-box; }
     body {
       margin: 0; padding: 16px;
@@ -104,7 +128,7 @@ export function buildPremiumVoucherPrintHTML(
     h1 { font-size: 14px; letter-spacing: 0.12em; text-transform: uppercase; color: #71717a; margin: 0 0 16px; }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(${minWidth}, 1fr));
       gap: 12px;
     }
     .card {
@@ -156,7 +180,7 @@ export function buildPremiumVoucherPrintHTML(
 </head>
 <body>
   <h1>${escapeHtml(brand)} · Access vouchers</h1>
-  <div class="grid">${cards}</div>
+  <div class="grid">${repeated}</div>
   <script>window.onload=function(){window.print()}</script>
 </body>
 </html>`;
@@ -172,7 +196,7 @@ function escapeHtml(s: string): string {
 
 export function openVoucherPrintWindow(
   vouchers: PrintVoucher[],
-  opts?: { brand?: string },
+  opts?: PrintOpts,
 ) {
   const w = window.open("", "_blank");
   if (!w) return false;

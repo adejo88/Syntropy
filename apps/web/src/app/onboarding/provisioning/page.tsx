@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { CheckCircle2, Circle, Loader2, XCircle } from "lucide-react";
 import { apiBase } from "@/lib/api";
-import { setAdminToken } from "@/lib/auth-storage";
+import { setAdminToken, setRefreshToken } from "@/lib/auth-storage";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -29,6 +29,7 @@ function ProvisioningInner() {
   const router = useRouter();
   const params = useSearchParams();
   const jobId = params.get("job") || "";
+  const completeToken = params.get("c") || "";
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [completing, setCompleting] = useState(false);
@@ -65,7 +66,11 @@ function ProvisioningInner() {
       try {
         const res = await fetch(
           `${apiBase()}/v1/onboarding/jobs/${jobId}/complete`,
-          { method: "POST" },
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ complete_token: completeToken }),
+          },
         );
         const body = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -74,6 +79,7 @@ function ProvisioningInner() {
           return;
         }
         setAdminToken(body.access_token as string);
+        if (body.refresh_token) setRefreshToken(body.refresh_token as string);
         router.replace("/admin");
       } catch {
         setError("Network error completing onboarding");
@@ -81,7 +87,7 @@ function ProvisioningInner() {
       }
     };
     void go();
-  }, [job?.status, jobId, router, completing]);
+  }, [job?.status, jobId, completeToken, router, completing]);
 
   const retry = async () => {
     setError(null);

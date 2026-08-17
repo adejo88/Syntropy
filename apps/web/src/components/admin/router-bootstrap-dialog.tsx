@@ -878,9 +878,10 @@ export function RouterBootstrapDialog({
                     onChange={(e) => setAntiSharing(e.target.checked)}
                   />
                   <span>
-                    Anti-Sharing Protection
+                    Block Personal Hotspot / tethering
                     <span className="block text-[11px] text-muted-foreground">
-                      Adds firewall mangle rules so one voucher ≈ one device.
+                      Sets TTL=1 toward clients and drops tethered hops so a
+                      paid phone cannot share internet with a second device.
                     </span>
                   </span>
                 </label>

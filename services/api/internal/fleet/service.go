@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"regexp"
 	"strings"
@@ -31,18 +32,19 @@ var portalSlugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$`)
 
 // Service manages sites and routers.
 type Service struct {
-	pool                   *pgxpool.Pool
-	kms                    kms.Provider
-	hub                    *HubClient
-	radiusHost             string
-	radiusAuthPort         int
-	radiusAcctPort         int
-	wgEndpoint             string
-	wgHubPublicKey         string
-	portalHost             string
-	apiBase                string
-	wgSubnetBase           string // e.g. 10.66.0
+	pool                      *pgxpool.Pool
+	kms                       kms.Provider
+	hub                       *HubClient
+	radiusHost                string
+	radiusAuthPort            int
+	radiusAcctPort            int
+	wgEndpoint                string
+	wgHubPublicKey            string
+	portalHost                string
+	apiBase                   string
+	wgSubnetBase              string // e.g. 10.66.0
 	bootstrapAllowEnvFallback bool
+	radiusSecret              string // platform RADIUS packet secret (R1)
 }
 
 // NewService constructs fleet Service.
@@ -62,6 +64,12 @@ func (s *Service) WithWGSubnet(cidr string) *Service {
 	if base != "" {
 		s.wgSubnetBase = base
 	}
+	return s
+}
+
+// WithRadiusSecret sets the platform-wide RADIUS shared secret (CGNAT catch-all).
+func (s *Service) WithRadiusSecret(secret string) *Service {
+	s.radiusSecret = strings.TrimSpace(secret)
 	return s
 }
 
@@ -113,19 +121,19 @@ type Router struct {
 	CreatedAt           time.Time  `json:"created_at"`
 	UpdatedAt           time.Time  `json:"updated_at"`
 	// Setup wizard fields (migration 000011)
-	Location             *string          `json:"location,omitempty"`
-	Description          *string          `json:"description,omitempty"`
-	HotspotDNSName       *string          `json:"hotspot_dns_name,omitempty"`
-	WANInterface         string           `json:"wan_interface,omitempty"`
-	SetupState           string           `json:"setup_state,omitempty"`
-	AllowOfflineConfig   bool             `json:"allow_offline_config,omitempty"`
-	DesiredNetworkConfig json.RawMessage  `json:"desired_network_config,omitempty"`
-	LastApplyReportRaw   []byte           `json:"-"`
+	Location             *string           `json:"location,omitempty"`
+	Description          *string           `json:"description,omitempty"`
+	HotspotDNSName       *string           `json:"hotspot_dns_name,omitempty"`
+	WANInterface         string            `json:"wan_interface,omitempty"`
+	SetupState           string            `json:"setup_state,omitempty"`
+	AllowOfflineConfig   bool              `json:"allow_offline_config,omitempty"`
+	DesiredNetworkConfig json.RawMessage   `json:"desired_network_config,omitempty"`
+	LastApplyReportRaw   []byte            `json:"-"`
 	LastApplyReport      []ApplyReportItem `json:"last_apply_report,omitempty"`
-	BootstrapMode        *string          `json:"bootstrap_mode,omitempty"`
-	SetupCompletedAt     *time.Time       `json:"setup_completed_at,omitempty"`
-	LastInterfaces       json.RawMessage  `json:"-"`
-	LastInterfacesAt     *time.Time       `json:"-"`
+	BootstrapMode        *string           `json:"bootstrap_mode,omitempty"`
+	SetupCompletedAt     *time.Time        `json:"setup_completed_at,omitempty"`
+	LastInterfaces       json.RawMessage   `json:"-"`
+	LastInterfacesAt     *time.Time        `json:"-"`
 }
 
 // CreateSite inserts a site.
@@ -195,8 +203,13 @@ func (s *Service) PutSiteBranding(ctx context.Context, orgID, siteID uuid.UUID, 
 	if len(branding) == 0 || !json.Valid(branding) {
 		return Site{}, ErrInvalidInput
 	}
+	clean, err := sanitizeBrandingJSON(branding)
+	if err != nil {
+		return Site{}, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+	}
+	branding = clean
 	var site Site
-	err := s.pool.QueryRow(ctx, `
+	err = s.pool.QueryRow(ctx, `
 		UPDATE sites SET branding = $3::jsonb, updated_at = NOW()
 		WHERE id = $1 AND org_id = $2
 		RETURNING id, org_id, name, timezone, branding, created_at, updated_at
@@ -222,7 +235,10 @@ type RouterStatus struct {
 	TemperatureC    *float64   `json:"temperature_c,omitempty"`
 	TxBps           *int64     `json:"tx_bps,omitempty"`
 	RxBps           *int64     `json:"rx_bps,omitempty"`
+	DiskUsedPct     *float64   `json:"disk_used_pct,omitempty"`
 	TelemetryAt     *time.Time `json:"telemetry_at,omitempty"`
+	Live            bool       `json:"live"`
+	Stale           bool       `json:"stale"`
 }
 
 // ReconcileHubPeers ensures every router with a WG public key is registered on the hub.
@@ -306,18 +322,37 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 
 // GetRouterStatus returns tunnel + last reported hardware telemetry.
 func (s *Service) GetRouterStatus(ctx context.Context, orgID, routerID uuid.UUID) (RouterStatus, error) {
+	return s.getRouterStatus(ctx, orgID, routerID, true)
+}
+
+func (s *Service) getRouterStatus(ctx context.Context, orgID, routerID uuid.UUID, live bool) (RouterStatus, error) {
+	if live {
+		s.pullLiveMetrics(ctx, orgID, routerID)
+	}
 	var st RouterStatus
 	var status string
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, status, last_handshake_at, wg_allowed_ip::text,
 		       cpu_load_pct, memory_used_pct, uptime_sec, temperature_c,
-		       tx_bps, rx_bps, telemetry_at
+		       tx_bps, rx_bps, disk_used_pct, telemetry_at
 		FROM routers WHERE id = $1 AND org_id = $2
 	`, routerID, orgID).Scan(
 		&st.RouterID, &status, &st.LastHandshakeAt, &st.WGAllowedIP,
 		&st.CPULoadPct, &st.MemoryUsedPct, &st.UptimeSec, &st.TemperatureC,
-		&st.TxBps, &st.RxBps, &st.TelemetryAt,
+		&st.TxBps, &st.RxBps, &st.DiskUsedPct, &st.TelemetryAt,
 	)
+	if err != nil {
+		err = s.pool.QueryRow(ctx, `
+			SELECT id, status, last_handshake_at, wg_allowed_ip::text,
+			       cpu_load_pct, memory_used_pct, uptime_sec, temperature_c,
+			       tx_bps, rx_bps, telemetry_at
+			FROM routers WHERE id = $1 AND org_id = $2
+		`, routerID, orgID).Scan(
+			&st.RouterID, &status, &st.LastHandshakeAt, &st.WGAllowedIP,
+			&st.CPULoadPct, &st.MemoryUsedPct, &st.UptimeSec, &st.TemperatureC,
+			&st.TxBps, &st.RxBps, &st.TelemetryAt,
+		)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RouterStatus{}, ErrNotFound
 	}
@@ -325,7 +360,6 @@ func (s *Service) GetRouterStatus(ctx context.Context, orgID, routerID uuid.UUID
 		return RouterStatus{}, err
 	}
 	st.Status = status
-	// Online if marked online, or handshake within 3 minutes.
 	st.Online = status == "online"
 	if st.LastHandshakeAt != nil && time.Since(*st.LastHandshakeAt) < 3*time.Minute {
 		st.Online = true
@@ -333,7 +367,55 @@ func (s *Service) GetRouterStatus(ctx context.Context, orgID, routerID uuid.UUID
 			st.Status = "online"
 		}
 	}
+	if st.TelemetryAt != nil && time.Since(*st.TelemetryAt) < 90*time.Second {
+		st.Live = true
+	}
+	if st.TelemetryAt == nil || time.Since(*st.TelemetryAt) > 2*time.Minute {
+		st.Stale = true
+	}
 	return st, nil
+}
+
+// pullLiveMetrics asks hub-agent to read RouterOS /system/resource over WireGuard.
+func (s *Service) pullLiveMetrics(ctx context.Context, orgID, routerID uuid.UUID) {
+	if s.hub == nil || !s.hub.Enabled() {
+		return
+	}
+	var ip, user, pass string
+	var telAt *time.Time
+	var plain, keyID string
+	var ct, dek []byte
+	var ver int
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(host(wg_allowed_ip),''), COALESCE(ros_api_user,''), COALESCE(ros_api_password,''),
+		       ros_api_password_ciphertext, ros_api_password_dek_wrapped,
+		       COALESCE(ros_api_password_kms_key_id,''), COALESCE(ros_api_password_key_version,0),
+		       telemetry_at
+		FROM routers WHERE id = $1 AND org_id = $2
+	`, routerID, orgID).Scan(&ip, &user, &plain, &ct, &dek, &keyID, &ver, &telAt)
+	if err != nil || ip == "" {
+		return
+	}
+	if telAt != nil && time.Since(*telAt) < 15*time.Second {
+		return
+	}
+	pass = s.openROSPassword(orgID, plain, ct, dek, keyID, ver)
+	if pass == "" {
+		return
+	}
+	if user == "" {
+		user = "syntropy-edge"
+	}
+	res, err := s.hub.FetchResource(ctx, ip, user, pass)
+	if err != nil {
+		slog.Warn("live router metrics", "router_id", routerID, "ip", ip, "error", err)
+		return
+	}
+	cpu, mem, up, disk := res.CPULoadPct, res.MemoryUsedPct, res.UptimeSec, res.DiskUsedPct
+	online := true
+	_, _ = s.applyTelemetry(ctx, orgID, routerID, TelemetryInput{
+		CPULoadPct: &cpu, MemoryUsedPct: &mem, UptimeSec: &up, DiskUsedPct: &disk, Online: &online,
+	})
 }
 
 // TelemetryInput is hub/edge reported hardware metrics.
@@ -344,6 +426,7 @@ type TelemetryInput struct {
 	TemperatureC  *float64 `json:"temperature_c"`
 	TxBps         *int64   `json:"tx_bps"`
 	RxBps         *int64   `json:"rx_bps"`
+	DiskUsedPct   *float64 `json:"disk_used_pct"`
 	Online        *bool    `json:"online"`
 }
 
@@ -380,10 +463,7 @@ func (s *Service) ReportEdgeTelemetry(ctx context.Context, token string, in Tele
 }
 
 func (s *Service) applyTelemetry(ctx context.Context, orgID, routerID uuid.UUID, in TelemetryInput) (RouterStatus, error) {
-	status := "online"
-	if in.Online != nil && !*in.Online {
-		status = "offline"
-	}
+	_ = in.Online // online/handshake is owned by SyncHandshakes from `wg show`
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE routers SET
 			cpu_load_pct = COALESCE($3, cpu_load_pct),
@@ -392,19 +472,32 @@ func (s *Service) applyTelemetry(ctx context.Context, orgID, routerID uuid.UUID,
 			temperature_c = COALESCE($6, temperature_c),
 			tx_bps = COALESCE($7, tx_bps),
 			rx_bps = COALESCE($8, rx_bps),
+			disk_used_pct = COALESCE($9, disk_used_pct),
 			telemetry_at = NOW(),
-			status = $9,
-			last_handshake_at = CASE WHEN $9 = 'online' THEN NOW() ELSE last_handshake_at END,
 			updated_at = NOW()
 		WHERE id = $1 AND org_id = $2
-	`, routerID, orgID, in.CPULoadPct, in.MemoryUsedPct, in.UptimeSec, in.TemperatureC, in.TxBps, in.RxBps, status)
+	`, routerID, orgID, in.CPULoadPct, in.MemoryUsedPct, in.UptimeSec, in.TemperatureC, in.TxBps, in.RxBps, in.DiskUsedPct)
+	if err != nil {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE routers SET
+				cpu_load_pct = COALESCE($3, cpu_load_pct),
+				memory_used_pct = COALESCE($4, memory_used_pct),
+				uptime_sec = COALESCE($5, uptime_sec),
+				temperature_c = COALESCE($6, temperature_c),
+				tx_bps = COALESCE($7, tx_bps),
+				rx_bps = COALESCE($8, rx_bps),
+				telemetry_at = NOW(),
+				updated_at = NOW()
+			WHERE id = $1 AND org_id = $2
+		`, routerID, orgID, in.CPULoadPct, in.MemoryUsedPct, in.UptimeSec, in.TemperatureC, in.TxBps, in.RxBps)
+	}
 	if err != nil {
 		return RouterStatus{}, err
 	}
 	if tag.RowsAffected() == 0 {
 		return RouterStatus{}, ErrNotFound
 	}
-	return s.GetRouterStatus(ctx, orgID, routerID)
+	return s.getRouterStatus(ctx, orgID, routerID, false)
 }
 
 // EnsureTelemetryToken returns (creating if needed) the router edge telemetry path token.
@@ -433,10 +526,17 @@ func (s *Service) EnsureTelemetryToken(ctx context.Context, routerID uuid.UUID) 
 
 // EnsureROSAPICredentials creates a dedicated API user password for hub metrics pull.
 func (s *Service) EnsureROSAPICredentials(ctx context.Context, routerID uuid.UUID) (user, pass string, err error) {
+	var orgID uuid.UUID
 	var u, p *string
+	var ct, dek []byte
+	var keyID *string
+	var ver *int
 	err = s.pool.QueryRow(ctx, `
-		SELECT ros_api_user, ros_api_password FROM routers WHERE id = $1
-	`, routerID).Scan(&u, &p)
+		SELECT org_id, ros_api_user, ros_api_password,
+		       ros_api_password_ciphertext, ros_api_password_dek_wrapped,
+		       ros_api_password_kms_key_id, ros_api_password_key_version
+		FROM routers WHERE id = $1
+	`, routerID).Scan(&orgID, &u, &p, &ct, &dek, &keyID, &ver)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
@@ -444,23 +544,89 @@ func (s *Service) EnsureROSAPICredentials(ctx context.Context, routerID uuid.UUI
 		// Columns may be missing on very old DBs mid-migrate
 		return "syntropy-edge", "", err
 	}
-	if u != nil && *u != "" && p != nil && *p != "" {
-		return *u, *p, nil
+	if u != nil && *u != "" {
+		user = *u
+	} else {
+		user = "syntropy-edge"
 	}
-	user = "syntropy-edge"
+	plain := ""
+	if p != nil {
+		plain = *p
+	}
+	pass = s.openROSPassword(orgID, plain, ct, dek, derefStr(keyID), derefInt(ver))
+	if pass != "" {
+		if len(ct) == 0 && plain != "" && s.kms != nil {
+			_ = s.storeROSPassword(ctx, routerID, orgID, user, pass)
+		}
+		return user, pass, nil
+	}
 	b := make([]byte, 18)
 	if _, err := rand.Read(b); err != nil {
 		return "", "", err
 	}
 	pass = base64.RawURLEncoding.EncodeToString(b)
+	if err := s.storeROSPassword(ctx, routerID, orgID, user, pass); err != nil {
+		return "", "", err
+	}
+	return user, pass, nil
+}
+
+func (s *Service) openROSPassword(orgID uuid.UUID, plain string, ct, dek []byte, keyID string, ver int) string {
+	if len(ct) > 0 && s.kms != nil {
+		pt, err := s.kms.Decrypt(kms.Envelope{
+			Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: ver,
+		}, kms.AAD(orgID, kms.PurposeROSAPI))
+		if err == nil {
+			return string(pt)
+		}
+	}
+	return plain
+}
+
+func (s *Service) storeROSPassword(ctx context.Context, routerID, orgID uuid.UUID, user, pass string) error {
+	if s.kms == nil {
+		_, err := s.pool.Exec(ctx, `
+			UPDATE routers SET ros_api_user = $2, ros_api_password = $3, updated_at = NOW() WHERE id = $1
+		`, routerID, user, pass)
+		return err
+	}
+	env, err := s.kms.Encrypt([]byte(pass), kms.AAD(orgID, kms.PurposeROSAPI))
+	if err != nil {
+		return err
+	}
 	_, err = s.pool.Exec(ctx, `
-		UPDATE routers SET ros_api_user = $2, ros_api_password = $3, updated_at = NOW() WHERE id = $1
-	`, routerID, user, pass)
-	return user, pass, err
+		UPDATE routers SET
+			ros_api_user = $2,
+			ros_api_password = NULL,
+			ros_api_password_ciphertext = $3,
+			ros_api_password_dek_wrapped = $4,
+			ros_api_password_kms_key_id = $5,
+			ros_api_password_key_version = $6,
+			updated_at = NOW()
+		WHERE id = $1
+	`, routerID, user, env.Ciphertext, env.DEKWrapped, env.KeyID, env.KeyVersion)
+	return err
+}
+
+func derefStr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func derefInt(n *int) int {
+	if n == nil {
+		return 0
+	}
+	return *n
 }
 
 // MetricsEnableRSC returns a short script to install API user + push telemetry without full rebootstrap.
-func (s *Service) MetricsEnableRSC(ctx context.Context, orgID, routerID uuid.UUID) (string, error) {
+func (s *Service) MetricsEnableRSC(ctx context.Context, orgID, routerID uuid.UUID, role auth.Role) (string, error) {
+	if !auth.CanWriteOrg(role) {
+		return "", ErrForbidden
+	}
 	r, err := s.GetRouter(ctx, orgID, routerID)
 	if err != nil {
 		return "", err
@@ -480,7 +646,11 @@ func (s *Service) MetricsEnableRSC(ctx context.Context, orgID, routerID uuid.UUI
 	if host == "" {
 		host = hostFromURL(s.apiBase)
 	}
-	base := "http://" + host + "/v1/edge/telemetry/" + telTok
+	scheme := "https"
+	if host == "" || host == "localhost" || net.ParseIP(host) != nil {
+		scheme = "http"
+	}
+	base := scheme + "://" + host + "/v1/edge/telemetry/" + telTok
 	var b strings.Builder
 	b.WriteString("# Syntropy metrics enable — paste in New Terminal\n")
 	fmt.Fprintf(&b, ":do { /user remove [find name=%s] } on-error={}\n", user)
@@ -489,11 +659,25 @@ func (s *Service) MetricsEnableRSC(ctx context.Context, orgID, routerID uuid.UUI
 	b.WriteString("/ip service set api disabled=no\n")
 	b.WriteString(":do { /system script remove [find name=syntropy-telemetry] } on-error={}\n")
 	// Single-line source string (RouterOS expects string, not { block }; \$ and \" escaped)
-	fmt.Fprintf(&b, "/system script add name=syntropy-telemetry policy=read,write,test,policy source=\":local cpu [/system resource get cpu-load]; :local free [/system resource get free-memory]; :local total [/system resource get total-memory]; :local mem 0; :if (\\$total > 0) do={ :set mem (100 - ((\\$free * 100) / \\$total)) }; :local base \\\"%s\\\"; :local url (\\$base . \\\"?cpu=\\\" . \\$cpu . \\\"&mem=\\\" . \\$mem); :do { /tool fetch url=\\$url mode=http check-certificate=no keep-result=no } on-error={}\"\n", base)
+	fmt.Fprintf(&b, "/system script add name=syntropy-telemetry policy=read,write,test,policy source=\":local cpu [/system resource get cpu-load]; :local free [/system resource get free-memory]; :local total [/system resource get total-memory]; :local mem 0; :if (\\$total > 0) do={ :set mem (100 - ((\\$free * 100) / \\$total)) }; :local freeh [/system resource get free-hdd-space]; :local totalh [/system resource get total-hdd-space]; :local disk 0; :if (\\$totalh > 0) do={ :set disk (100 - ((\\$freeh * 100) / \\$totalh)) }; :local base \\\"%s\\\"; :local url (\\$base . \\\"?cpu=\\\" . \\$cpu . \\\"&mem=\\\" . \\$mem . \\\"&disk=\\\" . \\$disk); :do { /tool fetch url=\\$url check-certificate=no keep-result=no } on-error={}\"\n", base)
 	b.WriteString(":do { /system scheduler remove [find name=syntropy-telemetry] } on-error={}\n")
 	b.WriteString("/system scheduler add name=syntropy-telemetry interval=30s on-event=syntropy-telemetry start-time=startup\n")
 	b.WriteString(":do { /system script run syntropy-telemetry } on-error={}\n")
 	_ = r
+	return b.String(), nil
+}
+
+// TetherEnableRSC returns a short script that blocks Personal Hotspot sharing
+// without recreating the hotspot (no session kick).
+func (s *Service) TetherEnableRSC(ctx context.Context, orgID, routerID uuid.UUID) (string, error) {
+	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("# Syntropy single-device — paste in New Terminal\n")
+	b.WriteString("# Does not recreate Hotspot. Existing logins stay up.\n")
+	WriteSingleDeviceEnforcement(&b, "bridge-syntropy-hs")
+	b.WriteString(":log info \"SYNTROPY: single-device / anti-tether rules applied\"\n")
 	return b.String(), nil
 }
 
@@ -503,11 +687,15 @@ func (s *Service) SyncRouterMetrics(ctx context.Context) (updated int, err error
 		return 0, nil
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, org_id, host(wg_allowed_ip)::text, COALESCE(ros_api_user,''), COALESCE(ros_api_password,'')
+		SELECT id, org_id, host(wg_allowed_ip)::text, COALESCE(ros_api_user,''), COALESCE(ros_api_password,''),
+		       ros_api_password_ciphertext, ros_api_password_dek_wrapped,
+		       COALESCE(ros_api_password_kms_key_id,''), COALESCE(ros_api_password_key_version,0)
 		FROM routers
-		WHERE status = 'online'
-		  AND wg_allowed_ip IS NOT NULL
-		  AND ros_api_password IS NOT NULL AND ros_api_password <> ''
+		WHERE wg_allowed_ip IS NOT NULL
+		  AND (
+		    (ros_api_password IS NOT NULL AND ros_api_password <> '')
+		    OR ros_api_password_ciphertext IS NOT NULL
+		  )
 	`)
 	if err != nil {
 		return 0, err
@@ -515,10 +703,13 @@ func (s *Service) SyncRouterMetrics(ctx context.Context) (updated int, err error
 	defer rows.Close()
 	for rows.Next() {
 		var id, orgID uuid.UUID
-		var ip, user, pass string
-		if err := rows.Scan(&id, &orgID, &ip, &user, &pass); err != nil {
+		var ip, user, plain, keyID string
+		var ct, dek []byte
+		var ver int
+		if err := rows.Scan(&id, &orgID, &ip, &user, &plain, &ct, &dek, &keyID, &ver); err != nil {
 			return updated, err
 		}
+		pass := s.openROSPassword(orgID, plain, ct, dek, keyID, ver)
 		if ip == "" || pass == "" {
 			continue
 		}
@@ -532,9 +723,10 @@ func (s *Service) SyncRouterMetrics(ctx context.Context) (updated int, err error
 		cpu := res.CPULoadPct
 		mem := res.MemoryUsedPct
 		up := res.UptimeSec
+		disk := res.DiskUsedPct
 		online := true
 		if _, e := s.applyTelemetry(ctx, orgID, id, TelemetryInput{
-			CPULoadPct: &cpu, MemoryUsedPct: &mem, UptimeSec: &up, Online: &online,
+			CPULoadPct: &cpu, MemoryUsedPct: &mem, UptimeSec: &up, DiskUsedPct: &disk, Online: &online,
 		}); e == nil {
 			updated++
 		}
@@ -684,11 +876,11 @@ type BootstrapResult struct {
 	Checklist           []string      `json:"checklist,omitempty"`
 	Warnings            []string      `json:"warnings"`
 	// Zero-touch: paste one line into RouterOS terminal
-	ZeroTouch     *ZeroTouchBundle `json:"zero_touch,omitempty"`
-	ArtifactID    *uuid.UUID       `json:"artifact_id,omitempty"`
-	DownloadURL   string           `json:"download_url,omitempty"`
-	ExpiresAt     *time.Time       `json:"expires_at,omitempty"`
-	MaxDownloads  int              `json:"max_downloads,omitempty"`
+	ZeroTouch    *ZeroTouchBundle `json:"zero_touch,omitempty"`
+	ArtifactID   *uuid.UUID       `json:"artifact_id,omitempty"`
+	DownloadURL  string           `json:"download_url,omitempty"`
+	ExpiresAt    *time.Time       `json:"expires_at,omitempty"`
+	MaxDownloads int              `json:"max_downloads,omitempty"`
 }
 
 // ZeroTouchBundle is the RouterOS one-liner + short fetch script.
@@ -712,15 +904,15 @@ type BootstrapOptions struct {
 	// Opt in only when FreeRADIUS is private to the mgmt tunnel.
 	RadiusOverWG bool
 	// Optional Phase-A complete-site-kit params
-	WANInterface     string
-	HotspotDNSName   string
-	HSGatewayCIDR    string
-	HSPoolRanges     string
-	BridgePorts      []string
-	CompleteSiteKit  bool
-	WifiEnabled      bool
-	WifiSSID         string
-	WifiIface        string
+	WANInterface    string
+	HotspotDNSName  string
+	HSGatewayCIDR   string
+	HSPoolRanges    string
+	BridgePorts     []string
+	CompleteSiteKit bool
+	WifiEnabled     bool
+	WifiSSID        string
+	WifiIface       string
 }
 
 // WGOnce is one-time WG material.
@@ -778,13 +970,16 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	if len(ct) == 0 {
 		return BootstrapResult{}, fmt.Errorf("%w: org radius secret missing", ErrInvalidInput)
 	}
-	secretBytes, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: keyVer})
+	secretBytes, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: keyVer}, kms.AAD(orgID, kms.PurposeRadiusSecret))
 	if err != nil {
 		return BootstrapResult{}, err
 	}
-	radiusSecret := base64.RawURLEncoding.EncodeToString(secretBytes)
-	if len(radiusSecret) > 64 {
-		radiusSecret = radiusSecret[:64]
+	radiusSecret := strings.TrimSpace(s.radiusSecret)
+	if !ShouldUsePlatformRADIUS(radiusSecret) {
+		radiusSecret = base64.RawURLEncoding.EncodeToString(secretBytes)
+		if len(radiusSecret) > 64 {
+			radiusSecret = radiusSecret[:64]
+		}
 	}
 
 	// Stage-2 inventory required unless lab fallback enabled
@@ -852,35 +1047,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		privB64 = base64.StdEncoding.EncodeToString(priv[:])
 		pubB64 = base64.StdEncoding.EncodeToString(pub[:])
 
-		// Prefer atomic peer IP from org_network_profiles
-		if profReady {
-			var octet int
-			err = s.pool.QueryRow(ctx, `
-				UPDATE org_network_profiles
-				SET wg_next_peer_octet = wg_next_peer_octet + 1, updated_at = NOW()
-				WHERE org_id = $1
-				RETURNING wg_next_peer_octet - 1
-			`, orgID).Scan(&octet)
-			if err != nil {
-				return BootstrapResult{}, err
-			}
-			// subnet 10.66.0.0/24 → base 10.66.0
-			base := s.wgSubnetBase
-			if profSubnet != nil && *profSubnet != "" {
-				base = subnetBase24(*profSubnet)
-			}
-			if octet < 2 {
-				octet = 2
-			}
-			if octet > 254 {
-				return BootstrapResult{}, fmt.Errorf("%w: WG peer IP pool exhausted", ErrInvalidInput)
-			}
-			allowedIP = fmt.Sprintf("%s.%d/32", base, octet)
-		} else {
-			var n int
-			_ = s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM routers WHERE org_id = $1`, orgID).Scan(&n)
-			allowedIP = fmt.Sprintf("%s.%d/32", s.wgSubnetBase, 2+n%250)
-		}
+		// IP is allocated inside the bootstrap TX so AllowedIP uniqueness holds.
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -890,6 +1057,18 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	defer tx.Rollback(ctx)
 
 	if includeSecrets {
+		if allowedIP == "" {
+			base := s.wgSubnetBase
+			if profReady && profSubnet != nil && *profSubnet != "" {
+				if b := subnetBase24(*profSubnet); b != "" {
+					base = b
+				}
+			}
+			allowedIP, err = s.allocatePeerIPTx(ctx, tx, base)
+			if err != nil {
+				return BootstrapResult{}, err
+			}
+		}
 		ipOnly := strings.Split(allowedIP, "/")[0]
 		_, err = tx.Exec(ctx, `
 			UPDATE routers SET wg_public_key = $2, wg_allowed_ip = $3::inet, status = 'pending',
@@ -911,18 +1090,10 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		if err != nil {
 			return BootstrapResult{}, err
 		}
-		// Dual-store FreeRADIUS SQL clients (read_clients=yes).
-		// CRITICAL: nasname must be an IP/CIDR FreeRADIUS uses for *source IP* matching.
-		// Putting NAS-Identifier in nasname never matches real packets → clients fall through
-		// to a lab catch-all (or nowhere) → "Shared secret is incorrect".
-		// CGNAT edges: catch-all 0.0.0.0/0 with the org secret (same secret MikroTik uses).
-		// shortname = NAS-Identifier for logs / operator correlation.
-		_, _ = tx.Exec(ctx, `DELETE FROM nas WHERE shortname = $1 OR (org_id = $2 AND nasname = '0.0.0.0/0')`, r.NasIdentifier, orgID)
-		_, err = tx.Exec(ctx, `
-			INSERT INTO nas (nasname, shortname, type, secret, description, org_id, router_id)
-			VALUES ('0.0.0.0/0',$1,'other',$2,$3,$4,$5)
-		`, r.NasIdentifier, radiusSecret, r.Name, orgID, routerID)
-		if err != nil {
+		// One platform catch-all client. FreeRADIUS matches source IP (RFC 2865);
+		// many CGNAT orgs cannot each own 0.0.0.0/0. Isolation is NAS-Identifier
+		// on radcheck (written at provision). shortname stays unique per router for logs.
+		if err := s.upsertPlatformNAS(ctx, tx, radiusSecret); err != nil {
 			return BootstrapResult{}, err
 		}
 	} else {
@@ -1065,15 +1236,15 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	rosUser, rosPass, _ := s.EnsureROSAPICredentials(ctx, routerID)
 
 	rsc := RenderRSC(BootstrapParams{
-		NasIdentifier:       r.NasIdentifier,
-		PortalSlug:          r.PortalSlug,
-		RouterID:            r.ID.String(),
-		Mode:                opts.Mode,
-		RadiusHost:          radiusHost,
-		RadiusSecret:        radiusSecret, // always inject org secret (re-exportable)
-		RadiusAuthPort:      authPort,
-		RadiusAcctPort:      acctPort,
-		RadiusSrcAddress:    wgIP,
+		NasIdentifier:    r.NasIdentifier,
+		PortalSlug:       r.PortalSlug,
+		RouterID:         r.ID.String(),
+		Mode:             opts.Mode,
+		RadiusHost:       radiusHost,
+		RadiusSecret:     radiusSecret, // always inject org secret (re-exportable)
+		RadiusAuthPort:   authPort,
+		RadiusAcctPort:   acctPort,
+		RadiusSrcAddress: wgIP,
 		// KD-HLD-14 hybrid AAA: public Auth/Acct by default; CoA arrives on WG without src-address.
 		// Set opts.RadiusOverWG when FreeRADIUS is only reachable inside the tunnel.
 		RadiusOverWG:        opts.RadiusOverWG,
@@ -1293,13 +1464,13 @@ func (s *Service) storeBootstrapArtifact(
 // FetchBootstrapRSC serves the stored script for a path token (public, rate-limited by max_downloads).
 func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body string, filename string, err error) {
 	var (
-		id        uuid.UUID
-		rsc       string
-		expires   time.Time
-		maxDL     int
-		count     int
-		revoked   *time.Time
-		portal    string
+		id      uuid.UUID
+		rsc     string
+		expires time.Time
+		maxDL   int
+		count   int
+		revoked *time.Time
+		portal  string
 	)
 	err = s.pool.QueryRow(ctx, `
 		SELECT a.id, a.rsc_body, a.expires_at, a.max_downloads, a.download_count, a.revoked_at, r.portal_slug
@@ -1367,6 +1538,61 @@ func hostFromURL(u string) string {
 
 // Ensure IP parse for allowed
 var _ = net.ParseIP
+
+const platformNASName = "0.0.0.0/0"
+const platformNASShort = "syntropy-cgnat"
+
+func (s *Service) upsertPlatformNAS(ctx context.Context, tx pgx.Tx, secret string) error {
+	if strings.TrimSpace(secret) == "" {
+		return fmt.Errorf("%w: radius secret empty", ErrInvalidInput)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM nas WHERE nasname = $1`, platformNASName); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO nas (nasname, shortname, type, secret, description)
+		VALUES ($1, $2, 'other', $3, 'platform CGNAT catch-all (NAS-Identifier isolates tenants)')
+	`, platformNASName, platformNASShort, secret)
+	return err
+}
+
+// allocatePeerIPTx takes the next unused host from the hub /24 (global, not per-org).
+func (s *Service) allocatePeerIPTx(ctx context.Context, tx pgx.Tx, base string) (string, error) {
+	if base == "" {
+		base = s.wgSubnetBase
+	}
+	_, _ = tx.Exec(ctx, `
+		INSERT INTO hub_ip_allocator (id, next_octet) VALUES (1, 2)
+		ON CONFLICT (id) DO NOTHING
+	`)
+	for i := 0; i < 253; i++ {
+		var octet int
+		err := tx.QueryRow(ctx, `
+			UPDATE hub_ip_allocator
+			SET next_octet = CASE WHEN next_octet >= 254 THEN 2 ELSE next_octet + 1 END
+			WHERE id = 1
+			RETURNING CASE WHEN next_octet = 2 THEN 254 ELSE next_octet - 1 END
+		`).Scan(&octet)
+		if err != nil {
+			return "", fmt.Errorf("hub ip allocator: %w", err)
+		}
+		if !ValidPeerOctet(octet) {
+			continue
+		}
+		ip := FormatPeerIP(base, octet)
+		host := strings.TrimSuffix(ip, "/32")
+		var taken bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM wg_peers WHERE allowed_ip = $1::inet OR host(allowed_ip) = $2)
+		`, host, host).Scan(&taken); err != nil {
+			return "", err
+		}
+		if !taken {
+			return ip, nil
+		}
+	}
+	return "", fmt.Errorf("%w: WG peer IP pool exhausted", ErrInvalidInput)
+}
 
 // subnetBase24 turns "10.66.0.0/24" into "10.66.0" for peer .N assignment.
 func subnetBase24(cidr string) string {

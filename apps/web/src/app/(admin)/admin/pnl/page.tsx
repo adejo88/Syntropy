@@ -33,17 +33,20 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DataTable } from "@/components/data-table/data-table";
+import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
+import { createDataTableColumns } from "@/components/data-table/features";
+
+type RevenueRow = {
+  key: string;
+  amount_kobo: number;
+  count: number;
+};
+
+const revCols = createDataTableColumns<RevenueRow>();
+const expCols = createDataTableColumns<Expense>();
 
 function monthBounds(): { from: string; to: string } {
   const now = new Date();
@@ -132,10 +135,8 @@ export default function AdminPnLPage() {
       ? Math.round((profitKobo / pnl.revenue_kobo) * 100)
       : 0;
 
-  const maxRowAmount = Math.max(
-    1,
-    ...(revenue?.rows ?? []).map((r) => r.amount_kobo),
-  );
+  const revenueRows = revenue?.rows ?? [];
+  const maxRowAmount = Math.max(1, ...revenueRows.map((r) => r.amount_kobo));
 
   return (
     <AdminShell
@@ -306,49 +307,60 @@ export default function AdminPnLPage() {
             </div>
           </CardHeader>
           <CardContent>
-            {loading && !revenue ? (
-              <Skeleton className="h-24 w-full" />
-            ) : !revenue?.rows || revenue.rows.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-6 text-center">
-                No revenue rows for this range / group.
-              </p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Key ({groupBy})</TableHead>
-                    <TableHead>Count</TableHead>
-                    <TableHead>Share</TableHead>
-                    <TableHead className="text-right">Amount</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {revenue.rows.map((row) => (
-                    <TableRow key={row.key}>
-                      <TableCell className="font-mono text-xs">
-                        {row.key}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {row.count}
-                      </TableCell>
-                      <TableCell className="w-[40%]">
-                        <div className="h-2 rounded-full bg-muted overflow-hidden">
-                          <div
-                            className="h-full bg-primary/80"
-                            style={{
-                              width: `${Math.max(4, (row.amount_kobo / maxRowAmount) * 100)}%`,
-                            }}
-                          />
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs font-semibold text-primary">
-                        {formatNaira(row.amount_kobo)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+            <DataTable
+              columns={revCols.columns([
+                revCols.accessor("key", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader
+                      column={column}
+                      title={`Key (${groupBy})`}
+                    />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs">{row.original.key}</span>
+                  ),
+                }),
+                revCols.accessor("count", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Count" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs">{row.original.count}</span>
+                  ),
+                }),
+                revCols.display({
+                  id: "share",
+                  header: () => "Share",
+                  enableSorting: false,
+                  cell: ({ row }) => (
+                    <div className="h-2 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full bg-primary/80"
+                        style={{
+                          width: `${Math.max(4, (row.original.amount_kobo / maxRowAmount) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  ),
+                }),
+                revCols.accessor("amount_kobo", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Amount" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="font-mono text-xs font-semibold text-primary">
+                      {formatNaira(row.original.amount_kobo)}
+                    </span>
+                  ),
+                }),
+              ])}
+              data={revenueRows}
+              loading={loading && !revenue}
+              searchKeys={["key"]}
+              searchPlaceholder="Search revenue key…"
+              getRowId={(r) => r.key}
+              emptyMessage="No revenue rows for this range / group."
+            />
           </CardContent>
         </Card>
 
@@ -363,70 +375,101 @@ export default function AdminPnLPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {loading && expenses.length === 0 ? (
-              <Skeleton className="h-32 w-full" />
-            ) : expenses.length === 0 ? (
-              <p className="text-xs text-muted-foreground py-6 text-center">
-                No operating expenses recorded yet.
-              </p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Date</TableHead>
-                    <TableHead>Category</TableHead>
-                    <TableHead>Title / Notes</TableHead>
-                    <TableHead className="text-right">Amount (NGN)</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {expenses.map((e) => (
-                    <TableRow
-                      key={e.id}
-                      className={e.voided_at ? "opacity-40 line-through" : ""}
+            <DataTable
+              columns={expCols.columns([
+                expCols.accessor("expense_date", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Date" />
+                  ),
+                  cell: ({ row }) => (
+                    <span
+                      className={cn(
+                        "font-mono text-xs",
+                        row.original.voided_at && "opacity-40 line-through",
+                      )}
                     >
-                      <TableCell className="font-mono text-xs">
-                        {e.expense_date}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant="outline"
-                          className="capitalize text-[10px]"
+                      {row.original.expense_date}
+                    </span>
+                  ),
+                }),
+                expCols.accessor("category", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Category" />
+                  ),
+                  cell: ({ row }) => (
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "capitalize text-[10px]",
+                        row.original.voided_at && "opacity-40",
+                      )}
+                    >
+                      {row.original.category.replace(/_/g, " ")}
+                    </Badge>
+                  ),
+                }),
+                expCols.accessor("title", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Title / Notes" />
+                  ),
+                  cell: ({ row }) => (
+                    <div
+                      className={cn(
+                        "font-medium",
+                        row.original.voided_at && "opacity-40 line-through",
+                      )}
+                    >
+                      <p>{row.original.title}</p>
+                      {row.original.notes ? (
+                        <p className="text-[11px] font-normal text-muted-foreground">
+                          {row.original.notes}
+                        </p>
+                      ) : null}
+                    </div>
+                  ),
+                }),
+                expCols.accessor("amount_kobo", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Amount (NGN)" />
+                  ),
+                  cell: ({ row }) => (
+                    <span
+                      className={cn(
+                        "font-mono text-xs font-semibold text-destructive",
+                        row.original.voided_at && "opacity-40 line-through",
+                      )}
+                    >
+                      {formatNaira(row.original.amount_kobo)}
+                    </span>
+                  ),
+                }),
+                expCols.display({
+                  id: "actions",
+                  header: () => <div className="text-right">Action</div>,
+                  enableSorting: false,
+                  enableHiding: false,
+                  cell: ({ row }) =>
+                    row.original.voided_at ? null : (
+                      <div className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => void voidExpense(row.original.id)}
+                          className="text-muted-foreground hover:text-destructive"
                         >
-                          {e.category.replace(/_/g, " ")}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="font-medium">
-                        <div>
-                          <p>{e.title}</p>
-                          {e.notes && (
-                            <p className="text-[11px] text-muted-foreground font-normal">
-                              {e.notes}
-                            </p>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs font-semibold text-destructive">
-                        {formatNaira(e.amount_kobo)}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        {!e.voided_at && (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => void voidExpense(e.id)}
-                            className="text-muted-foreground hover:text-destructive"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </div>
+                    ),
+                }),
+              ])}
+              data={expenses}
+              loading={loading && expenses.length === 0}
+              searchKeys={["title", "category"]}
+              searchPlaceholder="Search expense title or category…"
+              getRowId={(e) => e.id}
+              emptyMessage="No operating expenses recorded yet."
+            />
           </CardContent>
         </Card>
       </div>

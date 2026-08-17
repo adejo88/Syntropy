@@ -143,6 +143,14 @@ export default function AdminPackagesPage() {
                     return (
                       <div>
                         <p className="font-medium">{p.name}</p>
+                        {/daily|week|month/i.test(p.name) &&
+                        p.duration_sec <
+                          (/month/i.test(p.name) ? 14 * 86400 : /week/i.test(p.name) ? 6 * 86400 : 20 * 3600) ? (
+                          <p className="text-[11px] font-medium text-amber-600">
+                            Name says a longer period than the duration (
+                            {formatDuration(p.duration_sec)}).
+                          </p>
+                        ) : null}
                         <div className="mt-0.5 flex flex-wrap gap-1">
                           {p.framed_pool ? (
                             <span className="font-mono text-[10px] text-muted-foreground">

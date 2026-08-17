@@ -55,12 +55,12 @@ const PROVIDERS: {
       {
         key: "public_key",
         label: "Public key",
-        placeholder: "pk_test_… or pk_live_…",
+        placeholder: "pk_test_xxxxxxxx (from Paystack → API Keys)",
       },
       {
         key: "secret",
         label: "Secret key",
-        placeholder: "sk_test_… or sk_live_…",
+        placeholder: "sk_test_xxxxxxxx (never an email)",
         secret: true,
       },
     ],
@@ -69,7 +69,7 @@ const PROVIDERS: {
     id: "monnify",
     name: "Monnify",
     blurb: "Hosted checkout with transfer, card, and USSD.",
-    docs: "https://sdk.monnify.com/",
+    docs: "https://app.monnify.com/developer",
     fields: [
       {
         key: "api_key",
@@ -109,8 +109,7 @@ const PROVIDERS: {
       {
         key: "public_key",
         label: "Public key",
-        placeholder: "Optional public key",
-        optional: true,
+        placeholder: "OPAYPUB… (required for Cashier create)",
       },
     ],
   },
@@ -210,7 +209,10 @@ export function PaymentsPanel({ token }: { token: string }) {
 
   const openSheet = (id: PaymentProviderId) => {
     setSheetProvider(id);
-    setForm({});
+    const existing = byId[id];
+    setForm({
+      environment: existing?.environment === "live" ? "live" : "test",
+    });
     setShowSecret({});
     setError(null);
   };
@@ -220,7 +222,7 @@ export function PaymentsPanel({ token }: { token: string }) {
     const meta = PROVIDERS.find((p) => p.id === sheetProvider)!;
     const body: Record<string, string | boolean> = {
       enabled: true,
-      environment: "test",
+      environment: form.environment === "live" ? "live" : "test",
     };
 
     for (const f of meta.fields) {
@@ -232,8 +234,29 @@ export function PaymentsPanel({ token }: { token: string }) {
       if (v) body[f.key] = v;
     }
 
+    if (sheetProvider === "paystack") {
+      const pk = String(body.public_key || "");
+      const sk = String(body.secret || "");
+      if (!/^pk_(test|live)_/.test(pk)) {
+        setError("Public key must start with pk_test_ or pk_live_ — not an email.");
+        return;
+      }
+      if (!/^sk_(test|live)_/.test(sk)) {
+        setError("Secret key must start with sk_test_ or sk_live_.");
+        return;
+      }
+    }
+
     if (sheetProvider === "paystack" && typeof body.public_key === "string") {
       body.environment = body.public_key.startsWith("pk_live_")
+        ? "live"
+        : "test";
+    }
+    if (sheetProvider === "monnify" && typeof body.api_key === "string") {
+      body.environment = body.api_key.startsWith("MK_PROD_") ? "live" : "test";
+    }
+    if (sheetProvider === "opay" && typeof body.public_key === "string") {
+      body.environment = /live|OPAYPUB.*[Ll]ive/.test(body.public_key)
         ? "live"
         : "test";
     }
@@ -382,6 +405,15 @@ export function PaymentsPanel({ token }: { token: string }) {
                       {publicSummary(status!)}
                     </p>
                   )}
+                  {meta.id === "paystack" &&
+                    connected &&
+                    typeof status?.public_config?.public_key === "string" &&
+                    !status.public_config.public_key.startsWith("pk_") && (
+                      <p className="mt-1 text-[11px] text-destructive">
+                        Saved public key is not a Paystack key. Open Manage and
+                        paste pk_test_… / sk_test_…
+                      </p>
+                    )}
                 </div>
               </div>
 
@@ -476,6 +508,13 @@ export function PaymentsPanel({ token }: { token: string }) {
                     <code className="block break-all border border-border bg-muted/30 p-3 font-mono text-[11px]">
                       {activeStatus.webhook_url}
                     </code>
+                    <p className="text-[11px] text-muted-foreground">
+                      {activeMeta.id === "paystack"
+                        ? "Paste in Paystack Dashboard → Settings → API Keys & Webhooks."
+                        : activeMeta.id === "monnify"
+                          ? "Paste in Monnify → Settings → Developer → Webhook URL."
+                          : "Paste in OPay → API Keys & Webhooks (callback URL)."}
+                    </p>
                     <Button
                       type="button"
                       size="sm"
@@ -502,6 +541,32 @@ export function PaymentsPanel({ token }: { token: string }) {
                     <AlertDescription className="text-xs">{error}</AlertDescription>
                   </Alert>
                 )}
+
+                <div className="space-y-1.5">
+                  <Label>Environment</Label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(["test", "live"] as const).map((env) => (
+                      <button
+                        key={env}
+                        type="button"
+                        className={cn(
+                          "h-11 rounded-md border text-sm font-semibold capitalize",
+                          (form.environment || "test") === env
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background",
+                        )}
+                        onClick={() =>
+                          setForm((prev) => ({ ...prev, environment: env }))
+                        }
+                      >
+                        {env}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Must match the keys you paste (sandbox vs production).
+                  </p>
+                </div>
 
                 {activeMeta.fields.map((f) => (
                   <div key={f.key} className="space-y-1.5">

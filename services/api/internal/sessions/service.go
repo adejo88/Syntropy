@@ -239,6 +239,9 @@ func sessionDisplay(ls LiveSession) string {
 	if ls.Phone != nil && *ls.Phone != "" {
 		return *ls.Phone
 	}
+	if u := strings.TrimSpace(ls.RadiusUsername); u != "" && !strings.HasPrefix(u, "e_") && !strings.HasPrefix(u, "p_") {
+		return u
+	}
 	if ls.PackageName != "" {
 		return ls.PackageName + " · " + friendlyUser(ls.RadiusUsername)
 	}
@@ -262,7 +265,7 @@ func friendlyUser(u string) string {
 	return u
 }
 
-// Kick enqueues CoA disconnect for an entitlement and marks revoke intent.
+// Kick enqueues CoA disconnect. Paid entitlement stays active (use Revoke to cancel).
 func (s *Service) Kick(ctx context.Context, orgID, entitlementID, actor uuid.UUID, role auth.Role, reason string) error {
 	if !auth.CanWriteOrg(role) {
 		return ErrForbidden
@@ -300,11 +303,6 @@ func (s *Service) Kick(ctx context.Context, orgID, entitlementID, actor uuid.UUI
 	if err != nil {
 		return err
 	}
-
-	_, _ = tx.Exec(ctx, `
-		UPDATE entitlements SET status = 'revoked', updated_at = NOW()
-		WHERE id = $1 AND org_id = $2 AND status IN ('active','grace','pending_fulfillment')
-	`, entitlementID, orgID)
 
 	_, _ = tx.Exec(ctx, `
 		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)

@@ -1,0 +1,2 @@
+ALTER TABLE routers
+    ADD COLUMN IF NOT EXISTS disk_used_pct DOUBLE PRECISION;

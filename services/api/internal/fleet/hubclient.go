@@ -79,6 +79,7 @@ type ROSResource struct {
 	UptimeSec     int64   `json:"uptime_sec"`
 	FreeMemory    int64   `json:"free_memory"`
 	TotalMemory   int64   `json:"total_memory"`
+	DiskUsedPct   float64 `json:"disk_used_pct"`
 	Version       string  `json:"version,omitempty"`
 	BoardName     string  `json:"board_name,omitempty"`
 }
@@ -144,11 +145,19 @@ func (c *HubClient) ListLivePeers(ctx context.Context) ([]LivePeer, error) {
 }
 
 // ListInterfaces GET /internal/v1/ros/interfaces?peer_ip=
-func (c *HubClient) ListInterfaces(ctx context.Context, peerIP string) ([]RouterInterface, error) {
+func (c *HubClient) ListInterfaces(ctx context.Context, peerIP, user, pass string) ([]RouterInterface, error) {
 	if !c.Enabled() {
 		return nil, fmt.Errorf("hub-agent not configured")
 	}
-	u := c.base + "/internal/v1/ros/interfaces?peer_ip=" + url.QueryEscape(peerIP)
+	q := url.Values{}
+	q.Set("peer_ip", peerIP)
+	if user != "" {
+		q.Set("user", user)
+	}
+	if pass != "" {
+		q.Set("password", pass)
+	}
+	u := c.base + "/internal/v1/ros/interfaces?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -164,10 +173,16 @@ func (c *HubClient) ListInterfaces(ctx context.Context, peerIP string) ([]Router
 		return nil, fmt.Errorf("hub interfaces: status %d: %s", res.StatusCode, string(body))
 	}
 	var out struct {
-		Items []RouterInterface `json:"items"`
+		Source string            `json:"source"`
+		Items  []RouterInterface `json:"items"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
 		return nil, err
+	}
+	for i := range out.Items {
+		if out.Items[i].Source == "" {
+			out.Items[i].Source = out.Source
+		}
 	}
 	return out.Items, nil
 }

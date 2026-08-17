@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
-  Cpu,
   Loader2,
   MapPin,
   RefreshCw,
@@ -15,10 +14,6 @@ import { useAdminSession } from "@/components/admin/use-admin-session";
 import { CreateSiteSheet } from "@/components/admin/create-site-sheet";
 import { CreateRouterSheet } from "@/components/admin/create-router-sheet";
 import { RouterBootstrapDialog } from "@/components/admin/router-bootstrap-dialog";
-import {
-  RouterStatusBadge,
-  formatHandshake,
-} from "@/components/admin/router-status-badge";
 import {
   authFetch,
   fetchRouterStatuses,
@@ -37,7 +32,10 @@ import {
 } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
-import { cn } from "@/lib/utils";
+import {
+  RouterMetricCard,
+  type FleetRouterRow,
+} from "@/components/admin/router-fleet-card";
 
 export default function AdminSitesPage() {
   const { token, logout } = useAdminSession();
@@ -119,6 +117,17 @@ export default function AdminSitesPage() {
 
   const onlineCount = [...statusById.values()].filter((s) => s.online).length;
 
+  useEffect(() => {
+    if (routers.length === 0) return;
+    const tick = window.setInterval(() => {
+      void fetchRouterStatuses(
+        token,
+        routers.map((r) => r.id),
+      ).then(setStatusById);
+    }, 15000);
+    return () => window.clearInterval(tick);
+  }, [token, routers]);
+
   const toggle = (siteId: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -131,7 +140,7 @@ export default function AdminSitesPage() {
   return (
     <AdminShell
       title="Sites & routers"
-      subtitle="Locations own NAS routers — expand a site to manage its fleet"
+      subtitle="Expand a site to see its live router grid. Use Block tethering on each NAS so a paid phone cannot share Personal Hotspot."
       onLogout={logout}
     >
       <div className="w-full space-y-6">
@@ -151,6 +160,13 @@ export default function AdminSitesPage() {
           </div>
           <div className="flex items-center gap-2">
             <CreateSiteSheet token={token} onSuccess={() => void load()} />
+            {sites.length > 0 ? (
+              <CreateRouterSheet
+                token={token}
+                sites={sites}
+                onSuccess={() => void load()}
+              />
+            ) : null}
             <Button
               type="button"
               variant="outline"
@@ -264,72 +280,29 @@ export default function AdminSitesPage() {
                             />
                           </div>
                         ) : (
-                          <ul className="space-y-2">
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                             {siteRouters.map((r) => {
-                              const st = statusById.get(r.id);
+                              const row: FleetRouterRow = {
+                                router: r,
+                                status: statusById.get(r.id) ?? null,
+                              };
                               return (
-                                <li
+                                <RouterMetricCard
                                   key={r.id}
-                                  className={cn(
-                                    "flex flex-col gap-3 border border-border/70 bg-card/40 p-3 sm:flex-row sm:items-center sm:justify-between",
-                                  )}
-                                >
-                                  <div className="min-w-0 space-y-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <Server className="size-3.5 text-emerald-500 shrink-0" />
-                                      <p className="font-medium text-sm">
-                                        {r.name}
-                                      </p>
-                                      <RouterStatusBadge status={st} />
-                                      <Badge
-                                        variant={
-                                          r.enforcement_mode === "socket"
-                                            ? "default"
-                                            : "secondary"
-                                        }
-                                        className="uppercase text-[10px]"
-                                      >
-                                        {r.enforcement_mode}
-                                      </Badge>
-                                    </div>
-                                    <p className="font-mono text-[10px] text-muted-foreground pl-5">
-                                      portal{" "}
-                                      <span className="text-primary">
-                                        /p/{r.portal_slug}
-                                      </span>{" "}
-                                      · NAS {r.nas_identifier} ·{" "}
-                                      {formatHandshake(st?.last_handshake_at)}
-                                    </p>
-                                    {(st?.cpu_load_pct != null ||
-                                      st?.memory_used_pct != null) && (
-                                      <p className="font-mono text-[10px] text-muted-foreground pl-5 flex items-center gap-1">
-                                        <Cpu className="size-3" />
-                                        CPU{" "}
-                                        {st.cpu_load_pct != null
-                                          ? `${st.cpu_load_pct.toFixed(0)}%`
-                                          : "—"}{" "}
-                                        · MEM{" "}
-                                        {st.memory_used_pct != null
-                                          ? `${st.memory_used_pct.toFixed(0)}%`
-                                          : "—"}
-                                        {st.temperature_c != null
-                                          ? ` · ${st.temperature_c.toFixed(0)}°C`
-                                          : ""}
-                                      </p>
-                                    )}
-                                  </div>
-                                  <div className="flex items-center gap-2 shrink-0 sm:pl-4">
+                                  row={row}
+                                  token={token}
+                                  footer={
                                     <RouterBootstrapDialog
                                       token={token}
                                       routerId={r.id}
                                       routerName={r.name}
                                       portalSlug={r.portal_slug}
                                     />
-                                  </div>
-                                </li>
+                                  }
+                                />
                               );
                             })}
-                          </ul>
+                          </div>
                         )}
                       </CardContent>
                     )}
@@ -349,21 +322,30 @@ export default function AdminSitesPage() {
                       Routers without a matching site record.
                     </CardDescription>
                   </CardHeader>
-                  <CardContent className="space-y-2">
-                    {routersBySite.orphan.map((r) => (
-                      <div
-                        key={r.id}
-                        className="flex items-center justify-between border border-border p-3 text-sm"
-                      >
-                        <span>{r.name}</span>
-                        <RouterBootstrapDialog
-                          token={token}
-                          routerId={r.id}
-                          routerName={r.name}
-                          portalSlug={r.portal_slug}
-                        />
-                      </div>
-                    ))}
+                  <CardContent>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                      {routersBySite.orphan.map((r) => {
+                        const row: FleetRouterRow = {
+                          router: r,
+                          status: statusById.get(r.id) ?? null,
+                        };
+                        return (
+                          <RouterMetricCard
+                            key={r.id}
+                            row={row}
+                            token={token}
+                            footer={
+                              <RouterBootstrapDialog
+                                token={token}
+                                routerId={r.id}
+                                routerName={r.name}
+                                portalSlug={r.portal_slug}
+                              />
+                            }
+                          />
+                        );
+                      })}
+                    </div>
                   </CardContent>
                 </Card>
               </li>

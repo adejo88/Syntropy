@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Clock, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch } from "@/lib/api";
+import { extendHoursSchema } from "@/lib/validation/entitlement";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -36,11 +37,12 @@ export function ExtendEntitlementSheet({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const h = parseFloat(hours);
-    if (!h || h <= 0) {
-      setApiError("Enter a positive number of hours.");
+    const parsed = extendHoursSchema.safeParse({ hours });
+    if (!parsed.success) {
+      setApiError(parsed.error.issues[0]?.message ?? "Enter a valid duration");
       return;
     }
+    const h = parsed.data.hours;
     const extendSec = Math.max(60, Math.round(h * 3600));
     setApiError(null);
     setLoading(true);

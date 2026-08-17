@@ -24,20 +24,26 @@ type Config struct {
 	JWTRefreshSecret []byte
 	JWTAccessTTL     time.Duration
 	JWTRefreshTTL    time.Duration
+	JWTIssuer        string
+	JWTAudience      string
 
 	KMSMasterKey  []byte
 	KMSKeyID      string
 	KMSKeyVersion int
 
 	// Fleet / Edge
-	RadiusHost      string
-	RadiusAuthPort  int
-	RadiusAcctPort  int
-	WGHubEndpoint   string
-	WGHubPublicKey  string
-	HubAgentBaseURL string
-	HubAgentToken   string
-	PaystackMock    bool
+	RadiusHost       string
+	RadiusAuthPort   int
+	RadiusAcctPort   int
+	WGHubEndpoint    string
+	WGHubPublicKey   string
+	HubAgentBaseURL  string
+	HubAgentToken    string
+	PaystackMock     bool
+	CommsMock        bool
+	DocsPublic       bool
+	WorkerHealthAddr string
+	RadiusSecret     string // platform RADIUS packet secret (CGNAT catch-all)
 
 	// Public host for org network profiles (VPS IP or DNS)
 	PublicHost string
@@ -53,6 +59,9 @@ type Config struct {
 	SeedAdminPassword    string
 	SeedAdminOrgName     string
 	SeedAdminDisplayName string
+
+	// Env is lab | staging | production (optional; public hosts also imply prod).
+	Env string
 }
 
 // Load reads SYNTROPY_* environment variables.
@@ -84,7 +93,7 @@ func Load() (Config, error) {
 		}
 	}
 
-	accessTTL, err := time.ParseDuration(getenv("SYNTROPY_JWT_ACCESS_TTL", "1h"))
+	accessTTL, err := time.ParseDuration(getenv("SYNTROPY_JWT_ACCESS_TTL", "15m"))
 	if err != nil {
 		return Config{}, fmt.Errorf("SYNTROPY_JWT_ACCESS_TTL: %w", err)
 	}
@@ -94,6 +103,8 @@ func Load() (Config, error) {
 	}
 	cfg.JWTAccessTTL = accessTTL
 	cfg.JWTRefreshTTL = refreshTTL
+	cfg.JWTIssuer = getenv("SYNTROPY_JWT_ISSUER", "syntropy")
+	cfg.JWTAudience = getenv("SYNTROPY_JWT_AUDIENCE", "syntropy-api")
 
 	accessSecret := os.Getenv("SYNTROPY_JWT_ACCESS_SECRET")
 	refreshSecret := os.Getenv("SYNTROPY_JWT_REFRESH_SECRET")
@@ -145,8 +156,19 @@ func Load() (Config, error) {
 	cfg.WGHubEndpoint = getenv("SYNTROPY_WG_HUB_ENDPOINT", "localhost:51820")
 	cfg.WGHubPublicKey = getenv("SYNTROPY_WG_HUB_PUBLIC_KEY", "")
 	cfg.HubAgentBaseURL = os.Getenv("SYNTROPY_HUB_AGENT_BASE_URL")
-	cfg.HubAgentToken = getenv("SYNTROPY_HUB_AGENT_TOKEN", "lab-hub-token-change-me")
-	cfg.PaystackMock = getenv("SYNTROPY_PAYSTACK_MOCK", "1") == "1"
+	cfg.HubAgentToken = strings.TrimSpace(os.Getenv("SYNTROPY_HUB_AGENT_TOKEN"))
+	cfg.RadiusSecret = strings.TrimSpace(os.Getenv("SYNTROPY_RADIUS_SECRET"))
+	cfg.Env = strings.ToLower(strings.TrimSpace(getenv("SYNTROPY_ENV", "")))
+	cfg.PaystackMock = getenv("SYNTROPY_PAYSTACK_MOCK", "0") == "1"
+	cfg.CommsMock = getenv("SYNTROPY_COMMS_MOCK", "0") == "1"
+	cfg.DocsPublic = getenv("SYNTROPY_DOCS_PUBLIC", "0") == "1"
+	cfg.WorkerHealthAddr = getenv("SYNTROPY_WORKER_HEALTH_ADDR", "127.0.0.1:8081")
+	if MockForbidden(cfg.PaystackMock, cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase) {
+		return Config{}, fmt.Errorf("SYNTROPY_PAYSTACK_MOCK=1 is forbidden in production (set SYNTROPY_PAYSTACK_MOCK=0)")
+	}
+	if err := ProductionSecretsError(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase, accessSecret, refreshSecret, keyB64, cfg.HubAgentToken); err != nil {
+		return Config{}, err
+	}
 
 	// Public host used when writing org_network_profiles after provision.
 	cfg.PublicHost = firstNonEmpty(
@@ -158,6 +180,9 @@ func Load() (Config, error) {
 	// Local `go run` defaults stay lab-friendly (fallback allowed).
 	cfg.ProvisionStrict = getenv("SYNTROPY_PROVISION_STRICT", "0") == "1"
 	cfg.BootstrapAllowEnvFallback = getenv("SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK", "1") == "1"
+	if cfg.ProvisionStrict && len(cfg.RadiusSecret) < 16 {
+		return Config{}, fmt.Errorf("SYNTROPY_RADIUS_SECRET must be at least 16 characters when SYNTROPY_PROVISION_STRICT=1")
+	}
 
 	// Optional lab admin seed — leave empty in production (no seed org).
 	cfg.SeedAdminEmail = strings.TrimSpace(os.Getenv("SYNTROPY_SEED_ADMIN_EMAIL"))
@@ -194,6 +219,81 @@ func getenvInt(k string, def int) int {
 		return def
 	}
 	return n
+}
+
+// MockForbidden is true when payment HMAC/verify must not be skipped.
+func MockForbidden(mock bool, env, publicAPI, publicPortal string) bool {
+	if !mock {
+		return false
+	}
+	return ProductionLocked(env, publicAPI, publicPortal)
+}
+
+// ProductionLocked is true for explicit production or any public (non-lab) host.
+func ProductionLocked(env, publicAPI, publicPortal string) bool {
+	e := strings.ToLower(strings.TrimSpace(env))
+	if e == "production" || e == "prod" {
+		return true
+	}
+	return !isLabHost(publicAPI) || !isLabHost(publicPortal)
+}
+
+// Known committed / example secrets that must never ship as production values.
+const (
+	committedKMSZero    = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	committedKMSCompose = "5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ="
+	defaultLabHubToken  = "lab-hub-token-change-me"
+)
+
+// IsPlaceholderSecret reports well-known example, lab, or committed secrets.
+func IsPlaceholderSecret(v string) bool {
+	s := strings.ToLower(strings.TrimSpace(v))
+	if s == "" {
+		return false
+	}
+	if s == strings.ToLower(committedKMSZero) || s == strings.ToLower(committedKMSCompose) {
+		return true
+	}
+	if s == defaultLabHubToken || strings.Contains(s, "lab-hub-token") {
+		return true
+	}
+	return strings.Contains(s, "change-me") ||
+		strings.Contains(s, "change_me") ||
+		strings.Contains(s, "changeme")
+}
+
+// ProductionSecretsError rejects placeholder JWT/KMS/hub values on public hosts.
+func ProductionSecretsError(env, publicAPI, publicPortal, jwtAccess, jwtRefresh, kmsB64, hubToken string) error {
+	if !ProductionLocked(env, publicAPI, publicPortal) {
+		return nil
+	}
+	switch {
+	case IsPlaceholderSecret(jwtAccess):
+		return fmt.Errorf("SYNTROPY_JWT_ACCESS_SECRET looks like a placeholder; generate a real secret")
+	case IsPlaceholderSecret(jwtRefresh):
+		return fmt.Errorf("SYNTROPY_JWT_REFRESH_SECRET looks like a placeholder; generate a real secret")
+	case IsPlaceholderSecret(kmsB64):
+		return fmt.Errorf("SYNTROPY_KMS_MASTER_KEY_B64 is a committed example key; generate a new 32-byte key")
+	case strings.TrimSpace(hubToken) == "":
+		return fmt.Errorf("SYNTROPY_HUB_AGENT_TOKEN is required in production")
+	case IsPlaceholderSecret(hubToken):
+		return fmt.Errorf("SYNTROPY_HUB_AGENT_TOKEN looks like a placeholder; generate a real token")
+	}
+	return nil
+}
+
+func isLabHost(raw string) bool {
+	u := strings.ToLower(strings.TrimSpace(raw))
+	if u == "" {
+		return true
+	}
+	u = strings.TrimPrefix(u, "https://")
+	u = strings.TrimPrefix(u, "http://")
+	host := u
+	if i := strings.IndexAny(u, "/:"); i >= 0 {
+		host = u[:i]
+	}
+	return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0"
 }
 
 func firstNonEmpty(vals ...string) string {

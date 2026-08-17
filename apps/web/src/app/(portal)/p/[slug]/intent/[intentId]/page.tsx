@@ -1,10 +1,23 @@
 "use client";
 
-import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams, useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, Wifi } from "lucide-react";
-import { apiBase, formatNaira, getIntent } from "@/lib/api";
+import {
+  apiBase,
+  confirmIntent,
+  formatNaira,
+  getIntent,
+} from "@/lib/api";
+import { loadHandoff } from "@/lib/handoff";
+
+function handoffHeaders(intentId: string): HeadersInit {
+  const tok = loadHandoff(intentId);
+  return tok ? { "X-Handoff-Token": tok } : {};
+}
 import { CredentialsCard } from "@/components/portal/credentials-card";
+import { VoucherResult } from "@/components/portal/voucher-result";
 
 type Intent = {
   id: string;
@@ -17,6 +30,9 @@ type Intent = {
   checkout_url?: string;
   entitlement_id?: string;
   service_type?: string;
+  fulfillment?: string;
+  voucher_code?: string;
+  voucher_hint?: string;
   package_snapshot?: { service_type?: string; name?: string };
 };
 
@@ -39,11 +55,14 @@ function statusLabel(s: string): string {
     case "fulfilled":
       return "Ready";
     case "fulfillment_pending":
+    case "paid":
       return "Activating";
     case "pending":
     case "awaiting_payment":
+    case "awaiting_customer_payment":
       return "Awaiting payment";
     case "failed":
+    case "expired":
       return "Failed";
     default:
       return s;
@@ -52,11 +71,8 @@ function statusLabel(s: string): string {
 
 export default function IntentStatusPage() {
   const params = useParams<{ slug: string; intentId: string }>();
-  const search =
-    typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search)
-      : null;
-  const linkLogin = search?.get("link-login") || "";
+  const search = useSearchParams();
+  const linkLogin = search.get("link-login") || "";
   const [intent, setIntent] = useState<Intent | null>(null);
   const [login, setLogin] = useState<{
     username: string;
@@ -66,70 +82,97 @@ export default function IntentStatusPage() {
   } | null>(null);
   const [restore, setRestore] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const confirmed = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
-    const tick = async () => {
-      try {
-        const data = await getIntent(params.intentId);
-        if (cancelled) return;
-        setIntent(data);
-        if (
-          (data.status === "fulfilled" ||
-            data.status === "fulfillment_pending") &&
-          data.entitlement_id
-        ) {
-          const svc =
-            data.service_type ||
-            data.package_snapshot?.service_type ||
-            "hotspot";
-          if (svc === "pppoe") {
-            const res = await fetch(
-              `${apiBase()}/v1/portal/pppoe/credentials/${data.entitlement_id}`,
-            );
-            if (res.ok) {
-              const body = await res.json();
-              if (body.password) {
-                setLogin({
-                  username: body.username,
-                  password: body.password,
-                  kind: "pppoe",
-                  framed_pool: body.framed_pool,
-                });
-              }
-            }
-          } else {
-            const res = await fetch(
-              `${apiBase()}/v1/portal/entitlements/${data.entitlement_id}/hotspot_login`,
-            );
-            if (res.ok) {
-              const body = await res.json();
-              if (body.hotspot_login?.password) {
-                setLogin({
-                  username: body.hotspot_login.username,
-                  password: body.hotspot_login.password,
-                  kind: "hotspot",
-                });
-              }
-              if (body.restore_token) setRestore(body.restore_token);
+    const apply = async (data: Intent) => {
+      if (cancelled) return;
+      setIntent((prev) => {
+        if (data.voucher_code || !prev?.voucher_code) return data;
+        return { ...data, voucher_code: prev.voucher_code };
+      });
+      if (
+        (data.status === "fulfilled" ||
+          data.status === "fulfillment_pending" ||
+          data.status === "paid") &&
+        data.entitlement_id
+      ) {
+        const svc =
+          data.service_type ||
+          data.package_snapshot?.service_type ||
+          "hotspot";
+        if (svc === "pppoe") {
+          const res = await fetch(
+            `${apiBase()}/v1/portal/pppoe/credentials/${data.entitlement_id}`,
+            { headers: handoffHeaders(params.intentId) },
+          );
+          if (res.ok) {
+            const body = await res.json();
+            if (body.password) {
+              setLogin({
+                username: body.username,
+                password: body.password,
+                kind: "pppoe",
+                framed_pool: body.framed_pool,
+              });
             }
           }
+        } else {
+          const res = await fetch(
+            `${apiBase()}/v1/portal/entitlements/${data.entitlement_id}/hotspot_login`,
+            { headers: handoffHeaders(params.intentId) },
+          );
+          if (res.ok) {
+            const body = await res.json();
+            if (body.hotspot_login?.password) {
+              setLogin({
+                username: body.hotspot_login.username,
+                password: body.hotspot_login.password,
+                kind: "hotspot",
+              });
+            }
+            if (body.restore_token) setRestore(body.restore_token);
+          }
         }
+      }
+    };
+
+    const tick = async () => {
+      try {
+        if (!confirmed.current) {
+          confirmed.current = true;
+          try {
+            const data = await confirmIntent(params.intentId);
+            await apply(data);
+            return;
+          } catch {
+            /* fall through to GET */
+          }
+        }
+        const data = await getIntent(params.intentId);
+        await apply(data);
       } catch (e) {
         if (!cancelled)
           setError(e instanceof Error ? e.message : "Could not load status");
       }
     };
-    tick();
-    const id = setInterval(tick, 2000);
+    void tick();
+    const id = setInterval(() => void tick(), 2000);
+    const stop = setTimeout(() => clearInterval(id), 120_000);
     return () => {
       cancelled = true;
       clearInterval(id);
+      clearTimeout(stop);
     };
   }, [params.intentId]);
 
   const done =
-    intent?.status === "fulfilled" || intent?.status === "fulfillment_pending";
+    intent?.status === "fulfilled" ||
+    intent?.status === "fulfillment_pending" ||
+    intent?.status === "paid";
+  const failed =
+    intent?.status === "failed" || intent?.status === "expired";
 
   return (
     <div className="min-h-dvh w-full bg-zinc-100 text-zinc-900">
@@ -171,7 +214,7 @@ export default function IntentStatusPage() {
               <span
                 className="rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white"
                 style={{
-                  backgroundColor: done ? ACCENT : "#a1a1aa",
+                  backgroundColor: done ? ACCENT : failed ? "#b91c1c" : "#a1a1aa",
                 }}
               >
                 {statusLabel(intent.status)}
@@ -197,10 +240,11 @@ export default function IntentStatusPage() {
                 mono
               />
               {(intent.checkout_url || intent.authorization_url) &&
-                !done && (
+                !done &&
+                !failed && (
                   <a
                     href={intent.checkout_url || intent.authorization_url}
-                    className="mt-2 flex h-11 items-center justify-center rounded-lg text-sm font-semibold text-white"
+                    className="mt-2 flex h-12 items-center justify-center rounded-lg text-sm font-semibold text-white"
                     style={{ backgroundColor: ACCENT }}
                   >
                     Open {providerLabel(intent.provider)} checkout
@@ -208,31 +252,54 @@ export default function IntentStatusPage() {
                 )}
             </dl>
           )}
-          {intent && !done && !login && (
+          {intent && !done && !login && !failed && (
             <p className="mt-4 flex items-center gap-2 text-xs text-zinc-500">
               <Loader2 className="size-3.5 animate-spin" aria-hidden />
-              Waiting for payment confirmation…
+              Confirming payment with {providerLabel(intent.provider)}…
             </p>
+          )}
+          {failed && (
+            <Link
+              href={`/p/${params.slug}${typeof window !== "undefined" ? window.location.search : ""}`}
+              className="mt-4 flex h-12 items-center justify-center rounded-lg text-sm font-semibold text-white"
+              style={{ backgroundColor: ACCENT }}
+            >
+              Try again
+            </Link>
           )}
         </div>
 
-        {login && (
+        {intent?.fulfillment === "voucher" && done && (
+          <div className="mt-4">
+            <VoucherResult
+              code={intent.voucher_code}
+              hint={intent.voucher_hint}
+              planName={intent.package_snapshot?.name}
+              accent={ACCENT}
+            />
+          </div>
+        )}
+
+        {login && intent?.fulfillment !== "voucher" && (
           <div className="mt-4">
             <CredentialsCard
               title={
-                login.kind === "pppoe" ? "PPPoE credentials" : "Hotspot login"
+                login.kind === "pppoe" ? "PPPoE credentials" : "You’re online"
               }
               description={
                 login.kind === "pppoe"
                   ? "Password is shown once. Configure on the CPE or dialer."
-                  : "Tap Connect to finish authentication on the router."
+                  : linkLogin
+                    ? "Connecting you to Wi‑Fi…"
+                    : "Use these details on the hotspot login page."
               }
               username={login.username}
               password={login.password}
-              restoreToken={restore}
-              framedPool={login.framed_pool}
+              restoreToken={login.kind === "pppoe" ? restore : null}
+              framedPool={login.kind === "pppoe" ? login.framed_pool : null}
               accent={ACCENT}
               linkLogin={linkLogin || null}
+              autoConnect={login.kind !== "pppoe"}
             />
           </div>
         )}

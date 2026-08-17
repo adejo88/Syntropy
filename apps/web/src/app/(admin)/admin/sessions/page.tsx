@@ -26,7 +26,14 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { DataTable } from "@/components/data-table/data-table";
 import { DataTableColumnHeader } from "@/components/data-table/data-table-column-header";
 import { createDataTableColumns } from "@/components/data-table/features";
@@ -46,6 +53,7 @@ export default function AdminSessionsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [kicking, setKicking] = useState<string | null>(null);
+  const [kickTarget, setKickTarget] = useState<LiveSession | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -75,13 +83,6 @@ export default function AdminSessionsPage() {
   }, [load]);
 
   const kick = async (entitlementId: string) => {
-    if (
-      !confirm(
-        "Kick this session? This enqueues RADIUS CoA disconnect and revokes the entitlement.",
-      )
-    ) {
-      return;
-    }
     setKicking(entitlementId);
     try {
       const res = await authFetch(
@@ -97,7 +98,8 @@ export default function AdminSessionsPage() {
         toast.error(body.error?.message || "Kick failed");
         return;
       }
-      toast.success("CoA disconnect enqueued");
+      toast.success("User disconnected");
+      setKickTarget(null);
       void load();
     } catch {
       toast.error("Network error");
@@ -150,137 +152,154 @@ export default function AdminSessionsPage() {
           </Alert>
         )}
 
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Card size="sm">
+            <CardHeader className="pb-2">
+              <CardDescription>Online now</CardDescription>
+              <CardTitle className="font-mono text-2xl normal-case">
+                {onlineCount}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+          <Card size="sm">
+            <CardHeader className="pb-2">
+              <CardDescription>In this list</CardDescription>
+              <CardTitle className="font-mono text-2xl normal-case">
+                {items.length}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+          <Card size="sm">
+            <CardHeader className="pb-2">
+              <CardDescription>Data used</CardDescription>
+              <CardTitle className="font-mono text-2xl normal-case">
+                {formatBytes(
+                  items.reduce(
+                    (a, s) => a + (s.total_octets ?? s.bytes_used ?? 0),
+                    0,
+                  ),
+                )}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+        </div>
+
         <Card size="sm">
           <CardHeader>
             <CardTitle className="normal-case tracking-tight text-base flex items-center gap-2">
               <Activity className="size-4 text-primary" />
-              Session monitor
+              Who is on Wi‑Fi
             </CardTitle>
             <CardDescription>
-              Kick sends outbox <code className="font-mono text-xs">coa_disconnect</code>{" "}
-              via hub-agent over WireGuard.
+              Disconnect removes them from the network.
             </CardDescription>
           </CardHeader>
           <CardContent>
             <DataTable
               columns={sessionCols.columns([
-                sessionCols.accessor("radius_username", {
+                sessionCols.accessor("display_name", {
                   header: ({ column }) => (
-                    <DataTableColumnHeader column={column} title="User" />
-                  ),
-                  cell: ({ row }) => {
-                    const s = row.original;
-                    return (
-                      <div className="space-y-0.5">
-                        <p className="text-sm font-semibold">
-                          {s.display_name || s.phone || s.package_name || "Guest"}
-                        </p>
-                        <p className="font-mono text-[10px] text-muted-foreground">
-                          {s.radius_username || "—"}
-                        </p>
-                        <div className="flex flex-wrap gap-1">
-                          <Badge variant="outline" className="text-[10px] uppercase">
-                            {s.service_type || "—"}
-                          </Badge>
-                          {s.package_name ? (
-                            <Badge variant="secondary" className="text-[10px] normal-case">
-                              {s.package_name}
-                            </Badge>
-                          ) : null}
-                          <Badge
-                            variant={s.online ? "default" : "outline"}
-                            className="text-[10px]"
-                          >
-                            {s.online ? "online" : s.status}
-                          </Badge>
-                        </div>
-                      </div>
-                    );
-                  },
-                }),
-                sessionCols.accessor("framed_ip", {
-                  header: ({ column }) => (
-                    <DataTableColumnHeader column={column} title="Link" />
+                    <DataTableColumnHeader column={column} title="Who" />
                   ),
                   cell: ({ row }) => (
-                    <div className="font-mono text-[10px]">
-                      <div>{row.original.framed_ip || "—"}</div>
+                    <p className="text-sm font-semibold">
+                      {row.original.display_name ||
+                        row.original.phone ||
+                        "Guest"}
+                    </p>
+                  ),
+                }),
+                sessionCols.accessor("package_name", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Plan" />
+                  ),
+                  cell: ({ row }) => (
+                    <span className="text-sm">
+                      {row.original.package_name || "—"}
+                    </span>
+                  ),
+                }),
+                sessionCols.accessor("mac_address", {
+                  header: ({ column }) => (
+                    <DataTableColumnHeader column={column} title="Device" />
+                  ),
+                  cell: ({ row }) => (
+                    <div className="font-mono text-xs">
+                      <div>{(row.original.mac_address || "—").toUpperCase()}</div>
                       <div className="text-muted-foreground">
-                        {row.original.mac_address || ""}
+                        {row.original.framed_ip || ""}
                       </div>
                     </div>
                   ),
                 }),
                 sessionCols.accessor("site_name", {
                   header: ({ column }) => (
-                    <DataTableColumnHeader column={column} title="Site / Router" />
+                    <DataTableColumnHeader column={column} title="Where" />
                   ),
                   cell: ({ row }) => (
-                    <div className="text-xs">
+                    <div className="text-sm">
                       <p>{row.original.site_name || "—"}</p>
-                      <p className="font-mono text-[10px] text-muted-foreground">
-                        {row.original.router_name || row.original.nas_identifier || ""}
+                      <p className="text-xs text-muted-foreground">
+                        {row.original.router_name || ""}
                       </p>
                     </div>
                   ),
                 }),
                 sessionCols.accessor("session_time_sec", {
                   header: ({ column }) => (
-                    <DataTableColumnHeader column={column} title="Uptime" />
+                    <DataTableColumnHeader column={column} title="Online for" />
                   ),
                   cell: ({ row }) => (
-                    <span className="font-mono text-xs">
+                    <span className="font-mono text-sm tabular-nums">
                       {formatUptime(row.original.session_time_sec)}
                     </span>
                   ),
                 }),
                 sessionCols.accessor("total_octets", {
                   header: ({ column }) => (
-                    <DataTableColumnHeader column={column} title="Traffic" />
+                    <DataTableColumnHeader column={column} title="Data" />
                   ),
                   cell: ({ row }) => (
-                    <div className="font-mono text-[10px]">
-                      ↓{formatBytes(row.original.input_octets)} · ↑
-                      {formatBytes(row.original.output_octets)}
-                      <div className="text-muted-foreground">
-                        Σ {formatBytes(row.original.total_octets ?? row.original.bytes_used)}
-                      </div>
-                    </div>
+                    <span className="font-mono text-sm tabular-nums">
+                      {formatBytes(
+                        row.original.total_octets ?? row.original.bytes_used,
+                      )}
+                    </span>
                   ),
                 }),
-                sessionCols.accessor("expires_at", {
+                sessionCols.accessor("online", {
                   header: ({ column }) => (
-                    <DataTableColumnHeader column={column} title="Expires" />
+                    <DataTableColumnHeader column={column} title="Status" />
                   ),
                   cell: ({ row }) => (
-                    <span className="font-mono text-[10px]">
-                      {row.original.expires_at
-                        ? new Date(row.original.expires_at).toLocaleString()
-                        : "—"}
+                    <span className="inline-flex items-center gap-1.5 text-sm">
+                      <span
+                        className={
+                          row.original.online
+                            ? "size-2 rounded-full bg-emerald-500"
+                            : "size-2 rounded-full bg-zinc-400"
+                        }
+                      />
+                      {row.original.online ? "Online" : "Idle"}
                     </span>
                   ),
                 }),
                 sessionCols.display({
                   id: "actions",
-                  header: () => <div className="text-right">Action</div>,
+                  header: () => <div className="text-right"> </div>,
                   enableSorting: false,
                   enableHiding: false,
                   cell: ({ row }) => (
                     <div className="text-right">
                       <Button
                         type="button"
-                        variant="ghost"
-                        size="xs"
-                        disabled={kicking === row.original.entitlement_id}
-                        className="text-muted-foreground hover:text-destructive"
-                        onClick={() => void kick(row.original.entitlement_id)}
+                        variant="outline"
+                        size="sm"
+                        className="min-h-10"
+                        onClick={() => setKickTarget(row.original)}
                       >
-                        {kicking === row.original.entitlement_id ? (
-                          <Loader2 className="size-3.5 animate-spin" />
-                        ) : (
-                          <ShieldOff className="size-3.5" />
-                        )}
-                        Kick
+                        <ShieldOff className="size-3.5" />
+                        Disconnect
                       </Button>
                     </div>
                   ),
@@ -289,28 +308,58 @@ export default function AdminSessionsPage() {
               data={items}
               loading={loading && items.length === 0}
               searchKeys={["radius_username", "display_name", "phone", "mac_address", "site_name"]}
-              searchPlaceholder="Search user, MAC, site…"
+              searchPlaceholder="Search name, phone, MAC, site…"
               facets={[
                 {
-                  columnId: "status",
+                  columnId: "online",
                   title: "Status",
                   options: [
-                    { label: "Active", value: "active" },
-                    { label: "Grace", value: "grace" },
+                    { label: "Online", value: "true" },
+                    { label: "Idle", value: "false" },
                   ],
                 },
               ]}
               getRowId={(s) => s.entitlement_id}
-              emptyMessage="No active or grace entitlements right now."
+              emptyMessage="No one is online."
             />
           </CardContent>
         </Card>
 
         <p className="text-xs text-muted-foreground flex items-center gap-2">
           <Wifi className="size-3.5" />
-          Auto-refreshes every 15s while this page is open.
+          Updates every 15 seconds.
         </p>
       </div>
+
+      <Dialog
+        open={kickTarget != null}
+        onOpenChange={(open) => {
+          if (!open) setKickTarget(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Disconnect this user?</DialogTitle>
+            <DialogDescription>
+              {kickTarget?.display_name || kickTarget?.phone || "This guest"}{" "}
+              will lose Wi‑Fi until they pay or redeem again.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setKickTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={!kickTarget || kicking === kickTarget.entitlement_id}
+              onClick={() => kickTarget && void kick(kickTarget.entitlement_id)}
+            >
+              Disconnect
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </AdminShell>
   );
 }

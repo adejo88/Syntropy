@@ -2,6 +2,9 @@ package onboard
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +26,7 @@ var (
 	ErrInvalidInput = errors.New("invalid input")
 	ErrConflict     = errors.New("conflict")
 	ErrNotReady     = errors.New("not ready")
+	ErrUsed         = errors.New("already completed")
 )
 
 // Step is one checklist item in the provision UI.
@@ -79,10 +83,11 @@ type CreateRequest struct {
 
 // CreateResult is returned after org create + workspace job.
 type CreateResult struct {
-	JobID   uuid.UUID `json:"job_id"`
-	OrgID   uuid.UUID `json:"org_id"`
-	OrgName string    `json:"org_name"`
-	Email   string    `json:"email"`
+	JobID         uuid.UUID `json:"job_id"`
+	CompleteToken string    `json:"complete_token,omitempty"`
+	OrgID         uuid.UUID `json:"org_id"`
+	OrgName       string    `json:"org_name"`
+	Email         string    `json:"email"`
 }
 
 // EdgeConfig is pre-deployed platform edge endpoints (from VPS env).
@@ -187,12 +192,24 @@ func (s *Service) CreateOrganization(ctx context.Context, req CreateRequest) (Cr
 	stepsJSON, _ := json.Marshal(steps)
 
 	jobID := uuid.New()
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO org_provision_jobs (id, org_id, owner_user_id, status, steps, percent)
-		VALUES ($1, $2, $3, 'queued', $4::jsonb, 25)
-	`, jobID, org.ID, ownerID, string(stepsJSON))
+	rawTok, tokHash, err := newCompleteToken()
 	if err != nil {
 		return CreateResult{}, err
+	}
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO org_provision_jobs (id, org_id, owner_user_id, status, steps, percent, complete_token_hash)
+		VALUES ($1, $2, $3, 'queued', $4::jsonb, 25, $5)
+	`, jobID, org.ID, ownerID, string(stepsJSON), tokHash)
+	if err != nil {
+		// Column may not exist until migration 000019 — fall back so signup still works.
+		_, err = s.pool.Exec(ctx, `
+			INSERT INTO org_provision_jobs (id, org_id, owner_user_id, status, steps, percent)
+			VALUES ($1, $2, $3, 'queued', $4::jsonb, 25)
+		`, jobID, org.ID, ownerID, string(stepsJSON))
+		if err != nil {
+			return CreateResult{}, err
+		}
+		_, _ = s.pool.Exec(ctx, `UPDATE org_provision_jobs SET complete_token_hash = $2 WHERE id = $1`, jobID, tokHash)
 	}
 	_, _ = s.pool.Exec(ctx, `
 		INSERT INTO org_network_profiles (org_id, status) VALUES ($1, 'provisioning')
@@ -205,7 +222,7 @@ func (s *Service) CreateOrganization(ctx context.Context, req CreateRequest) (Cr
 		// job marked failed inside finishWorkspace
 	}
 
-	return CreateResult{JobID: jobID, OrgID: org.ID, OrgName: org.Name, Email: req.Email}, nil
+	return CreateResult{JobID: jobID, CompleteToken: rawTok, OrgID: org.ID, OrgName: org.Name, Email: req.Email}, nil
 }
 
 func (s *Service) finishWorkspace(ctx context.Context, jobID, orgID uuid.UUID) error {
@@ -325,8 +342,11 @@ func (s *Service) RetryJob(ctx context.Context, jobID uuid.UUID) (Job, error) {
 	return s.GetJob(ctx, jobID)
 }
 
-// CompleteTokens issues session when job is ready.
-func (s *Service) CompleteTokens(ctx context.Context, jobID uuid.UUID) (auth.TokenPair, error) {
+// CompleteTokens issues session when job is ready. Token is single-use.
+func (s *Service) CompleteTokens(ctx context.Context, jobID uuid.UUID, completeToken string) (auth.TokenPair, error) {
+	if strings.TrimSpace(completeToken) == "" {
+		return auth.TokenPair{}, ErrInvalidInput
+	}
 	j, err := s.GetJob(ctx, jobID)
 	if err != nil {
 		return auth.TokenPair{}, err
@@ -337,6 +357,25 @@ func (s *Service) CompleteTokens(ctx context.Context, jobID uuid.UUID) (auth.Tok
 	if j.OwnerUserID == nil {
 		return auth.TokenPair{}, ErrNotFound
 	}
+
+	hash := hashCompleteToken(completeToken)
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE org_provision_jobs
+		SET completed_at = NOW()
+		WHERE id = $1 AND complete_token_hash = $2 AND completed_at IS NULL
+	`, jobID, hash)
+	if err != nil {
+		return auth.TokenPair{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		var used *time.Time
+		_ = s.pool.QueryRow(ctx, `SELECT completed_at FROM org_provision_jobs WHERE id = $1`, jobID).Scan(&used)
+		if used != nil {
+			return auth.TokenPair{}, ErrUsed
+		}
+		return auth.TokenPair{}, ErrInvalidInput
+	}
+
 	var email string
 	var role auth.Role
 	err = s.pool.QueryRow(ctx, `
@@ -348,6 +387,21 @@ func (s *Service) CompleteTokens(ctx context.Context, jobID uuid.UUID) (auth.Tok
 		return auth.TokenPair{}, err
 	}
 	return s.auth.IssueForMember(ctx, *j.OwnerUserID, j.OrgID, role, email)
+}
+
+func newCompleteToken() (raw string, hash []byte, err error) {
+	b := make([]byte, 32)
+	if _, err = rand.Read(b); err != nil {
+		return "", nil, err
+	}
+	raw = base64.RawURLEncoding.EncodeToString(b)
+	sum := sha256.Sum256([]byte(raw))
+	return raw, sum[:], nil
+}
+
+func hashCompleteToken(raw string) []byte {
+	sum := sha256.Sum256([]byte(raw))
+	return sum[:]
 }
 
 // GetNetworkProfile returns org edge inventory.
