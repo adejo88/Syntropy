@@ -47,8 +47,11 @@ fi
 DB_HOST="${DB_HOST:-postgres}"
 DB_PORT="${DB_PORT:-5432}"
 DB_NAME="${DB_NAME:-syntropy}"
-DB_USER="${DB_USER:-syntropy_app}"
-DB_PASS="${DB_PASS:-syntropy_app_dev}"
+DB_USER="${DB_USER:-syntropy_radius}"
+if [ -z "${DB_PASS}" ]; then
+  echo "FATAL: syntropy-radius missing database password (SYNTROPY_RADIUS_DB_PASSWORD)." >&2
+  exit 1
+fi
 
 # Escape sed replacement specials in password
 escape_sed() {
@@ -110,9 +113,39 @@ else
   rm -f "$TCP_SITE"
 fi
 
-# Simultaneous-Use in radcheck is a no-op unless session { sql } is live.
+# --- sites-enabled/default surgery -----------------------------------------
+# Upstream layout changes must never silently disable SQL authorization:
+# without `sql` in authorize, every Access-Request rejects (radcheck is never
+# consulted) and hotspot users bounce back to the captive portal forever.
 DEFAULT_SITE="/etc/raddb/sites-enabled/default"
+
+authorize_section() {
+  # Top-level sections close with "}" at column 0 in stock FreeRADIUS site files.
+  sed -n '/^[[:space:]]*authorize[[:space:]]*{$/,/^}/p' "$DEFAULT_SITE" 2>/dev/null
+}
+
+has_module_call() {
+  authorize_section | grep -Eq "^[[:space:]]*-?${1}[[:space:]]*(#.*)?$"
+}
+
+insert_into_authorize() {
+  tmp="$(mktemp)"
+  awk -v line="$1" '
+    { print }
+    !done && /^[[:space:]]*authorize[[:space:]]*\{$/ { print line; done=1 }
+  ' "$DEFAULT_SITE" > "$tmp" && mv "$tmp" "$DEFAULT_SITE"
+}
+
 if [ -f "$DEFAULT_SITE" ] && [ -w "$DEFAULT_SITE" ]; then
+  # expiration before sql so final execution order inside authorize is sql → expiration
+  for mod in expiration sql; do
+    if ! has_module_call "$mod"; then
+      insert_into_authorize "	-$mod"
+      echo "syntropy-radius: injected -$mod into authorize{} ($DEFAULT_SITE)" >&2
+    fi
+  done
+
+  # Simultaneous-Use in radcheck is a no-op unless session { sql } is live.
   if grep -q '^session {' "$DEFAULT_SITE"; then
     awk '
       BEGIN { in_s=0 }
@@ -128,9 +161,32 @@ if [ -f "$DEFAULT_SITE" ] && [ -w "$DEFAULT_SITE" ]; then
     printf '\nsession {\n\tsql\n}\n' >> "$DEFAULT_SITE"
   fi
   echo "syntropy-radius: session { sql } enabled for Simultaneous-Use" >&2
+
+  # Fail loud: broken AAA config = every user bounced back to the portal.
+  if ! has_module_call sql || ! has_module_call expiration; then
+    echo "FATAL: syntropy-radius could not enable sql/expiration in ${DEFAULT_SITE} authorize section." >&2
+    echo "Refusing to start — RADIUS would reject all users. Fix the site config or image layout." >&2
+    exit 1
+  fi
+else
+  echo "FATAL: ${DEFAULT_SITE} missing or not writable; refusing to start without verified SQL authorization." >&2
+  exit 1
 fi
 
 echo "syntropy-radius: sql host=${DB_HOST} port=${DB_PORT} db=${DB_NAME} user=${DB_USER}" >&2
+
+# Localhost radtest client — never testing123. Skip if secret unset (SQL nas only).
+CLIENTS_CONF="/etc/raddb/clients.conf"
+RADIUS_SECRET="${SYNTROPY_RADIUS_SECRET:-}"
+if [ -f "$CLIENTS_CONF" ] && [ -w "$CLIENTS_CONF" ]; then
+  if [ -n "$RADIUS_SECRET" ]; then
+    RADIUS_SECRET_ESC="$(escape_sed "$RADIUS_SECRET")"
+    sed -i -e "s|@RADIUS_SECRET@|${RADIUS_SECRET_ESC}|g" "$CLIENTS_CONF"
+  else
+    echo "syntropy-radius: SYNTROPY_RADIUS_SECRET unset — disabling static localhost client (SQL nas only)" >&2
+    printf '# no static clients; SQL nas table is authoritative\n' > "$CLIENTS_CONF"
+  fi
+fi
 
 # Never persist User-Password in radpostauth. Replace the whole xlat,
 # not %{User-Password} alone — that would leave %{***:-%{Chap-Password}}.
@@ -144,6 +200,26 @@ do
       -e "s/'%{User-Password}'/'***'/g" \
       "$q" || true
     echo "syntropy-radius: redacted User-Password in $q" >&2
+  fi
+done
+
+# Simultaneous-Use needs an active-session COUNT against radacct.
+# Stock queries.conf leaves simul_count_query commented. Enable idempotently.
+for q in \
+  /etc/raddb/mods-config/sql/main/postgresql/queries.conf \
+  /etc/freeradius/3.0/mods-config/sql/main/postgresql/queries.conf
+do
+  if [ -f "$q" ] && [ -w "$q" ]; then
+    sed -i -E 's/^[[:space:]]*#[[:space:]]*(simul_count_query)/\1/' "$q" || true
+    if ! grep -q '^[[:space:]]*simul_count_query' "$q"; then
+      printf '\nsimul_count_query = "SELECT COUNT(*) FROM ${acct_table1} WHERE username = '"'"'%%{SQL-User-Name}'"'"' AND acctstoptime IS NULL"\n' >> "$q"
+    fi
+    if grep -q 'Acct-Input-Gigawords' "$q" && grep -q 'Acct-Output-Gigawords' "$q"; then
+      echo "syntropy-radius: accounting folds Acct-*-Gigawords into 64-bit octets ($q)" >&2
+    else
+      echo "syntropy-radius: WARNING $q missing Acct-*-Gigawords fold — 4GiB wrap risk" >&2
+    fi
+    echo "syntropy-radius: simul_count_query enabled in $q" >&2
   fi
 done
 

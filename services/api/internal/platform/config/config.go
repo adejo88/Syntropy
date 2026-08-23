@@ -163,9 +163,6 @@ func Load() (Config, error) {
 	cfg.CommsMock = getenv("SYNTROPY_COMMS_MOCK", "0") == "1"
 	cfg.DocsPublic = getenv("SYNTROPY_DOCS_PUBLIC", "0") == "1"
 	cfg.WorkerHealthAddr = getenv("SYNTROPY_WORKER_HEALTH_ADDR", "127.0.0.1:8081")
-	if MockForbidden(cfg.PaystackMock, cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase) {
-		return Config{}, fmt.Errorf("SYNTROPY_PAYSTACK_MOCK=1 is forbidden in production (set SYNTROPY_PAYSTACK_MOCK=0)")
-	}
 	if err := ProductionSecretsError(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase, accessSecret, refreshSecret, keyB64, cfg.HubAgentToken); err != nil {
 		return Config{}, err
 	}
@@ -176,21 +173,45 @@ func Load() (Config, error) {
 		hostOnlyFromURL(cfg.PublicAPIBase),
 	)
 	cfg.WGSubnet = getenv("SYNTROPY_WG_SUBNET", "10.0.0.0/24")
-	// Compose/VPS .env sets PROVISION_STRICT=1 and BOOTSTRAP_ALLOW_ENV_FALLBACK=0.
-	// Local `go run` defaults stay lab-friendly (fallback allowed).
+	// Local `go run` keeps fallback; production policy below forces strict.
 	cfg.ProvisionStrict = getenv("SYNTROPY_PROVISION_STRICT", "0") == "1"
 	cfg.BootstrapAllowEnvFallback = getenv("SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK", "1") == "1"
-	if cfg.ProvisionStrict && len(cfg.RadiusSecret) < 16 {
-		return Config{}, fmt.Errorf("SYNTROPY_RADIUS_SECRET must be at least 16 characters when SYNTROPY_PROVISION_STRICT=1")
-	}
 
-	// Optional lab admin seed — leave empty in production (no seed org).
 	cfg.SeedAdminEmail = strings.TrimSpace(os.Getenv("SYNTROPY_SEED_ADMIN_EMAIL"))
 	cfg.SeedAdminPassword = os.Getenv("SYNTROPY_SEED_ADMIN_PASSWORD")
 	cfg.SeedAdminOrgName = getenv("SYNTROPY_SEED_ADMIN_ORG", "Lab WISP")
 	cfg.SeedAdminDisplayName = getenv("SYNTROPY_SEED_ADMIN_NAME", "Lab Admin")
 
+	if err := ApplyProductionPolicy(&cfg); err != nil {
+		return Config{}, err
+	}
+	if cfg.ProvisionStrict && len(cfg.RadiusSecret) < 16 {
+		return Config{}, fmt.Errorf("SYNTROPY_RADIUS_SECRET must be at least 16 characters when SYNTROPY_PROVISION_STRICT=1")
+	}
+
 	return cfg, nil
+}
+
+// ApplyProductionPolicy disables lab-only levers on public / production hosts.
+func ApplyProductionPolicy(cfg *Config) error {
+	if cfg == nil || !ProductionLocked(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase) {
+		return nil
+	}
+	cfg.ProvisionStrict = true
+	cfg.BootstrapAllowEnvFallback = false
+	if cfg.PaystackMock {
+		return fmt.Errorf("SYNTROPY_PAYSTACK_MOCK=1 is forbidden in production")
+	}
+	if cfg.CommsMock {
+		return fmt.Errorf("SYNTROPY_COMMS_MOCK=1 is forbidden in production")
+	}
+	if cfg.SeedAdminEmail != "" || strings.TrimSpace(cfg.SeedAdminPassword) != "" {
+		return fmt.Errorf("SYNTROPY_SEED_ADMIN_* must be empty in production")
+	}
+	if IsPlaceholderSecret(cfg.RadiusSecret) {
+		return fmt.Errorf("SYNTROPY_RADIUS_SECRET looks like a placeholder; generate a real secret")
+	}
+	return nil
 }
 
 func hostOnlyFromURL(u string) string {

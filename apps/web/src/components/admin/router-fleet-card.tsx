@@ -261,6 +261,15 @@ export function RouterMetricCard({
             <ShieldBan className="size-3.5" />
             Block tethering
           </Button>
+          <Link
+            href={`/admin/routers/${r.id}`}
+            className={cn(
+              buttonVariants({ variant: "default", size: "sm" }),
+              "w-full text-xs",
+            )}
+          >
+            Settings
+          </Link>
           {footer}
         </CardContent>
       </Card>

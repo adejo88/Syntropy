@@ -8,6 +8,7 @@
 | **web** | Next.js | internal |
 | **api** / **worker** | Go core | internal |
 | **postgres** | DB | `127.0.0.1:5433` optional |
+| **pgbouncer** | API/worker pool (`--profile ha`) | internal |
 | **radius** | FreeRADIUS UDP | **1812 / 1813** |
 | **hub-agent** | WG peers / CoA (host network) | `127.0.0.1:8090` |
 
@@ -56,6 +57,19 @@ Point `syntropy.com.ng` and `www.syntropy.com.ng` A records at the VPS. Open **8
 | :--- | :--- |
 | [`.env.example`](./.env.example) | Canonical (local defaults + comments) |
 | [`../vps/env.example`](../vps/env.example) | Production domain sketch |
+
+## Postgres HA
+
+Default compose is **one primary**. Do not run multi-master. See [ADR 0009](../../docs/adr/0009-postgres-ha-not-multimaster.md).
+
+```bash
+# optional PgBouncer for API/worker (FreeRADIUS still talks to postgres:5432)
+docker compose -f deploy/compose/docker-compose.yml --profile ha up -d
+```
+
+Point `SYNTROPY_DATABASE_URL` at `pgbouncer:6432` when that profile is on. Overlay `docker-compose.ha.yml` is a replica sketch only — production failover is managed Postgres or Patroni.
+
+During a primary outage, MikroTik runs a **10-minute constrained trial** (ADR 0010), not unrestricted bypass.
 
 ## Org signup
 

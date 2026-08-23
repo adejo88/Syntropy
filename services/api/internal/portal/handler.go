@@ -37,9 +37,11 @@ type GraceStarter interface {
 	StartGrace(ctx context.Context, intentID uuid.UUID, mac, ip, phone string) (time.Time, error)
 }
 
-// Restorer redeems restore tokens.
+// Restorer redeems restore tokens and loads RADIUS login.
 type Restorer interface {
 	Redeem(ctx context.Context, rawToken, mac string) (uuid.UUID, error)
+	LoadSession(ctx context.Context, entitlementID uuid.UUID) (restore.Session, error)
+	RotatePaymentPassword(ctx context.Context, entitlementID uuid.UUID) (restore.Session, error)
 }
 
 // NewHandler constructs portal Handler.
@@ -162,11 +164,22 @@ func (h *Handler) ListPackages(w http.ResponseWriter, r *http.Request) {
 			SharedUsers: shared, PromoCode: p.PromoCode, PromoPercent: p.PromoPercent,
 		})
 	}
+	var dnsName string
+	if rt.HotspotDNSName != nil {
+		dnsName = strings.TrimSpace(*rt.HotspotDNSName)
+	}
+	hosts := payments.RouterHotspotLoginHosts(dnsName, rt.HotspotLoginBaseURL)
+	if hosts == nil {
+		hosts = []string{}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"router_slug": slug,
-		"site_name":   siteName,
-		"branding":    branding,
-		"items":       out,
+		"router_slug":            slug,
+		"site_name":              siteName,
+		"branding":               branding,
+		"hotspot_dns_name":       dnsName,
+		"hotspot_login_base_url": rt.HotspotLoginBaseURL,
+		"hotspot_login_hosts":    hosts,
+		"items":                  out,
 	})
 }
 
@@ -186,6 +199,7 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 		MacAddress        string `json:"mac_address"`
 		ClientIP          string `json:"client_ip"`
 		LinkLogin         string `json:"link_login"`
+		Dst               string `json:"dst"`
 		Fulfillment       string `json:"fulfillment"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
@@ -203,6 +217,7 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 		ChannelPreference: req.ChannelPreference,
 		Phone:             req.Phone, Email: req.Email, MacAddress: req.MacAddress, ClientIP: req.ClientIP,
 		LinkLogin:      req.LinkLogin,
+		Dst:            req.Dst,
 		Fulfillment:    req.Fulfillment,
 		IdempotencyKey: idem,
 	})
@@ -212,6 +227,8 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "PAY_NOT_CONFIGURED", "Selected payment method is not configured")
 		case errors.Is(err, payments.ErrPhoneRequired):
 			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_PHONE_REQUIRED", "Enter an 11-digit phone number like 08012345678")
+		case errors.Is(err, payments.ErrBlocked):
+			httpx.WriteError(w, http.StatusForbidden, "CUSTOMER_BLOCKED", "This phone cannot purchase access. Contact the operator.")
 		case errors.Is(err, payments.ErrCheckout):
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "PAY_CHECKOUT_FAILED", "Could not start Paystack checkout. In Settings → Payments, paste pk_test_/sk_test_ keys (not an email).")
 		case errors.Is(err, payments.ErrInvalidInput), errors.Is(err, fleet.ErrNotFound), errors.Is(err, packages.ErrNotFound):
@@ -322,16 +339,81 @@ func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
 	entID, err := h.restore.Redeem(r.Context(), req.Token, req.Mac)
 	if err != nil {
 		switch {
-		case errors.Is(err, restore.ErrNotFound), errors.Is(err, restore.ErrExpired):
-			httpx.WriteError(w, http.StatusNotFound, "RESTORE_INVALID", "invalid or expired token")
+		case errors.Is(err, restore.ErrExpired):
+			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
+		case errors.Is(err, restore.ErrNotFound), errors.Is(err, restore.ErrInvalidInput):
+			httpx.WriteError(w, http.StatusNotFound, "RESTORE_INVALID", "Restore code is invalid or expired.")
 		default:
 			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "restore failed")
 		}
 		return
 	}
+	sess, err := h.restore.LoadSession(r.Context(), entID)
+	if err != nil {
+		if errors.Is(err, restore.ErrExpired) {
+			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "restore failed")
+		return
+	}
+	out := map[string]any{
+		"entitlement_id": sess.EntitlementID,
+		"status":         sess.Status,
+		"restored":       true,
+		"source":         sess.Source,
+	}
+	if sess.Username != "" && sess.Password != "" {
+		out["hotspot_login"] = map[string]string{"username": sess.Username, "password": sess.Password}
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// RestoreRotate POST /v1/portal/restore/rotate
+func (h *Handler) RestoreRotate(w http.ResponseWriter, r *http.Request) {
+	if h.restore == nil {
+		httpx.WriteError(w, http.StatusNotImplemented, "RESTORE_UNAVAILABLE", "restore not configured")
+		return
+	}
+	var req struct {
+		Token string `json:"token"`
+		Mac   string `json:"mac_address"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil || req.Token == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "token required")
+		return
+	}
+	entID, err := h.restore.Redeem(r.Context(), req.Token, req.Mac)
+	if err != nil {
+		switch {
+		case errors.Is(err, restore.ErrExpired):
+			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
+		case errors.Is(err, restore.ErrNotFound), errors.Is(err, restore.ErrInvalidInput):
+			httpx.WriteError(w, http.StatusNotFound, "RESTORE_INVALID", "Restore code is invalid or expired.")
+		default:
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "restore failed")
+		}
+		return
+	}
+	sess, err := h.restore.RotatePaymentPassword(r.Context(), entID)
+	if err != nil {
+		if errors.Is(err, restore.ErrWrongSource) {
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "RESTORE_NO_ROTATE", "Voucher sessions use the printed code; enter that instead.")
+			return
+		}
+		if errors.Is(err, restore.ErrExpired) {
+			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "rotate failed")
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"entitlement_id": entID,
-		"status":         "rebound",
+		"entitlement_id": sess.EntitlementID,
+		"status":         sess.Status,
+		"restored":       true,
+		"rotated":        true,
+		"hotspot_login":  map[string]string{"username": sess.Username, "password": sess.Password},
 	})
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/acctsync"
 )
 
 var (
@@ -79,4 +80,83 @@ func (s *Service) Redeem(ctx context.Context, rawToken, mac string) (entitlement
 		`, entitlementID, mac)
 	}
 	return entitlementID, nil
+}
+
+// Session is a restored hotspot grant plus radcheck password.
+type Session struct {
+	EntitlementID uuid.UUID
+	Status        string
+	Source        string
+	ServiceType   string
+	Username      string
+	Password      string
+}
+
+// LoadSession reads RADIUS login for a valid entitlement (caller already proved the restore token).
+func (s *Service) LoadSession(ctx context.Context, entitlementID uuid.UUID) (Session, error) {
+	var out Session
+	out.EntitlementID = entitlementID
+	var expires time.Time
+	var used int64
+	var limit *int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT e.status, e.source, e.service_type, e.expires_at, e.bytes_used, e.bytes_limit,
+		       COALESCE(sb.radius_username, '')
+		FROM entitlements e
+		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+		WHERE e.id = $1
+	`, entitlementID).Scan(&out.Status, &out.Source, &out.ServiceType, &expires, &used, &limit, &out.Username)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, ErrNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	if out.Status != "active" && out.Status != "grace" {
+		return out, ErrExpired
+	}
+	if time.Now().UTC().After(expires) {
+		return out, ErrExpired
+	}
+	if limit != nil && *limit > 0 && used >= *limit {
+		return out, ErrExpired
+	}
+	if out.Username == "" {
+		return out, ErrNotFound
+	}
+	_ = s.pool.QueryRow(ctx, `
+		SELECT value FROM radcheck WHERE username = $1 AND attribute = 'Cleartext-Password' LIMIT 1
+	`, out.Username).Scan(&out.Password)
+	return out, nil
+}
+
+var ErrWrongSource = errors.New("not a payment hotspot")
+
+// RotatePaymentPassword replaces Cleartext-Password for a payment hotspot session.
+func (s *Service) RotatePaymentPassword(ctx context.Context, entitlementID uuid.UUID) (Session, error) {
+	sess, err := s.LoadSession(ctx, entitlementID)
+	if err != nil {
+		return sess, err
+	}
+	if sess.Source != "payment" || sess.ServiceType == "pppoe" {
+		return sess, ErrWrongSource
+	}
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return sess, err
+	}
+	pass := base64.RawURLEncoding.EncodeToString(b)
+	if len(pass) > 16 {
+		pass = pass[:16]
+	}
+	_, err = s.pool.Exec(ctx, `
+		UPDATE radcheck SET value = $2 WHERE username = $1 AND attribute = 'Cleartext-Password'
+	`, sess.Username, pass)
+	if err != nil {
+		return sess, err
+	}
+	_, _ = acctsync.CloseUsername(ctx, s.pool, sess.Username)
+	_, _ = s.pool.Exec(ctx, `UPDATE entitlements SET credentials_delivered_at = NOW(), updated_at = NOW() WHERE id = $1`, entitlementID)
+	sess.Password = pass
+	return sess, nil
 }

@@ -6,7 +6,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/privacy"
 )
 
-var brandingURLKeys = []string{"logo_url", "facebook_url", "instagram_url", "tiktok_url", "x_url", "terms_url"}
+var brandingURLKeys = []string{"logo_url", "banner_url", "background_url", "website_url", "facebook_url", "instagram_url", "tiktok_url", "x_url", "terms_url"}
 
 func sanitizeBrandingJSON(raw json.RawMessage) (json.RawMessage, error) {
 	var m map[string]any
@@ -21,6 +21,10 @@ func sanitizeBrandingJSON(raw json.RawMessage) (json.RawMessage, error) {
 		s, ok := v.(string)
 		if !ok {
 			delete(m, k)
+			continue
+		}
+		if IsPublicMediaURL(s) {
+			m[k] = s
 			continue
 		}
 		clean, err := privacy.SanitizePublicURL(s)

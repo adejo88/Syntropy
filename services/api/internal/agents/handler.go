@@ -172,10 +172,11 @@ func (h *Handler) IssueVouchers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		PackageID      string `json:"package_id"`
-		Quantity       int    `json:"quantity"`
-		UnitPriceKobo  int64  `json:"unit_price_kobo"`
-		IdempotencyKey string `json:"idempotency_key"`
+		PackageID      string         `json:"package_id"`
+		Quantity       int            `json:"quantity"`
+		UnitPriceKobo  int64          `json:"unit_price_kobo"`
+		IdempotencyKey string         `json:"idempotency_key"`
+		Format         map[string]any `json:"format"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid json")
@@ -193,7 +194,8 @@ func (h *Handler) IssueVouchers(w http.ResponseWriter, r *http.Request) {
 	if c.Typ == "member" {
 		by = &c.UserID
 	}
-	batchID, codes, err := h.svc.IssueBatch(r.Context(), c.OrgID, agentID, pkgID, req.Quantity, req.UnitPriceKobo, by, req.IdempotencyKey)
+	format, _ := ParseCodeFormat(req.Format)
+	batchID, codes, err := h.svc.IssueBatch(r.Context(), c.OrgID, agentID, pkgID, req.Quantity, req.UnitPriceKobo, by, req.IdempotencyKey, format)
 	if err != nil {
 		if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrPackageNotFound) || errors.Is(err, ErrPackageInactive) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInsufficientFunds) {
 			writeAgentErr(w, err)
@@ -224,10 +226,11 @@ func (h *Handler) IssueOrgVouchers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		PackageID      string `json:"package_id"`
-		Quantity       int    `json:"quantity"`
-		UnitPriceKobo  int64  `json:"unit_price_kobo"`
-		IdempotencyKey string `json:"idempotency_key"`
+		PackageID      string         `json:"package_id"`
+		Quantity       int            `json:"quantity"`
+		UnitPriceKobo  int64          `json:"unit_price_kobo"`
+		IdempotencyKey string         `json:"idempotency_key"`
+		Format         map[string]any `json:"format"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid json")
@@ -242,7 +245,8 @@ func (h *Handler) IssueOrgVouchers(w http.ResponseWriter, r *http.Request) {
 		req.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	}
 	by := c.UserID
-	batchID, codes, err := h.svc.IssueOrgBatch(r.Context(), c.OrgID, pkgID, req.Quantity, req.UnitPriceKobo, &by, req.IdempotencyKey)
+	format, _ := ParseCodeFormat(req.Format)
+	batchID, codes, err := h.svc.IssueOrgBatch(r.Context(), c.OrgID, pkgID, req.Quantity, req.UnitPriceKobo, &by, req.IdempotencyKey, format)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPackageNotFound) || errors.Is(err, ErrPackageInactive) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) {
 			writeAgentErr(w, err)
@@ -280,6 +284,90 @@ func (h *Handler) ListVouchers(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+// IssueSpecial POST /v1/vouchers/special
+func (h *Handler) IssueSpecial(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	if c.Typ != "member" || !auth.CanWriteOrg(c.Role) {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+		return
+	}
+	var req struct {
+		PackageID      string  `json:"package_id"`
+		Code           string  `json:"code"`
+		MaxRedemptions int     `json:"max_redemptions"`
+		Note           string  `json:"note"`
+		ExpiresAt      *string `json:"expires_at"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid json")
+		return
+	}
+	pkgID, err := uuid.Parse(req.PackageID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "package_id required")
+		return
+	}
+	var exp *time.Time
+	if req.ExpiresAt != nil && *req.ExpiresAt != "" {
+		t, err := time.Parse(time.RFC3339, *req.ExpiresAt)
+		if err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "expires_at must be RFC3339")
+			return
+		}
+		exp = &t
+	}
+	by := c.UserID
+	issued, err := h.svc.IssueSpecial(r.Context(), c.OrgID, pkgID, req.Code, req.MaxRedemptions, req.Note, exp, &by)
+	if err != nil {
+		writeAgentErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, issued)
+}
+
+// GetVoucher GET /v1/vouchers/{voucherId}
+func (h *Handler) GetVoucher(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "voucherId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid voucher id")
+		return
+	}
+	d, err := h.svc.GetVoucher(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeAgentErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, d)
+}
+
+// VoidVoucher POST /v1/vouchers/{voucherId}/void
+func (h *Handler) VoidVoucher(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "voucherId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid voucher id")
+		return
+	}
+	if err := h.svc.VoidVoucher(r.Context(), c.OrgID, id, c.Role); err != nil {
+		writeAgentErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "status": "void"})
+}
+
 // PrintBatch GET /v1/voucher-batches/{batchId}/print — hints only after first issue
 func (h *Handler) PrintBatch(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
@@ -313,33 +401,29 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Code       string `json:"code"`
 		RouterSlug string `json:"router_slug"`
+		MacAddress string `json:"mac_address"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid json")
 		return
 	}
-	res, err := h.svc.RedeemVoucher(r.Context(), req.Code, req.RouterSlug)
+	res, err := h.svc.RedeemVoucher(r.Context(), req.Code, req.RouterSlug, req.MacAddress)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrNotFound):
 			httpx.WriteError(w, http.StatusNotFound, "VOUCHER_NOT_FOUND", "Invalid code")
 		case errors.Is(err, ErrVoucherUsed):
-			httpx.WriteError(w, http.StatusConflict, "VOUCHER_USED", "Voucher already redeemed")
+			httpx.WriteError(w, http.StatusConflict, "VOUCHER_USED", "This code is no longer valid")
+		case errors.Is(err, ErrSessionExpired):
+			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
+		case errors.Is(err, ErrForbidden):
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "This code is not valid on this hotspot")
 		default:
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "VOUCHER_REDEEM_FAILED", err.Error())
 		}
 		return
 	}
-	status := "pending_fulfillment"
-	if res.Username != "" && res.Password != "" {
-		status = "active"
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"entitlement_id": res.EntitlementID,
-		"status":         status,
-		"username":       res.Username,
-		"password":       res.Password,
-	})
+	httpx.WriteJSON(w, http.StatusOK, RedeemResponse(res))
 }
 
 func printLines(codes []VoucherIssued) []string {
@@ -401,7 +485,7 @@ func writeAgentErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "AGENT_NOT_FOUND", "Agent not found")
 	case errors.Is(err, ErrConflict):
-		httpx.WriteError(w, http.StatusConflict, "AGENT_CONFLICT", "Conflict")
+		httpx.WriteError(w, http.StatusConflict, "AGENT_CONFLICT", err.Error())
 	case errors.Is(err, ErrInsufficientFunds):
 		httpx.WriteError(w, http.StatusUnprocessableEntity, "WALLET_INSUFFICIENT", "Insufficient wallet balance")
 	case errors.Is(err, ErrInvalidInput):

@@ -1,0 +1,226 @@
+package agents
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+)
+
+// VoucherUsage is accounting attached to a redeemed voucher.
+type VoucherUsage struct {
+	EntitlementID     *uuid.UUID `json:"entitlement_id,omitempty"`
+	Phone             *string    `json:"phone,omitempty"`
+	CustomerID        *uuid.UUID `json:"customer_id,omitempty"`
+	RouterName        *string    `json:"router_name,omitempty"`
+	BytesUsed         int64      `json:"bytes_used"`
+	BytesLimit        *int64     `json:"bytes_limit,omitempty"`
+	EntitlementStatus string     `json:"entitlement_status,omitempty"`
+	MacAddress        *string    `json:"mac_address,omitempty"`
+	RedeemedAt        *time.Time `json:"redeemed_at,omitempty"`
+	Redemptions       int        `json:"redemptions"`
+}
+
+// VoucherDetail is the admin voucher page payload (never includes full code).
+type VoucherDetail struct {
+	ID              uuid.UUID       `json:"id"`
+	CodeHint        string          `json:"code_hint"`
+	Kind            string          `json:"kind"`
+	Status          string          `json:"status"`
+	PriceKobo       int64           `json:"price_kobo"`
+	PackageName     string          `json:"package_name"`
+	PackageSnapshot json.RawMessage `json:"package_snapshot,omitempty"`
+	BatchID         *uuid.UUID      `json:"batch_id,omitempty"`
+	Note            *string         `json:"note,omitempty"`
+	MaxRedemptions  int             `json:"max_redemptions"`
+	RedemptionsUsed int             `json:"redemptions_used"`
+	ExpiresAt       *time.Time      `json:"expires_at,omitempty"`
+	RedeemedAt      *time.Time      `json:"redeemed_at,omitempty"`
+	CreatedAt       time.Time       `json:"created_at"`
+	Reprintable     bool            `json:"reprintable"`
+	Format          json.RawMessage `json:"format,omitempty"`
+	Usage           VoucherUsage    `json:"usage"`
+}
+
+// IssueSpecial creates one vanity voucher with an operator-chosen code.
+func (s *Service) IssueSpecial(ctx context.Context, orgID, packageID uuid.UUID, rawCode string, maxRedemptions int, note string, expiresAt *time.Time, byUser *uuid.UUID) (VoucherIssued, error) {
+	_ = byUser
+	norm := radiuswriter.NormalizeVoucherCode(rawCode)
+	if len(norm) < 4 || len(norm) > 24 {
+		return VoucherIssued{}, fmt.Errorf("%w: special code must be 4–24 letters or digits", ErrInvalidInput)
+	}
+	if maxRedemptions < 1 {
+		maxRedemptions = 1
+	}
+	if maxRedemptions > 10000 {
+		return VoucherIssued{}, fmt.Errorf("%w: max_redemptions too large", ErrInvalidInput)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return VoucherIssued{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var snap json.RawMessage
+	var pkgPrice int64
+	err = tx.QueryRow(ctx, `
+		SELECT price_kobo, jsonb_build_object(
+			'id', id, 'name', name, 'service_type', service_type,
+			'price_kobo', price_kobo, 'duration_sec', duration_sec,
+			'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users
+		) FROM packages WHERE id=$1 AND org_id=$2
+	`, packageID, orgID).Scan(&pkgPrice, &snap)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return VoucherIssued{}, ErrPackageNotFound
+	}
+	if err != nil {
+		return VoucherIssued{}, err
+	}
+
+	grouped := radiuswriter.GroupVoucherCode(norm)
+	sum := sha256.Sum256([]byte(norm))
+	hint := CodeHint(grouped)
+	var env kms.Envelope
+	if s.kms != nil {
+		env, err = s.kms.Encrypt([]byte(grouped), kms.AAD(orgID, kms.PurposeVoucher))
+		if err != nil {
+			return VoucherIssued{}, err
+		}
+	}
+
+	var batchID uuid.UUID
+	formatJSON, _ := json.Marshal(map[string]any{"kind": "special"})
+	err = tx.QueryRow(ctx, `
+		INSERT INTO voucher_batches (org_id, package_id, quantity, unit_price_kobo, total_debit_kobo, package_snapshot, code_format)
+		VALUES ($1,$2,1,$3,$3,$4,$5::jsonb) RETURNING id
+	`, orgID, packageID, pkgPrice, snap, formatJSON).Scan(&batchID)
+	if err != nil {
+		err = tx.QueryRow(ctx, `
+			INSERT INTO voucher_batches (org_id, package_id, quantity, unit_price_kobo, total_debit_kobo, package_snapshot)
+			VALUES ($1,$2,1,$3,$3,$4) RETURNING id
+		`, orgID, packageID, pkgPrice, snap).Scan(&batchID)
+	}
+	if err != nil {
+		return VoucherIssued{}, err
+	}
+
+	exp := time.Now().UTC().Add(90 * 24 * time.Hour)
+	if expiresAt != nil {
+		exp = expiresAt.UTC()
+	}
+	notePtr := strings.TrimSpace(note)
+	var id uuid.UUID
+	err = tx.QueryRow(ctx, `
+		INSERT INTO vouchers (
+			org_id, code_hash, code_hint, package_snapshot, price_kobo, batch_id, expires_at,
+			code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version,
+			kind, max_redemptions, note
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'special',$12, NULLIF($13,''))
+		RETURNING id
+	`, orgID, sum[:], hint, snap, pkgPrice, batchID, exp,
+		nullBytes(env.Ciphertext), nullBytes(env.DEKWrapped), nullStr(env.KeyID), nullInt(env.KeyVersion),
+		maxRedemptions, notePtr,
+	).Scan(&id)
+	if err != nil {
+		if strings.Contains(err.Error(), "unique") || strings.Contains(err.Error(), "duplicate") {
+			return VoucherIssued{}, ErrConflict
+		}
+		return VoucherIssued{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return VoucherIssued{}, err
+	}
+	return VoucherIssued{ID: id, Code: grouped, CodeHint: hint, PriceKobo: pkgPrice}, nil
+}
+
+// VoidVoucher marks an unused voucher void.
+func (s *Service) VoidVoucher(ctx context.Context, orgID, voucherID uuid.UUID, role auth.Role) error {
+	if !auth.CanWriteOrg(role) {
+		return ErrForbidden
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE vouchers SET status = 'void',
+		    code_ciphertext=NULL, code_dek_wrapped=NULL, code_kms_key_id=NULL, code_key_version=NULL
+		WHERE id = $1 AND org_id = $2 AND status = 'unused'
+	`, voucherID, orgID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrConflict
+	}
+	return nil
+}
+
+// GetVoucher returns admin detail + usage. Full code is never included.
+func (s *Service) GetVoucher(ctx context.Context, orgID, voucherID uuid.UUID) (VoucherDetail, error) {
+	var d VoucherDetail
+	var snap json.RawMessage
+	var kind *string
+	var maxR, used *int
+	err := s.pool.QueryRow(ctx, `
+		SELECT v.id, COALESCE(v.code_hint,''), COALESCE(v.kind,'random'), v.status, v.price_kobo,
+		       v.package_snapshot, v.batch_id, v.note, COALESCE(v.max_redemptions,1), COALESCE(v.redemptions_used,0),
+		       v.expires_at, v.redeemed_at, v.created_at,
+		       (v.code_ciphertext IS NOT NULL AND octet_length(v.code_ciphertext) > 0),
+		       b.code_format,
+		       e.id, e.phone, e.customer_id, e.bytes_used, e.bytes_limit, e.status,
+		       sb.mac_address::text, r.name
+		FROM vouchers v
+		LEFT JOIN voucher_batches b ON b.id = v.batch_id
+		LEFT JOIN entitlements e ON e.id = v.redeemed_entitlement_id
+		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+		LEFT JOIN routers r ON r.id = e.router_id
+		WHERE v.id = $1 AND v.org_id = $2
+	`, voucherID, orgID).Scan(
+		&d.ID, &d.CodeHint, &d.Kind, &d.Status, &d.PriceKobo,
+		&snap, &d.BatchID, &d.Note, &d.MaxRedemptions, &d.RedemptionsUsed,
+		&d.ExpiresAt, &d.RedeemedAt, &d.CreatedAt, &d.Reprintable, &d.Format,
+		&d.Usage.EntitlementID, &d.Usage.Phone, &d.Usage.CustomerID, &d.Usage.BytesUsed, &d.Usage.BytesLimit,
+		&d.Usage.EntitlementStatus, &d.Usage.MacAddress, &d.Usage.RouterName,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return VoucherDetail{}, ErrNotFound
+	}
+	if err != nil {
+		// Fallback without customer_id / kind columns
+		err = s.pool.QueryRow(ctx, `
+			SELECT v.id, COALESCE(v.code_hint,''), v.status, v.price_kobo, v.package_snapshot,
+			       v.batch_id, v.expires_at, v.redeemed_at, v.created_at,
+			       (v.code_ciphertext IS NOT NULL AND octet_length(v.code_ciphertext) > 0)
+			FROM vouchers v WHERE v.id=$1 AND v.org_id=$2
+		`, voucherID, orgID).Scan(
+			&d.ID, &d.CodeHint, &d.Status, &d.PriceKobo, &snap, &d.BatchID,
+			&d.ExpiresAt, &d.RedeemedAt, &d.CreatedAt, &d.Reprintable,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return VoucherDetail{}, ErrNotFound
+		}
+		if err != nil {
+			return VoucherDetail{}, err
+		}
+		d.Kind = "random"
+		d.MaxRedemptions = 1
+	}
+	_ = kind
+	_ = maxR
+	_ = used
+	d.PackageSnapshot = snap
+	d.PackageName = snapshotName(snap)
+	d.Usage.RedeemedAt = d.RedeemedAt
+	d.Usage.Redemptions = d.RedemptionsUsed
+	if d.Usage.Redemptions == 0 && d.Status == "redeemed" {
+		d.Usage.Redemptions = 1
+	}
+	return d, nil
+}

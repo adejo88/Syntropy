@@ -3,6 +3,7 @@ package radiuswriter
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -185,7 +186,13 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 		}
 	}
 
-	replies := BuildAccessReplyAttrs(duration, rateNorm, bytesLimit, shared, expiresAt)
+	replies := BuildAccessReplyAttrs(AccessPolicy{
+		DurationSec: duration,
+		RateLimit:   rateNorm,
+		DataBytes:   bytesLimit,
+		SharedUsers: shared,
+		ExpiresAt:   expiresAt,
+	})
 	if svcType == "pppoe" {
 		replies = append(replies,
 			[2]string{"Service-Type", "Framed-User"},
@@ -321,6 +328,24 @@ func (p *Provisioner) RevealCredentials(ctx context.Context, entitlementID uuid.
 		return out, err
 	}
 	return out, nil
+}
+
+// VoucherProofOK is true when the submitted code hashes to the voucher bound to this entitlement.
+func VoucherProofOK(ctx context.Context, pool *pgxpool.Pool, entitlementID uuid.UUID, raw string) bool {
+	code := NormalizeVoucherCode(raw)
+	if code == "" || pool == nil {
+		return false
+	}
+	sum := sha256.Sum256([]byte(code))
+	var n int
+	err := pool.QueryRow(ctx, `
+		SELECT 1 FROM vouchers v
+		JOIN entitlements e ON e.id = v.redeemed_entitlement_id
+		WHERE v.redeemed_entitlement_id = $1 AND v.code_hash = $2
+		  AND e.status IN ('active','grace') AND e.expires_at > NOW()
+		LIMIT 1
+	`, entitlementID, sum[:]).Scan(&n)
+	return err == nil && n == 1
 }
 
 func snapshotVoucherCode(snap json.RawMessage) (string, bool) {

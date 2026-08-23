@@ -17,6 +17,24 @@ Hostname on the compose network: **`radius`** (matches `SYNTROPY_RADIUS_HOST=rad
 | 1812 | UDP | Authentication |
 | 1813 | UDP | Accounting |
 
+## SQL pool (high-volume)
+
+`mods-available/sql` uses:
+
+```
+start = 10
+min = 10
+max = 32
+spare = 5
+retry_delay = 2
+connect_timeout = 3.0
+idle_timeout = 60
+```
+
+`max=32` keeps the FR pool inside the shared Postgres connection budget (pgbouncer 40 + api/worker + superuser reserve under `max_connections=100`).
+
+`simul_count_query` is enabled at container start so `Simultaneous-Use` in `radcheck` is enforced against open `radacct` rows (`acctstoptime IS NULL`). Accounting queries must fold `Acct-Input-Gigawords` / `Acct-Output-Gigawords` into 64-bit `acctinputoctets` / `acctoutputoctets` (stock FreeRADIUS 3.2 PostgreSQL queries do this; entrypoint warns if a future image drops them).
+
 ## Schema
 
 Application migrations create FreeRADIUS tables in the same DB:
@@ -30,7 +48,7 @@ Core workers write `e_<uuid>` rows into `radcheck` (Cleartext-Password).
 | Source | Role |
 | :--- | :--- |
 | SQL `nas` table (`read_clients = yes`) | **Production** MikroTik clients |
-| `clients.conf` localhost + docker_net | Lab/`radtest` only |
+| `clients.conf` localhost (platform secret) | Optional `radtest` from the container |
 
 On router bootstrap, Core writes **one** catch-all client:
 

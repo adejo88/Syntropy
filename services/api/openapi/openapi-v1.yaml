@@ -739,6 +739,86 @@ paths:
                 wg_allowed_ip: 10.66.0.12
                 online: true
 
+  /v1/sites/{siteId}/media/{kind}:
+    post:
+      tags: [Sites]
+      operationId: uploadSiteMedia
+      summary: Upload logo, banner, or background image
+      parameters:
+        - $ref: "#/components/parameters/SiteId"
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [logo, banner, background]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: Stored; branding URL updated
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /v1/public/sites/{siteId}/media/{kind}:
+    get:
+      tags: [Sites]
+      operationId: getPublicSiteMedia
+      summary: Public image for captive portal
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/SiteId"
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [logo, banner, background]
+      responses:
+        "200":
+          description: Image bytes
+          content:
+            image/png: {}
+            image/jpeg: {}
+            image/webp: {}
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/routers/{routerId}/reboot-rsc:
+    parameters:
+      - $ref: "#/components/parameters/RouterId"
+    get:
+      tags: [Routers]
+      operationId: getRouterRebootRsc
+      summary: Paste-once RouterOS reboot script
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  router_id:
+                    type: string
+                    format: uuid
+                  rsc:
+                    type: string
+                  guidance:
+                    type: array
+                    items:
+                      type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   # ---------------------------------------------------------------------------
   # Packages
   # ---------------------------------------------------------------------------
@@ -1180,7 +1260,7 @@ paths:
               $ref: "#/components/schemas/PortalRestoreRequest"
       responses:
         "200":
-          description: Re-bound; may include hotspot_login once
+          description: Re-bound; includes hotspot_login when radcheck password is available
           content:
             application/json:
               schema:
@@ -1191,14 +1271,38 @@ paths:
                     format: uuid
                   status:
                     $ref: "#/components/schemas/EntitlementStatus"
+                  restored:
+                    type: boolean
+                  source:
+                    type: string
                   hotspot_login:
                     $ref: "#/components/schemas/HotspotLogin"
-                  hotspot_login_revealed:
-                    type: boolean
+        "410":
+          description: Session expired
         "401":
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
+
+  /v1/portal/restore/rotate:
+    post:
+      tags: [Portal]
+      operationId: portalRestoreRotate
+      summary: Rotate payment hotspot password after restore token proof
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PortalRestoreRequest"
+      responses:
+        "200":
+          description: New password revealed once
+        "410":
+          description: Session expired
+        "422":
+          description: Voucher sessions cannot rotate (use the printed code)
 
   /v1/portal/pppoe/credentials/{entitlementId}:
     get:
@@ -1223,6 +1327,74 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/captive/{routerSlug}:
+    get:
+      tags: [Portal]
+      operationId: portalCaptiveState
+      summary: RFC 8908 captive portal state document (RFC 8910 discovery target)
+      description: |
+        Served as `application/captive-portal+json` (RFC 8908). Advertised to clients
+        pre-auth via DHCPv4 Option 114 (RFC 8910 §4.1) in the router bootstrap script;
+        the walled garden already permits the Gate/API FQDN so native captive-portal
+        probes reach this endpoint without certificate warnings. The legacy
+        `login.html` hijack stays enabled for clients without RFC 8910 support.
+
+        Client traffic is NAT'd by the MikroTik, so device identity is explicit:
+        pass the hotspot `mac` query param (colon or RouterOS dash form).
+        `captive=false` requires status active|grace, unexpired, and quota available.
+        Responses carry `Cache-Control: no-store` and a strong `ETag`; send it via
+        `If-None-Match` for cheap revalidation (RFC 8908 §3.3). No entitlement UUIDs,
+        phone numbers, or credentials are ever included in the document.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/RouterSlug"
+        - name: mac
+          in: query
+          required: false
+          description: Device MAC (AA:BB:CC:DD:EE:FF or AA-BB-CC-DD-EE-FF); omit for a plain probe answer
+          schema:
+            type: string
+            example: "AA:BB:CC:DD:EE:FF"
+      responses:
+        "200":
+          description: Captive state document
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              example: no-store
+            ETag:
+              schema:
+                type: string
+              example: '"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"'
+          content:
+            application/captive-portal+json:
+              schema:
+                $ref: "#/components/schemas/CaptivePortalState"
+              examples:
+                captive:
+                  summary: Unidentified / expired / quota-exhausted device
+                  value:
+                    captive: true
+                    user-portal-url: https://gate.syntropy.io/p/lab-gate
+                    can-extend-session: true
+                online:
+                  summary: Active session matched by mac
+                  value:
+                    captive: false
+                    user-portal-url: https://gate.syntropy.io/p/lab-gate
+                    can-extend-session: true
+                    seconds-remaining: 3600
+                    bytes-remaining: 1073741824
+        "304":
+          description: Not Modified (If-None-Match matched current ETag)
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   # ---------------------------------------------------------------------------
   # Webhooks
@@ -2279,6 +2451,30 @@ components:
           type: string
           nullable: true
 
+    CaptivePortalState:
+      type: object
+      required: [captive]
+      description: RFC 8908 application/captive-portal+json document
+      properties:
+        captive:
+          type: boolean
+          description: true when the device must authenticate via user-portal-url
+        user-portal-url:
+          type: string
+          format: uri
+          description: Gate portal entry point for this router
+        can-extend-session:
+          type: boolean
+          description: Whether the org sells plans (captive) or the session is extendable (online)
+        seconds-remaining:
+          type: integer
+          format: int64
+          description: Whole seconds until expires_at; omitted when captive
+        bytes-remaining:
+          type: integer
+          format: int64
+          description: bytes_limit - bytes_used; omitted when the entitlement is uncapped
+
     LoginRequest:
       type: object
       required: [email, password]
@@ -2526,6 +2722,9 @@ components:
         wg_allowed_ip:
           type: string
           nullable: true
+        anti_sharing:
+          type: boolean
+          description: Derived from desired_network_config.hotspot.anti_sharing
         created_at:
           type: string
           format: date-time
@@ -2749,6 +2948,13 @@ components:
           description: MAC as AA:BB:CC:DD:EE:FF
         client_ip:
           type: string
+        link_login:
+          type: string
+          description: MikroTik $(link-login-only) URL from the captive redirect (allow-listed hosts only)
+        dst:
+          type: string
+          format: uri
+          description: Post-login landing page carried through checkout; http(s) absolute URLs only
 
     PaystackCheckoutParams:
       type: object

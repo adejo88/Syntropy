@@ -45,8 +45,17 @@ type ApplyReportItem struct {
 	OK      bool   `json:"ok"`
 }
 
-// RenderNetworkConfigRSC builds an idempotent Phase-B RouterOS script.
-func RenderNetworkConfigRSC(p NetworkConfigRequest, nasID string) (rsc string, report []ApplyReportItem) {
+// NetworkConfigOps is the single source of truth for Phase-B configuration:
+// the hub push (typed ops over WG) and the zero-touch fallback RSC (opsToRSC)
+// both derive from it.
+func NetworkConfigOps(p NetworkConfigRequest, nasID string) []ConfigOp {
+	ops, _ := networkConfigPlan(p, nasID)
+	return ops
+}
+
+// networkConfigPlan builds the ordered op list (removes → adds → sets, every
+// op idempotent so retry-after-fix converges) plus the human report.
+func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []ApplyReportItem) {
 	wan := strings.TrimSpace(p.WANInterface)
 	if wan == "" {
 		wan = "ether1"
@@ -78,6 +87,10 @@ func RenderNetworkConfigRSC(p NetworkConfigRequest, nasID string) (rsc string, r
 	hsNet, hsGWIP := splitCIDR(hsGW)
 	ports := filterBridgePorts(p.Bridge.Ports, wan)
 	dnsName := strings.TrimSpace(p.Hotspot.DNSName)
+	dnsForNet := dnsName
+	if dnsForNet == "" {
+		dnsForNet = DefaultHotspotDNSName
+	}
 
 	enableHS := p.Services.Hotspot
 	enablePPPoE := p.Services.PPPoE || p.PPPoE.Enabled
@@ -86,91 +99,110 @@ func RenderNetworkConfigRSC(p NetworkConfigRequest, nasID string) (rsc string, r
 		enableHS = true
 	}
 
-	var b strings.Builder
-	fmt.Fprintf(&b, "# =============================================================================\n")
-	fmt.Fprintf(&b, "# Syntropy Phase-B network config — RouterOS 7+\n")
-	fmt.Fprintf(&b, "# nas-id=%s  generated-at=%s\n", nasID, time.Now().UTC().Format(time.RFC3339))
-	fmt.Fprintf(&b, "# bridge=%s  wan=%s  hotspot=%v  pppoe=%v\n", bridge, wan, enableHS, enablePPPoE)
-	fmt.Fprintf(&b, "# =============================================================================\n\n")
+	var ops []ConfigOp
+	report := []ApplyReportItem{{
+		Code: "services",
+		Message: "Services: " + strings.Join(func() []string {
+			var parts []string
+			if enableHS {
+				parts = append(parts, "hotspot")
+			}
+			if enablePPPoE {
+				parts = append(parts, "pppoe")
+			}
+			return parts
+		}(), ", "),
+		OK: true,
+	}}
 
-	// Bridge
-	b.WriteString("# --- Bridge ---\n")
-	fmt.Fprintf(&b, ":do { /interface bridge add name=%s comment=syntropy-hotspot } on-error={}\n", bridge)
+	// --- Bridge ---
+	ops = append(ops,
+		rmWhere("/interface/bridge", map[string]string{"name": bridge}),
+		addOp("/interface/bridge", map[string]string{"name": bridge, "comment": "syntropy-hotspot"}),
+	)
 	report = append(report, ApplyReportItem{Code: "bridge", Message: "Bridge created / ensured: " + bridge, OK: true})
 
-	// Ports
-	b.WriteString("# --- Bridge ports (customer LAN/WLAN; never WAN) ---\n")
-	b.WriteString("/interface bridge port remove [find comment=syntropy-hs-port]\n")
+	// --- Bridge ports (customer LAN/WLAN; never WAN) ---
+	ops = append(ops, rmWhere("/interface/bridge/port", map[string]string{"comment": "syntropy-hs-port"}))
 	if len(ports) == 0 {
-		b.WriteString("# WARNING: no ports selected — clients will not bridge until ports are added\n")
 		report = append(report, ApplyReportItem{Code: "ports", Message: "No bridge ports selected", OK: false})
 	} else {
 		for _, ifc := range ports {
-			fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=%s comment=syntropy-hs-port } on-error={}\n", bridge, ifc)
+			ops = append(ops, addOp("/interface/bridge/port", map[string]string{
+				"bridge": bridge, "interface": ifc, "comment": "syntropy-hs-port",
+			}))
 		}
 		report = append(report, ApplyReportItem{
 			Code: "ports", Message: "Bridge ports added: " + strings.Join(ports, ", "), OK: true,
 		})
 	}
 
-	// Addressing + DHCP
-	b.WriteString("\n# --- Gateway IP, pool, DHCP ---\n")
-	b.WriteString("/ip address remove [find comment=syntropy-hs-gateway]\n")
-	fmt.Fprintf(&b, "/ip address add address=%s interface=%s comment=syntropy-hs-gateway\n", hsGW, bridge)
-	b.WriteString("/ip pool remove [find name=hs-pool]\n")
-	fmt.Fprintf(&b, "/ip pool add name=hs-pool ranges=%s\n", hsPool)
-	b.WriteString("/ip dhcp-server remove [find name=hs-dhcp]\n")
-	b.WriteString("/ip dhcp-server network remove [find comment=syntropy-hs]\n")
-	fmt.Fprintf(&b, "/ip dhcp-server add name=hs-dhcp interface=%s address-pool=hs-pool disabled=no lease-time=%s authoritative=yes comment=syntropy-hs\n", bridge, lease)
-	dnsForNet := strings.TrimSpace(p.Hotspot.DNSName)
-	if dnsForNet == "" {
-		dnsForNet = "login.hotspot"
-	}
-	fmt.Fprintf(&b, "/ip dhcp-server network add address=%s gateway=%s dns-server=%s domain=%s comment=syntropy-hs\n", hsNet, hsGWIP, hsGWIP, dnsForNet)
+	// --- Gateway IP, pool, DHCP ---
+	ops = append(ops,
+		rmWhere("/ip/address", map[string]string{"comment": "syntropy-hs-gateway"}),
+		addOp("/ip/address", map[string]string{"address": hsGW, "interface": bridge, "comment": "syntropy-hs-gateway"}),
+		rmWhere("/ip/pool", map[string]string{"name": "hs-pool"}),
+		addOp("/ip/pool", map[string]string{"name": "hs-pool", "ranges": hsPool}),
+		rmWhere("/ip/dhcp-server", map[string]string{"name": "hs-dhcp"}),
+		rmWhere("/ip/dhcp-server/network", map[string]string{"comment": "syntropy-hs"}),
+		addOp("/ip/dhcp-server", map[string]string{
+			"name": "hs-dhcp", "interface": bridge, "address-pool": "hs-pool",
+			"disabled": "no", "lease-time": lease, "authoritative": "yes", "comment": "syntropy-hs",
+		}),
+		addOp("/ip/dhcp-server/network", map[string]string{
+			"address": hsNet, "gateway": hsGWIP, "dns-server": hsGWIP, "domain": dnsForNet, "comment": "syntropy-hs",
+		}),
+	)
 	report = append(report,
 		ApplyReportItem{Code: "ip_pool", Message: "IP pool created: " + hsPool, OK: true},
 		ApplyReportItem{Code: "ip_address", Message: "IP address assigned to bridge: " + hsGW, OK: true},
 		ApplyReportItem{Code: "dhcp", Message: "DHCP server configured on " + bridge, OK: true},
 	)
 
-	// Hotspot DNS + profile + server (aligned with bootstrap v8)
+	// --- Hotspot DNS + profile + server (aligned with bootstrap v8) ---
 	if enableHS {
-		if dnsName == "" {
-			dnsName = "login.hotspot"
+		profileDNS := dnsName
+		if profileDNS == "" {
+			profileDNS = DefaultHotspotDNSName
 		}
-		b.WriteString("\n# --- Hotspot DNS (dns-name → gateway) ---\n")
-		b.WriteString("/ip dns static remove [find comment=syntropy-hs-dns]\n")
-		fmt.Fprintf(&b, "/ip dns static add name=%s address=%s comment=syntropy-hs-dns\n", dnsName, hsGWIP)
-		b.WriteString("/ip dns set allow-remote-requests=yes\n")
-		// Re-assert DHCP DNS = gateway
-		b.WriteString("/ip dhcp-server network remove [find comment=syntropy-hs]\n")
-		fmt.Fprintf(&b, "/ip dhcp-server network add address=%s gateway=%s dns-server=%s domain=%s comment=syntropy-hs\n",
-			hsNet, hsGWIP, hsGWIP, dnsName)
-
-		b.WriteString("\n# --- Hotspot profile + server ---\n")
-		b.WriteString("/ip hotspot remove [find name=hs-syntropy]\n")
-		b.WriteString("/ip hotspot profile remove [find name=syntropy-profile]\n")
-		fmt.Fprintf(&b, "/ip hotspot profile add name=syntropy-profile use-radius=yes nas-port-type=wireless-802.11 radius-accounting=yes \\\n")
-		fmt.Fprintf(&b, "    radius-interim-update=2m login-by=http-chap,http-pap,cookie,mac-cookie \\\n")
-		fmt.Fprintf(&b, "    http-cookie-lifetime=1d html-directory=hotspot \\\n")
-		fmt.Fprintf(&b, "    hotspot-address=%s dns-name=%s\n", hsGWIP, dnsName)
-		b.WriteString(":do { /ip hotspot profile set [find name=syntropy-profile] open-status-page=http-login } on-error={}\n")
-		// /ip hotspot has no "comment" on many ROS 7 builds
-		fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile disabled=no address-pool=hs-pool idle-timeout=5m\n", bridge)
-		b.WriteString(":do { /ip hotspot user profile set [find name=default] session-timeout=0s idle-timeout=none shared-users=1 } on-error={}\n")
+		ops = append(ops,
+			rmWhere("/ip/dns/static", map[string]string{"comment": "syntropy-hs-dns"}),
+			addOp("/ip/dns/static", map[string]string{"name": profileDNS, "address": hsGWIP, "comment": "syntropy-hs-dns"}),
+			rmWhere("/ip/hotspot", map[string]string{"name": "hs-syntropy"}),
+			rmWhere("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}),
+			addOp("/ip/hotspot/profile", map[string]string{
+				"name": "syntropy-profile", "use-radius": "yes", "nas-port-type": "wireless-802.11",
+				"radius-accounting": "yes", "radius-interim-update": "2m",
+				"login-by": "http-pap,http-chap,cookie,mac-cookie", "http-cookie-lifetime": "1d",
+				"html-directory": "hotspot", "hotspot-address": hsGWIP, "dns-name": profileDNS,
+			}),
+			setOp("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}, map[string]string{"open-status-page": "http-status"}),
+			setOp("/ip/hotspot/user-profile", map[string]string{"name": "default"}, map[string]string{
+				"session-timeout": "0s", "idle-timeout": "none", "shared-users": "unlimited",
+			}),
+			addOp("/ip/hotspot", map[string]string{
+				"name": "hs-syntropy", "interface": bridge, "profile": "syntropy-profile",
+				"disabled": "no", "address-pool": "hs-pool", "idle-timeout": "5m",
+			}),
+		)
 		if p.Hotspot.AntiSharing {
-			WriteSingleDeviceEnforcement(&b, bridge)
+			ops = append(ops, singleDeviceOps(bridge)...)
 		}
-		fmt.Fprintf(&b, "/ip hotspot walled-garden ip remove [find comment=syntropy-hs-self]\n")
-		fmt.Fprintf(&b, "/ip hotspot walled-garden ip add dst-address=%s comment=syntropy-hs-self\n", hsGWIP)
 		report = append(report,
-			ApplyReportItem{Code: "hotspot", Message: "Hotspot server configured (dns-name=" + dnsName + ")", OK: true},
-			ApplyReportItem{Code: "hotspot_dns", Message: "Static DNS " + dnsName + " → " + hsGWIP, OK: true},
+			ApplyReportItem{Code: "hotspot", Message: "Hotspot server configured (dns-name=" + profileDNS + ")", OK: true},
+			ApplyReportItem{Code: "hotspot_dns", Message: "Static DNS " + profileDNS + " → " + hsGWIP, OK: true},
 			ApplyReportItem{Code: "profile_hygiene", Message: "Session limit removed from default user profile", OK: true},
 		)
+		if enableHS && p.Hotspot.AntiSharing {
+			report = append(report, ApplyReportItem{
+				Code:    "single_device",
+				Message: "Tethering/hotspot-share block + shared-users=1",
+				OK:      true,
+			})
+		}
 	}
 
-	// PPPoE
+	// --- PPPoE ---
 	if enablePPPoE {
 		svc := strings.TrimSpace(p.PPPoE.ServiceName)
 		if svc == "" {
@@ -180,24 +212,20 @@ func RenderNetworkConfigRSC(p NetworkConfigRequest, nasID string) (rsc string, r
 		if ifc == "" {
 			ifc = bridge
 		}
-		local := strings.TrimSpace(p.PPPoE.LocalAddress)
-		if local == "" {
-			local = hsGWIP
-		}
-		b.WriteString("\n# --- PPPoE server ---\n")
-		b.WriteString("/interface pppoe-server server remove [find comment=syntropy-pppoe]\n")
-		b.WriteString("/ip pool remove [find name=pppoe-pool]\n")
-		// Small pool for PPPoE framed addresses adjacent to HS net when possible
-		fmt.Fprintf(&b, "/ip pool add name=pppoe-pool ranges=%s\n", hsPool)
-		fmt.Fprintf(&b, "/interface pppoe-server server add service-name=%s interface=%s default-profile=default authentication=radius \\\n", svc, ifc)
-		fmt.Fprintf(&b, "    one-session-per-host=yes max-mtu=1480 max-mru=1480 disabled=no comment=syntropy-pppoe\n")
-		// Ensure RADIUS service includes ppp
-		b.WriteString(":do { /radius set [find comment=syntropy] service=hotspot,login,ppp } on-error={}\n")
-		_ = local
+		ops = append(ops,
+			rmWhere("/ip/pool", map[string]string{"name": "pppoe-pool"}),
+			addOp("/ip/pool", map[string]string{"name": "pppoe-pool", "ranges": hsPool}),
+			rmWhere("/interface/pppoe-server/server", map[string]string{"comment": "syntropy-pppoe"}),
+			addOp("/interface/pppoe-server/server", map[string]string{
+				"service-name": svc, "interface": ifc, "default-profile": "default",
+				"authentication": "radius", "one-session-per-host": "yes",
+				"max-mtu": "1480", "max-mru": "1480", "disabled": "no", "comment": "syntropy-pppoe",
+			}),
+		)
 		report = append(report, ApplyReportItem{Code: "pppoe", Message: "PPPoE server configured on " + ifc, OK: true})
 	}
 
-	// WiFi
+	// --- WiFi ---
 	if p.WiFi.Enabled || strings.TrimSpace(p.WiFi.SSID) != "" {
 		wifiIface := strings.TrimSpace(p.WiFi.Interface)
 		if wifiIface == "" {
@@ -205,47 +233,93 @@ func RenderNetworkConfigRSC(p NetworkConfigRequest, nasID string) (rsc string, r
 		}
 		ssid := strings.TrimSpace(p.WiFi.SSID)
 		if ssid == "" {
-			ssid = "Syntropy Free WiFi"
+			ssid = DefaultGuestSSID
 		}
-		b.WriteString("\n# --- Captive-portal SSID (dedicated profile; never mutate default) ---\n")
-		b.WriteString(":do { /interface wireless security-profiles add name=syntropy-hs-open mode=none } on-error={}\n")
-		fmt.Fprintf(&b, ":do { /interface wireless set [find default-name=%s] mode=ap-bridge ssid=\"%s\" security-profile=syntropy-hs-open disabled=no band=2ghz-b/g/n } on-error={}\n", wifiIface, escapeRSC(ssid))
-		fmt.Fprintf(&b, ":do { /interface wireless set [find name=%s] mode=ap-bridge ssid=\"%s\" security-profile=syntropy-hs-open disabled=no } on-error={}\n", wifiIface, escapeRSC(ssid))
-		fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=%s comment=syntropy-hs-port } on-error={}\n", bridge, wifiIface)
+		// Hardware-dependent ops (radios may not exist on every board) are
+		// Optional: a trap is reported as a note, never fails the batch —
+		// matching the zero-touch on-error={} convergence.
+		opt := func(op ConfigOp) ConfigOp { op.Optional = true; return op }
+		wifiOps := []ConfigOp{
+			rmWhere("/interface/wireless/security-profiles", map[string]string{"name": "syntropy-hs-open"}),
+			addOp("/interface/wireless/security-profiles", map[string]string{"name": "syntropy-hs-open", "mode": "none"}),
+			setOp("/interface/wireless", map[string]string{"default-name": wifiIface}, map[string]string{
+				"mode": "ap-bridge", "ssid": ssid, "security-profile": "syntropy-hs-open",
+				"disabled": "no", "band": "2ghz-b/g/n",
+			}),
+			setOp("/interface/wireless", map[string]string{"name": wifiIface}, map[string]string{
+				"mode": "ap-bridge", "ssid": ssid, "security-profile": "syntropy-hs-open", "disabled": "no",
+			}),
+			rmWhere("/interface/wifi/security", map[string]string{"name": "syntropy-open-sec"}),
+			addOp("/interface/wifi/security", map[string]string{"name": "syntropy-open-sec", "authentication-types": ""}),
+			rmWhere("/interface/wifi/configuration", map[string]string{"name": "syntropy-guest-cfg"}),
+			addOp("/interface/wifi/configuration", map[string]string{"name": "syntropy-guest-cfg", "ssid": ssid, "security": "syntropy-open-sec"}),
+			setOp("/interface/wifi", map[string]string{"name": "wifi1"}, map[string]string{"configuration": "syntropy-guest-cfg", "disabled": "no"}),
+			setOp("/interface/wifi", map[string]string{"name": "wifi2"}, map[string]string{"configuration": "syntropy-guest-cfg", "disabled": "no"}),
+		}
+		for i := range wifiOps {
+			wifiOps[i] = opt(wifiOps[i])
+		}
+		ops = append(ops, wifiOps...)
+		// Bridge-port adds: skip interfaces already bridged by the ports loop
+		// (duplicate add traps on RouterOS); these are best-effort like the
+		// zero-touch `:do {...}` wrappers.
+		bridged := map[string]bool{}
+		for _, pr := range ports {
+			bridged[pr] = true
+		}
+		for _, ifc := range []string{wifiIface, "wifi1", "wifi2"} {
+			if bridged[ifc] {
+				continue
+			}
+			op := addOp("/interface/bridge/port", map[string]string{"bridge": bridge, "interface": ifc, "comment": "syntropy-hs-port"})
+			op.Optional = true
+			ops = append(ops, op)
+		}
 		report = append(report, ApplyReportItem{Code: "wifi", Message: "WiFi SSID configured: " + ssid, OK: true})
 	}
 
-	if enableHS && p.Hotspot.AntiSharing {
-		report = append(report, ApplyReportItem{
-			Code:    "single_device",
-			Message: "Tethering/hotspot-share block + shared-users=1",
-			OK:      true,
-		})
-	}
-
-	// NTP health (idempotent)
-	b.WriteString("\n# --- NTP ensure ---\n")
-	b.WriteString("/system ntp client set enabled=yes\n")
+	// --- NTP health (idempotent) ---
+	ops = append(ops, setOp("/system/ntp/client", nil, map[string]string{"enabled": "yes"}))
 	report = append(report, ApplyReportItem{Code: "ntp", Message: "NTP configured", OK: true})
 
-	// Identity reminder
+	// --- Identity ---
 	if nasID != "" {
-		fmt.Fprintf(&b, "\n/system identity set name=\"%s\"\n", nasID)
+		ops = append(ops, setOp("/system/identity", nil, map[string]string{"name": nasID}))
 	}
 
 	// WireGuard health is cloud-side; note in report
 	report = append(report, ApplyReportItem{Code: "wg_health", Message: "WireGuard health check scheduled (cloud)", OK: true})
 
-	svcParts := []string{}
-	if enableHS {
-		svcParts = append(svcParts, "hotspot")
+	return ops, report
+}
+
+// RenderNetworkConfigRSC builds an idempotent Phase-B RouterOS script.
+// Derived from NetworkConfigOps via opsToRSC so push and fallback cannot drift.
+func RenderNetworkConfigRSC(p NetworkConfigRequest, nasID string) (rsc string, report []ApplyReportItem) {
+	wan := strings.TrimSpace(p.WANInterface)
+	if wan == "" {
+		wan = "ether1"
 	}
-	if enablePPPoE {
-		svcParts = append(svcParts, "pppoe")
+	bridge := strings.TrimSpace(p.Bridge.Name)
+	if bridge == "" {
+		bridge = "bridge-syntropy-hs"
 	}
-	report = append([]ApplyReportItem{{
-		Code: "services", Message: "Services: " + strings.Join(svcParts, ", "), OK: true,
-	}}, report...)
+	enableHS := p.Services.Hotspot
+	enablePPPoE := p.Services.PPPoE || p.PPPoE.Enabled
+	if !enableHS && !enablePPPoE {
+		enableHS = true
+	}
+
+	ops, report := networkConfigPlan(p, nasID)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "# =============================================================================\n")
+	fmt.Fprintf(&b, "# Syntropy Phase-B network config — RouterOS 7+\n")
+	fmt.Fprintf(&b, "# nas-id=%s  generated-at=%s\n", nasID, time.Now().UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "# bridge=%s  wan=%s  hotspot=%v  pppoe=%v\n", bridge, wan, enableHS, enablePPPoE)
+	fmt.Fprintf(&b, "# =============================================================================\n\n")
+
+	b.WriteString(opsToRSC(ops))
 
 	b.WriteString("\n# =============================================================================\n")
 	b.WriteString("# Phase-B complete. Clients on bridge ports should receive DHCP and hit Gate.\n")
@@ -253,12 +327,16 @@ func RenderNetworkConfigRSC(p NetworkConfigRequest, nasID string) (rsc string, r
 	return b.String(), report
 }
 
-// DefaultInterfaceInventory returns a sensible MikroTik port template when live detect is unavailable.
+// DefaultInterfaceInventory returns a comprehensive MikroTik port template when live detect is unavailable.
 func DefaultInterfaceInventory(wan string) []RouterInterface {
 	if wan == "" {
 		wan = "ether1"
 	}
-	names := []string{"ether1", "ether2", "ether3", "ether4", "ether5", "wlan1"}
+	names := []string{
+		"ether1", "ether2", "ether3", "ether4", "ether5",
+		"ether6", "ether7", "ether8", "ether9", "ether10",
+		"sfp1", "wlan1", "wlan2", "wifi1", "wifi2",
+	}
 	var out []RouterInterface
 	for _, n := range names {
 		out = append(out, RouterInterface{
@@ -274,14 +352,18 @@ func DefaultInterfaceInventory(wan string) []RouterInterface {
 }
 
 func ifaceType(name string) string {
-	if strings.HasPrefix(name, "wlan") || strings.HasPrefix(name, "wifi") {
+	n := strings.ToLower(name)
+	if strings.HasPrefix(n, "wlan") || strings.HasPrefix(n, "wifi") {
 		return "wlan"
 	}
-	if strings.HasPrefix(name, "ether") {
+	if strings.HasPrefix(n, "ether") || strings.HasPrefix(n, "sfp") || strings.HasPrefix(n, "qsfp") || strings.HasPrefix(n, "combo") {
 		return "ether"
 	}
-	if strings.HasPrefix(name, "bridge") {
+	if strings.HasPrefix(n, "bridge") {
 		return "bridge"
+	}
+	if strings.HasPrefix(n, "wg") || strings.HasPrefix(n, "wireguard") {
+		return "wireguard"
 	}
 	return "other"
 }

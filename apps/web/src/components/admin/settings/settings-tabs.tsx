@@ -28,43 +28,37 @@ export const SETTINGS_TABS: {
 }[] = [
   {
     id: "general",
-    label: "General Workspace",
-    shortLabel: "General",
+    label: "General",
     description: "Organization identity & setup health",
     icon: Building2,
   },
   {
     id: "payments",
-    label: "Payment Gateways",
-    shortLabel: "Payments",
+    label: "Payments",
     description: "Paystack, Monnify, OPay & webhooks",
     icon: CreditCard,
   },
   {
     id: "grace",
-    label: "Grace Clocks",
-    shortLabel: "Grace Clocks",
+    label: "Grace",
     description: "Unpaid settlement window policies",
     icon: Clock,
   },
   {
     id: "portal",
-    label: "Portal Branding",
-    shortLabel: "Branding",
+    label: "Branding",
     description: "Gate captive portal look & feel",
     icon: Palette,
   },
   {
     id: "notifications",
-    label: "Notifications",
-    shortLabel: "Alerts",
+    label: "Alerts",
     description: "Termii SMS, WhatsApp & Telegram",
     icon: Bell,
   },
   {
     id: "team",
-    label: "Team & Access",
-    shortLabel: "Team",
+    label: "Team",
     description: "Members, roles & invitations",
     icon: Users,
   },
@@ -98,12 +92,13 @@ export function SettingsTabs({
             <button
               key={tab.id}
               type="button"
+              title={tab.description}
               onClick={() => onChange(tab.id)}
               className={cn(
-                "group relative flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-xs font-semibold uppercase tracking-wider transition-all duration-150 cursor-pointer select-none",
+                "group relative flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors duration-150",
                 selected
-                  ? "border-primary bg-primary/10 text-primary font-bold"
-                  : "border-transparent text-muted-foreground hover:border-border hover:bg-muted/30 hover:text-foreground",
+                  ? "border-primary bg-primary/5 text-foreground"
+                  : "border-transparent text-muted-foreground hover:border-border hover:text-foreground",
               )}
             >
               <Icon

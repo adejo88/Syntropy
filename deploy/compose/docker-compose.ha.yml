@@ -1,0 +1,26 @@
+# Optional overlay — not automatic failover.
+#   docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.ha.yml --profile ha up -d
+#
+# Point API/worker at pgbouncer by setting:
+#   SYNTROPY_DATABASE_URL=postgres://syntropy_app:...@pgbouncer:6432/syntropy?sslmode=disable
+# FreeRADIUS must keep SYNTROPY_RADIUS_DB_HOST=postgres (session-held connections; sql.pool max=32).
+#
+# postgres-replica is a streaming standby sketch. Failover is runbook/Patroni/managed Postgres
+# (see docs/adr/0009-postgres-ha-not-multimaster.md). Do not treat this file as HA by itself.
+
+services:
+  postgres-replica:
+    image: postgres:16-alpine
+    profiles: ["ha"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-syntropy}
+    command: ["postgres", "-c", "hot_standby=on"]
+    networks: [syntropy]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

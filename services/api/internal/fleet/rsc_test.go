@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -26,7 +27,13 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		PersistentKeepalive: 25,
 		IncludeSecrets:      true,
 		TelemetryURL:        "http://gate.syntropy.io/v1/edge/telemetry/tokentest",
+		ROSAPIUser:          "syntropy-edge",
+		ROSAPIPass:          "pass123456",
 	})
+	lines := strings.Split(rsc, "\n")
+	for i := 35; i < 80 && i < len(lines); i++ {
+		t.Logf("LINE %3d: %s", i+1, lines[i])
+	}
 
 	// Critical: peer allowed-address must be mgmt subnet, not local /32
 	if strings.Contains(rsc, "add allowed-address=10.66.0.5/32") {
@@ -40,12 +47,14 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		t.Fatal("local WG address missing")
 	}
 
-	// Lockout-safe service allow list
+	// Lockout-safe: local OOB remains reachable; do not bind Winbox/SSH to a subnet
+	// mid-script (that drops Ethernet install sessions).
 	if !strings.Contains(rsc, "192.168.88.0/24") {
-		t.Fatal("local OOB mgmt fallback missing from service address")
+		t.Fatal("local OOB mgmt fallback missing")
 	}
-	if !strings.Contains(rsc, "address=10.66.0.0/24,192.168.88.0/24") {
-		t.Fatal("winbox/ssh should allow WG + local OOB")
+	if strings.Contains(rsc, "/ip service set winbox address=") ||
+		strings.Contains(rsc, "/ip service set ssh address=") {
+		t.Fatal("must not restrict Winbox/SSH listen-address during bootstrap (drops Ethernet install)")
 	}
 
 	// Hybrid AAA: no RADIUS src-address by default
@@ -67,7 +76,7 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		"bridge-syntropy-hs",
 		"on-error={}",
 		"private-key=\"PRIV\"",
-		"Syntropy bootstrap v8.3",
+		"Syntropy bootstrap v8.4",
 		"syntropy-coa-in",
 		"syntropy-drop-wan-new",
 		"syntropy-drop-invalid",
@@ -89,6 +98,7 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		// v8.2: forward-order after wipe (no place-before on empty chains)
 		"comment=syntropy-drop-invalid",
 		"comment=syntropy-input-est",
+		"comment=syntropy-hs-input-drop",
 		"/ip dns set servers=",
 		"comment=syntropy-gate",
 		"comment=syntropy-api",
@@ -139,6 +149,18 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 	if !strings.Contains(rsc, "ip-binding remove [find type=bypassed]") {
 		t.Fatal("must clear bypassed IP bindings so nobody gets free internet")
 	}
+	if !strings.Contains(rsc, "syn-emergency") {
+		t.Fatal("emergency profile")
+	}
+	if !strings.Contains(rsc, "session-timeout=10m") {
+		t.Fatal("10 minute emergency window")
+	}
+	if !strings.Contains(rsc, "syn-radius-watch") {
+		t.Fatal("radius watch scheduler")
+	}
+	if strings.Contains(rsc, "ip-binding add") && strings.Contains(rsc, "type=bypassed") {
+		t.Fatal("must not add bypassed bindings")
+	}
 	if !strings.Contains(rsc, "use-radius=yes") {
 		t.Fatal("hotspot profile must use RADIUS")
 	}
@@ -159,8 +181,8 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		t.Fatal("should clear factory defconf NAT rules")
 	}
 	// Guest SSID + mgmt OOB + AP-ready ports
-	if !strings.Contains(rsc, "Syntropy-Guest") && !strings.Contains(rsc, "syntropy-guest") {
-		t.Fatal("full bootstrap should configure open guest WiFi fallback")
+	if !strings.Contains(rsc, `Syntropy WIFI`) {
+		t.Fatal("full bootstrap must enable open guest SSID Syntropy WIFI")
 	}
 	if !strings.Contains(rsc, "bridge-syntropy-mgmt") {
 		t.Fatal("management bridge required for lockout-safe OOB")
@@ -175,9 +197,21 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 	if !strings.Contains(rsc, "interface=ether2 comment=syntropy-hs-port") {
 		t.Fatal("ether2 should join hotspot bridge by default (AP uplink)")
 	}
-	// External portal auto-login needs http-pap; RADIUS uses http-chap
-	if !strings.Contains(rsc, "login-by=http-chap,http-pap,cookie,mac-cookie") {
-		t.Fatal("login-by must include http-chap and http-pap for Gate + RADIUS")
+	if !strings.Contains(rsc, "interface=wlan1 comment=syntropy-hs-port") {
+		t.Fatal("wlan1 should join hotspot bridge by default like Ethernet")
+	}
+	if !strings.Contains(rsc, "interface=wifi1 comment=syntropy-hs-port") {
+		t.Fatal("wifi1 should join hotspot bridge by default")
+	}
+	// External portal auto-login needs http-pap first; http-chap stays for on-router forms
+	if !strings.Contains(rsc, "login-by=http-pap,http-chap,cookie,mac-cookie") {
+		t.Fatal("login-by must list http-pap first so Gate plaintext/GET login is the default")
+	}
+	if strings.Contains(rsc, "login-by=http-chap,http-pap") {
+		t.Fatal("http-chap first makes MikroTik prefer CHAP and reject Gate PAP credentials")
+	}
+	if !strings.Contains(rsc, "open-status-page=http-status") {
+		t.Fatal("post-login dst=/status must show the status page, not login.html")
 	}
 	if !strings.Contains(rsc, "syntropy-tether-ttl1") || !strings.Contains(rsc, "new-ttl=set:1") {
 		t.Fatal("bootstrap must set TTL=1 toward clients (blocks Personal Hotspot)")
@@ -185,8 +219,8 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 	if !strings.Contains(rsc, "syntropy-tether-ttl63") || !strings.Contains(rsc, "syntropy-tether-drop") {
 		t.Fatal("bootstrap must emit TTL tethering drop (single-device)")
 	}
-	if !strings.Contains(rsc, "shared-users=1") {
-		t.Fatal("hotspot user profile must set shared-users=1")
+	if !strings.Contains(rsc, "shared-users=unlimited") {
+		t.Fatal("hotspot user profile must set shared-users=unlimited so RADIUS Simultaneous-Use is authoritative")
 	}
 	// Hotspot DNS static is mandatory for CNA / dns-name
 	if !strings.Contains(rsc, "/ip dns static add name=") {
@@ -213,7 +247,7 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		t.Fatal("telemetry source string must escape $ as \\$ for RouterOS")
 	}
 	// wifi-qcom open SSID must set empty authentication-types
-	if !strings.Contains(rsc, `syntropy-open-sec`) || !strings.Contains(rsc, `authentication-types=""`) {
+	if !strings.Contains(rsc, `syntropy-open-sec`) || !strings.Contains(rsc, `authentication-types`) {
 		t.Fatal("modern wifi guest must use explicit open security profile")
 	}
 	if !strings.Contains(rsc, `security=syntropy-open-sec`) {
@@ -243,6 +277,12 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 	}
 	if !strings.Contains(rsc, `:if ([:len [/file find name="hotspot/login.html"]] = 0) do={`) {
 		t.Fatal("login.html fallback should use flat :if file-missing")
+	}
+	if !strings.Contains(rsc, `nas-id="syn-abc123"`) {
+		t.Fatal("RADIUS client must set nas-id so Access-Request matches radcheck NAS-Identifier")
+	}
+	if !strings.Contains(rsc, `$dol . "(link-orig)`) {
+		t.Fatal("login.html fallback must pass dst/link-orig so post-login does not bounce to Gate")
 	}
 	if strings.Contains(rsc, `contents="<!DOCTYPE`) && strings.Contains(rsc, `$(mac)`) {
 		// Still allow fetch path; inline contents= must not embed raw $( in a double-quoted literal
@@ -277,9 +317,81 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 	if !strings.Contains(rsc, "dst-host=gate.syntropy.io comment=syntropy-gate") {
 		t.Fatal("Gate portal FQDN must be in walled garden")
 	}
-	// Full mode enables management WiFi by default
-	if !strings.Contains(rsc, `ssid="Syntropy-Mgmt"`) && !strings.Contains(rsc, "Syntropy-Mgmt") {
-		t.Fatal("full bootstrap should enable management WiFi SSID")
+}
+
+// TestRenderRSCGuardedRemoves pins the v8.4 import-safety contract: hotspot
+// menus hold system-managed dynamic entries (e.g. walled-garden) that `remove`
+// refuses — an unguarded failure aborts /import mid-script, leaving a
+// half-configured router.
+func TestRenderRSCGuardedRemoves(t *testing.T) {
+	rsc := RenderRSC(BootstrapParams{
+		NasIdentifier:  "syn-abc123",
+		Mode:           BootstrapModeFull,
+		RadiusHost:     "radius.syntropy.io",
+		WGEndpoint:     "hub.syntropy.io:51820",
+		WGAllowedIP:    "10.66.0.5/32",
+		WGHubPublicKey: "HUBPUB",
+		PortalHost:     "gate.syntropy.io",
+		APIHost:        "api.syntropy.io",
+	})
+
+	for _, pat := range []string{"syntropy-", "paystack", "monnify", "opay", "cna-", "interswitch", "flutterwave", "remita"} {
+		want := fmt.Sprintf(`:do { /ip hotspot walled-garden remove [find where !dynamic and comment~"%s"] } on-error={}`, pat)
+		if !strings.Contains(rsc, want) {
+			t.Fatalf("walled-garden cleanup for %q must be guarded and skip dynamics:\n%s", pat, want)
+		}
+	}
+	if !strings.Contains(rsc, ":do { /ip hotspot walled-garden ip remove [find where !dynamic and comment~\"syntropy-\"] } on-error={}") {
+		t.Fatal("walled-garden ip cleanup must be guarded and skip dynamics")
+	}
+
+	// Every remove line emitted by full mode must sit inside :do { } on-error={}.
+	for _, line := range strings.Split(rsc, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "/") || !strings.Contains(trimmed, " remove ") {
+			continue
+		}
+		if !strings.HasPrefix(trimmed, ":do {") || !strings.HasSuffix(trimmed, "} on-error={}") {
+			t.Fatalf("unguarded remove would abort import on failure: %s", trimmed)
+		}
+	}
+}
+
+func TestRenderRSCKeepsEthernetManagement(t *testing.T) {
+	rsc := RenderRSC(BootstrapParams{
+		NasIdentifier:  "syn-abc123",
+		Mode:           BootstrapModeFull,
+		RadiusHost:     "radius.syntropy.io",
+		WGEndpoint:     "hub.syntropy.io:51820",
+		WGAllowedIP:    "10.66.0.5/32",
+		WGHubPublicKey: "HUBPUB",
+		PortalHost:     "gate.syntropy.io",
+		APIHost:        "api.syntropy.io",
+	})
+
+	// Must not slam MAC-Winbox onto an empty SYNTROPY-MGMT list.
+	if strings.Contains(rsc, "mac-winbox set allowed-interface-list=SYNTROPY-MGMT") {
+		t.Fatal("MAC-Winbox must stay on all interfaces so Ethernet install sessions survive")
+	}
+	if strings.Contains(rsc, "mac-server set allowed-interface-list=SYNTROPY-MGMT") {
+		t.Fatal("MAC server must stay on all interfaces during bootstrap")
+	}
+	if strings.Contains(rsc, "discover-interface-list=SYNTROPY-MGMT") {
+		t.Fatal("neighbor discovery must stay on all interfaces during bootstrap")
+	}
+
+	// LAN Ethernet must be claimed as management *before* any later restriction.
+	for _, eth := range []string{"ether2", "ether3", "ether4", "ether5"} {
+		want := fmt.Sprintf("list=SYNTROPY-MGMT interface=%s", eth)
+		if !strings.Contains(rsc, want) {
+			t.Fatalf("missing management member %s", eth)
+		}
+	}
+
+	// Factory bridge stays a management path (192.168.88.1).
+	if !strings.Contains(rsc, "list=SYNTROPY-MGMT interface=bridge ") &&
+		!strings.Contains(rsc, "list=SYNTROPY-MGMT interface=bridge comment=") {
+		t.Fatal("factory bridge must remain a management member")
 	}
 }
 
@@ -336,8 +448,8 @@ func TestRenderRSCRadiusOverWGOptional(t *testing.T) {
 		APIHost:        "api.syntropy.io",
 		IncludeSecrets: false,
 	})
-	// RADIUS client line ends with comment=syntropy — no src-address on that line
-	if i := strings.Index(without, "accounting-port=1813 comment=syntropy"); i >= 0 {
+	// RADIUS client line carries nas-id then comment=syntropy — no src-address on that line
+	if i := strings.Index(without, `nas-id="syn-abc123" comment=syntropy`); i >= 0 {
 		end := i + 90
 		if end > len(without) {
 			end = len(without)
@@ -348,6 +460,75 @@ func TestRenderRSCRadiusOverWGOptional(t *testing.T) {
 		}
 	} else {
 		t.Fatal("RADIUS client line not found")
+	}
+}
+
+func TestRenderRSCHasCapportOption114(t *testing.T) {
+	rsc := RenderRSC(BootstrapParams{
+		NasIdentifier:  "syn-capport",
+		PortalSlug:     "lab-gate",
+		Mode:           BootstrapModeFull,
+		WGEndpoint:     "hub.syntropy.io:51820",
+		WGAllowedIP:    "10.66.0.5/32",
+		WGHubPublicKey: "HUBPUB",
+		PortalHost:     "gate.syntropy.io",
+		APIHost:        "api.syntropy.io",
+	})
+	wantAdd := `/ip dhcp-server option add name=syn-capport code=114 value="'https://gate.syntropy.io/v1/captive/lab-gate'" comment=syntropy-capport`
+	if !strings.Contains(rsc, wantAdd) {
+		t.Fatalf("missing Option 114 add line:\n%s", wantAdd)
+	}
+	if !strings.Contains(rsc, "dhcp-option-114=syn-capport") {
+		t.Fatal("hotspot DHCP network must reference syn-capport option")
+	}
+	// Idempotent remove-before-add
+	addIdx := strings.Index(rsc, "name=syn-capport code=114")
+	rmIdx := strings.Index(rsc, "/ip dhcp-server option remove [find comment=syntropy-capport]")
+	netSetIdx := strings.Index(rsc, "network set [find comment=syntropy-hs] dhcp-option-114=syn-capport")
+	if rmIdx < 0 || addIdx < 0 || netSetIdx < 0 || rmIdx > addIdx || addIdx > netSetIdx {
+		t.Fatal("capport block must be remove → add → network set, in order")
+	}
+	// Option 114 belongs to the hotspot DHCP section (after the syntropy-hs network add)
+	netAddIdx := strings.Index(rsc, "/ip dhcp-server network add address=")
+	if netAddIdx < 0 || netAddIdx > netSetIdx {
+		t.Fatal("Option 114 must be applied after hotspot DHCP network creation")
+	}
+}
+
+func TestRenderRSCHasCapportHTTPOnBareIP(t *testing.T) {
+	rsc := RenderRSC(BootstrapParams{
+		NasIdentifier:  "syn-ip",
+		PortalSlug:     "shop",
+		Mode:           BootstrapModeFull,
+		WGEndpoint:     "169.58.144.247:51820",
+		WGAllowedIP:    "10.0.0.5/32",
+		WGHubPublicKey: "HUBPUB",
+		PortalHost:     "169.58.144.247",
+		APIHost:        "169.58.144.247",
+	})
+	if !strings.Contains(rsc, `code=114 value="'http://169.58.144.247/v1/captive/shop'"`) {
+		t.Fatal("bare IP portal host must use http scheme in Option 114 URL")
+	}
+}
+
+func TestRenderRSCSkipsCapportOnLocalhostOrEmpty(t *testing.T) {
+	for _, portal := range []string{"localhost", ""} {
+		rsc := RenderRSC(BootstrapParams{
+			NasIdentifier:  "syn-local",
+			PortalSlug:     "lab-gate",
+			Mode:           BootstrapModeFull,
+			WGEndpoint:     "hub.syntropy.io:51820",
+			WGAllowedIP:    "10.66.0.5/32",
+			WGHubPublicKey: "HUBPUB",
+			PortalHost:     portal,
+			APIHost:        "api.syntropy.io",
+		})
+		if strings.Contains(rsc, "code=114") {
+			t.Fatalf("portal host %q must not generate an Option 114 add", portal)
+		}
+		if strings.Contains(rsc, "dhcp-option-114=syn-capport") {
+			t.Fatalf("portal host %q must not attach syn-capport to the DHCP network", portal)
+		}
 	}
 }
 

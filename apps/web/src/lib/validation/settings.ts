@@ -21,17 +21,42 @@ const optionalUrl = z
   .string()
   .optional()
   .or(z.literal(""))
-  .refine((v) => !v || /^https?:\/\//.test(v), "Must be an http(s) URL");
+  .refine(
+    (v) =>
+      !v ||
+      /^https?:\/\//.test(v) ||
+      /^\/v1\/public\/sites\/[0-9a-f-]+\/media\/(logo|banner|background)$/i.test(
+        v,
+      ),
+    "Must be an http(s) URL or uploaded media path",
+  );
 
 export const brandingSchema = z.object({
+  logo_url: optionalUrl,
+  banner_url: optionalUrl,
+  background_url: optionalUrl,
+  primary_color: z.string().optional(),
+  accent_color: z.string().optional(),
+  secondary_color: z.string().optional(),
+  theme_preset: z.string().optional(),
   welcome_message: z.string().optional(),
+  tagline: z.string().optional(),
+  announcement_banner: z.string().optional(),
+  amenities: z.array(z.string()).optional(),
+  default_tab: z.enum(["plans", "voucher"]).optional().or(z.string().optional()),
   support_phone: z.string().optional(),
   support_whatsapp: z.string().optional(),
+  location_note: z.string().optional(),
   facebook_url: optionalUrl,
   instagram_url: optionalUrl,
+  tiktok_url: optionalUrl,
   x_url: optionalUrl,
-  primary_color: z.string().optional(),
-  logo_url: optionalUrl,
+  website_url: optionalUrl,
+  terms_url: optionalUrl,
+  custom_terms_text: z.string().optional(),
+  show_ndpa_badge: z.boolean().optional(),
+  show_logo: z.boolean().optional(),
+  enable_online_payment: z.boolean().optional(),
 });
 
 export type BrandingValues = z.infer<typeof brandingSchema>;

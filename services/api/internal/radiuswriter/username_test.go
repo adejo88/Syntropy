@@ -19,6 +19,18 @@ func TestGroupVoucherCode(t *testing.T) {
 	if got := GroupVoucherCode("Z629N5KQUM"); got != "Z629N-5KQUM" {
 		t.Fatalf("got %s", got)
 	}
+	if got := GroupVoucherCode("ABCDEFGH"); got != "ABCD-EFGH" {
+		t.Fatalf("8: %s", got)
+	}
+	if got := GroupVoucherCode("ABCDEF"); got != "ABC-DEF" {
+		t.Fatalf("6: %s", got)
+	}
+	if got := GroupVoucherCode("ABCDEFGHIJKL"); got != "ABCD-EFGH-IJKL" {
+		t.Fatalf("12: %s", got)
+	}
+	if got := GroupVoucherCode("AB12"); got != "AB12" {
+		t.Fatalf("short must stay ungrouped: %s", got)
+	}
 }
 
 func TestNormalizeMAC(t *testing.T) {

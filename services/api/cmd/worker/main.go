@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/salanium/syntropy/services/api/internal/comms"
+	"github.com/salanium/syntropy/services/api/internal/compensation"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/gateway"
@@ -68,7 +69,8 @@ func main() {
 		gateway.Opay:     opay.NewClient(cfg.PaystackMock),
 	}
 	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase).WithGateways(gwReg)
-	runner := outbox.NewRunner(pool, prov, hub, cm, gr).WithFleet(fleetSvc).WithPayments(paySvc).WithRadiusSecret(cfg.RadiusSecret)
+	runner := outbox.NewRunner(pool, prov, hub, cm, gr).WithFleet(fleetSvc).WithPayments(paySvc).WithRadiusSecret(cfg.RadiusSecret).
+		WithCompensation(compensation.NewService(pool))
 	go serveWorkerHealth(cfg.WorkerHealthAddr)
 	slog.Info("syntropy worker started", "component", "worker", "hub", cfg.HubAgentBaseURL != "", "comms_mock", cfg.CommsMock)
 	runner.Run(ctx)

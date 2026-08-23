@@ -215,21 +215,40 @@ type apiConn struct {
 }
 
 func (a *apiConn) login(user, pass string) error {
-	// Challenge/response (RouterOS classic)
-	replies, err := a.talk([]string{"/login"})
+	// Modern RouterOS (v6.43+ and all v7.x): send /login with =name= and =password= directly.
+	replies, err := a.talk([]string{"/login", "=name=" + user, "=password=" + pass})
 	if err != nil {
 		return err
 	}
-	ret := ""
+	var challengeRet string
 	for _, sent := range replies {
-		for _, w := range sent {
-			if strings.HasPrefix(w, "=ret=") {
-				ret = strings.TrimPrefix(w, "=ret=")
+		if len(sent) > 0 && sent[0] == "!done" {
+			for _, w := range sent {
+				if strings.HasPrefix(w, "=ret=") {
+					challengeRet = strings.TrimPrefix(w, "=ret=")
+				}
+			}
+			if challengeRet == "" {
+				// Modern RouterOS v7+ successful login
+				return nil
+			}
+		}
+		if len(sent) > 0 && sent[0] == "!trap" {
+			// Some versions return !trap if plain login is not supported, or if bad password
+			for _, w := range sent {
+				if strings.HasPrefix(w, "=ret=") {
+					challengeRet = strings.TrimPrefix(w, "=ret=")
+				}
+			}
+			if challengeRet == "" {
+				return fmt.Errorf("ros login failed: %v", sent)
 			}
 		}
 	}
-	if ret != "" {
-		chal, err := hex.DecodeString(ret)
+
+	// Legacy pre-6.43 challenge/response fallback
+	if challengeRet != "" {
+		chal, err := hex.DecodeString(challengeRet)
 		if err != nil {
 			return fmt.Errorf("ros challenge: %w", err)
 		}
@@ -238,27 +257,18 @@ func (a *apiConn) login(user, pass string) error {
 		h.Write([]byte(pass))
 		h.Write(chal)
 		resp := hex.EncodeToString(h.Sum(nil))
-		replies, err = a.talk([]string{"/login", "=name=" + user, "=response=" + resp})
+		chalReplies, err := a.talk([]string{"/login", "=name=" + user, "=response=" + resp})
 		if err != nil {
 			return err
 		}
-		for _, sent := range replies {
+		for _, sent := range chalReplies {
 			if len(sent) > 0 && sent[0] == "!trap" {
 				return fmt.Errorf("ros login failed: %v", sent)
 			}
 		}
 		return nil
 	}
-	// Plain login (some versions)
-	replies, err = a.talk([]string{"/login", "=name=" + user, "=password=" + pass})
-	if err != nil {
-		return err
-	}
-	for _, sent := range replies {
-		if len(sent) > 0 && sent[0] == "!trap" {
-			return fmt.Errorf("ros login failed: %v", sent)
-		}
-	}
+
 	return nil
 }
 

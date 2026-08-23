@@ -13,6 +13,7 @@ import {
   Receipt,
   ScrollText,
   Settings,
+  KeyRound,
   UserCheck,
   Users,
   Wallet,
@@ -45,7 +46,8 @@ const navGroups = [
     items: [
       { href: "/admin/packages", label: "Packages", icon: Package },
       { href: "/admin/vouchers", label: "Vouchers", icon: CreditCard },
-      { href: "/admin/entitlements", label: "Subscribers", icon: UserCheck },
+      { href: "/admin/customers", label: "Customers", icon: UserCheck },
+      { href: "/admin/entitlements", label: "Entitlements", icon: KeyRound },
       { href: "/admin/agents", label: "Agents & POS", icon: Users },
     ],
   },

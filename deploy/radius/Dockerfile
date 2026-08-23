@@ -17,14 +17,10 @@ RUN chmod +x /usr/local/bin/syntropy-radius-entrypoint.sh \
 	&& ln -sfr /etc/raddb/mods-available/sql /etc/raddb/mods-enabled/sql \
 	&& ln -sfr /etc/raddb/mods-available/expiration /etc/raddb/mods-enabled/expiration \
 	&& ln -sfr /etc/raddb/mods-available/session /etc/raddb/mods-enabled/session \
-	&& rm -f /etc/raddb/sites-enabled/inner-tunnel \
-	&& sed -i \
-		-e 's/^\t#\s*-sql$/\t-sql/' \
-		-e 's/^\t#\s*sql$/\tsql/' \
-		-e 's/^\t#\s*expiration$/\texpiration/' \
-		-e 's/^\t#\s*-expiration$/\t-expiration/' \
-		/etc/raddb/sites-enabled/default \
-	|| true
+	&& rm -f /etc/raddb/sites-enabled/inner-tunnel
+# sites-enabled/default surgery (sql/expiration/session) happens in the
+# entrypoint at start-up so upstream image layout changes cannot silently
+# disable SQL authorization — the entrypoint verifies and fails loud instead.
 
 EXPOSE 1812/udp 1813/udp
 

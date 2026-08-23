@@ -27,10 +27,16 @@ var (
 	ErrInvalidInput      = errors.New("invalid input")
 	ErrInsufficientFunds = errors.New("insufficient funds")
 	ErrVoucherUsed       = errors.New("voucher already used")
+	ErrSessionExpired    = errors.New("session expired")
 	ErrAuth              = errors.New("invalid agent credentials")
 	ErrPackageNotFound   = errors.New("package not found")
 	ErrPackageInactive   = errors.New("package unpublished")
 )
+
+// restoreIssuer issues a one-time restore token for an active entitlement.
+type restoreIssuer interface {
+	IssueToken(ctx context.Context, entitlementID uuid.UUID) (string, error)
+}
 
 // Service manages agents, wallets, and vouchers.
 type Service struct {
@@ -38,6 +44,7 @@ type Service struct {
 	tokens    *auth.TokenService
 	kms       kms.Provider
 	provision *radiuswriter.Provisioner
+	restore   restoreIssuer
 }
 
 // NewService constructs agents Service.
@@ -54,6 +61,12 @@ func (s *Service) WithKMS(p kms.Provider) *Service {
 // WithProvisioner fulfills RADIUS users during redeem instead of waiting on outbox.
 func (s *Service) WithProvisioner(p *radiuswriter.Provisioner) *Service {
 	s.provision = p
+	return s
+}
+
+// WithRestore attaches restore-token issuance for portal auto-retry after a CNA bounce.
+func (s *Service) WithRestore(r restoreIssuer) *Service {
+	s.restore = r
 	return s
 }
 
@@ -236,16 +249,16 @@ type VoucherIssued struct {
 }
 
 // IssueBatch creates vouchers and debits agent wallet atomically.
-func (s *Service) IssueBatch(ctx context.Context, orgID, agentID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string) (batchID uuid.UUID, codes []VoucherIssued, err error) {
-	return s.issueBatch(ctx, orgID, &agentID, packageID, qty, unitPrice, byUser, idem, true)
+func (s *Service) IssueBatch(ctx context.Context, orgID, agentID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, format CodeFormat) (batchID uuid.UUID, codes []VoucherIssued, err error) {
+	return s.issueBatch(ctx, orgID, &agentID, packageID, qty, unitPrice, byUser, idem, true, format)
 }
 
 // IssueOrgBatch creates vouchers for the org (owner/manager) without agent wallet debit.
-func (s *Service) IssueOrgBatch(ctx context.Context, orgID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string) (batchID uuid.UUID, codes []VoucherIssued, err error) {
-	return s.issueBatch(ctx, orgID, nil, packageID, qty, unitPrice, byUser, idem, false)
+func (s *Service) IssueOrgBatch(ctx context.Context, orgID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, format CodeFormat) (batchID uuid.UUID, codes []VoucherIssued, err error) {
+	return s.issueBatch(ctx, orgID, nil, packageID, qty, unitPrice, byUser, idem, false, format)
 }
 
-func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid.UUID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, debitAgent bool) (batchID uuid.UUID, codes []VoucherIssued, err error) {
+func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid.UUID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, debitAgent bool, format CodeFormat) (batchID uuid.UUID, codes []VoucherIssued, err error) {
 	if qty < 1 || qty > 500 || unitPrice < 0 {
 		return uuid.Nil, nil, ErrInvalidInput
 	}
@@ -335,10 +348,18 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 		}
 	}
 
+	format = NormalizeCodeFormat(format)
+	formatJSON, _ := json.Marshal(format)
 	err = tx.QueryRow(ctx, `
-		INSERT INTO voucher_batches (org_id, agent_id, package_id, quantity, unit_price_kobo, total_debit_kobo, package_snapshot)
-		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id
-	`, orgID, agentID, packageID, qty, unitPrice, total, snap).Scan(&batchID)
+		INSERT INTO voucher_batches (org_id, agent_id, package_id, quantity, unit_price_kobo, total_debit_kobo, package_snapshot, code_format)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) RETURNING id
+	`, orgID, agentID, packageID, qty, unitPrice, total, snap, formatJSON).Scan(&batchID)
+	if err != nil {
+		err = tx.QueryRow(ctx, `
+			INSERT INTO voucher_batches (org_id, agent_id, package_id, quantity, unit_price_kobo, total_debit_kobo, package_snapshot)
+			VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id
+		`, orgID, agentID, packageID, qty, unitPrice, total, snap).Scan(&batchID)
+	}
 	if err != nil {
 		return uuid.Nil, nil, err
 	}
@@ -351,18 +372,18 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 
 	codes = make([]VoucherIssued, 0, qty)
 	for i := 0; i < qty; i++ {
-		code, err := randomCode(10)
+		code, err := format.Generate()
 		if err != nil {
 			return uuid.Nil, nil, err
 		}
 		norm := radiuswriter.NormalizeVoucherCode(code)
 		grouped := radiuswriter.GroupVoucherCode(norm)
 		sum := sha256.Sum256([]byte(norm))
-		hint := grouped[:3] + "****" + grouped[len(grouped)-2:]
+		hint := CodeHint(grouped)
 		var id uuid.UUID
 		var env kms.Envelope
 		if s.kms != nil {
-			env, err = s.kms.Encrypt([]byte(grouped), kms.AAD(orgID, kms.PurposeVoucher))
+			env, err = s.kms.Encrypt([]byte(code), kms.AAD(orgID, kms.PurposeVoucher))
 			if err != nil {
 				return uuid.Nil, nil, err
 			}
@@ -388,7 +409,7 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 				return uuid.Nil, nil, err
 			}
 		}
-		codes = append(codes, VoucherIssued{ID: id, Code: grouped, CodeHint: hint, PriceKobo: unitPrice})
+		codes = append(codes, VoucherIssued{ID: id, Code: code, CodeHint: hint, PriceKobo: unitPrice})
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return uuid.Nil, nil, err
@@ -494,10 +515,37 @@ type RedeemResult struct {
 	EntitlementID uuid.UUID
 	Username      string
 	Password      string
+	Ready         bool // true only after ProcessProvision committed radcheck/radreply
+	Restored      bool
+	RestoreToken  string
+}
+
+// RedeemHTTPStatus is the portal JSON status. Auto-login must not fire until Ready.
+func RedeemHTTPStatus(res RedeemResult) string {
+	if res.Ready {
+		return "active"
+	}
+	return "pending_fulfillment"
+}
+
+// RedeemResponse is the public portal JSON for POST /v1/portal/redeem.
+func RedeemResponse(res RedeemResult) map[string]any {
+	out := map[string]any{
+		"entitlement_id": res.EntitlementID,
+		"status":         RedeemHTTPStatus(res),
+		"username":       res.Username,
+		"password":       res.Password,
+		"ready":          res.Ready,
+		"restored":       res.Restored,
+	}
+	if res.RestoreToken != "" {
+		out["restore_token"] = res.RestoreToken
+	}
+	return out
 }
 
 // RedeemVoucher marks voucher used and creates entitlement + provision outbox.
-func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug string) (RedeemResult, error) {
+func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac string) (RedeemResult, error) {
 	var out RedeemResult
 	code = radiuswriter.NormalizeVoucherCode(code)
 	if code == "" || routerSlug == "" {
@@ -532,7 +580,7 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug string) (R
 		return out, err
 	}
 	if status != "unused" {
-		return out, ErrVoucherUsed
+		return s.resumeRedeemed(ctx, tx, vID, orgID, grouped, routerSlug, mac)
 	}
 
 	var routerID, siteID, rOrg uuid.UUID
@@ -588,8 +636,21 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug string) (R
 		return out, err
 	}
 	_, err = tx.Exec(ctx, `
-		UPDATE vouchers SET status='redeemed', redeemed_entitlement_id=$2, redeemed_at=NOW(),
-		    code_ciphertext=NULL, code_dek_wrapped=NULL, code_kms_key_id=NULL, code_key_version=NULL
+		UPDATE vouchers SET
+			redemptions_used = COALESCE(redemptions_used,0) + 1,
+			status = CASE
+				WHEN COALESCE(redemptions_used,0) + 1 >= COALESCE(max_redemptions,1) THEN 'redeemed'
+				ELSE 'unused'
+			END,
+			redeemed_entitlement_id=$2, redeemed_at=NOW(),
+			code_ciphertext = CASE
+				WHEN COALESCE(redemptions_used,0) + 1 >= COALESCE(max_redemptions,1) THEN NULL
+				ELSE code_ciphertext
+			END,
+			code_dek_wrapped = CASE
+				WHEN COALESCE(redemptions_used,0) + 1 >= COALESCE(max_redemptions,1) THEN NULL
+				ELSE code_dek_wrapped
+			END
 		WHERE id=$1
 	`, vID, out.EntitlementID)
 	if err != nil {
@@ -615,9 +676,110 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug string) (R
 	}
 	if s.provision != nil && outboxID != uuid.Nil {
 		if err := s.provision.ProcessProvision(ctx, outboxID, orgID, out.EntitlementID); err != nil {
-			// Worker retries the pending/failed outbox row.
+			// Worker retries the pending/failed outbox row. Portal must poll — do not claim Ready.
 			return out, nil
 		}
+		out.Ready = true
+		s.bindSessionMAC(ctx, out.EntitlementID, mac)
+		out.RestoreToken = s.issueRestore(ctx, out.EntitlementID)
+		return out, nil
+	}
+	return out, nil
+}
+
+func (s *Service) bindSessionMAC(ctx context.Context, entitlementID uuid.UUID, rawMAC string) {
+	mac := radiuswriter.NormalizeMAC(rawMAC)
+	if mac == "" || s.pool == nil {
+		return
+	}
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE session_bindings SET mac_address = $2::macaddr, updated_at = NOW()
+		WHERE entitlement_id = $1
+	`, entitlementID, mac)
+}
+
+func (s *Service) issueRestore(ctx context.Context, entitlementID uuid.UUID) string {
+	if s.restore == nil {
+		return ""
+	}
+	tok, err := s.restore.IssueToken(ctx, entitlementID)
+	if err != nil {
+		return ""
+	}
+	return tok
+}
+
+func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgID uuid.UUID, grouped, routerSlug, mac string) (RedeemResult, error) {
+	var out RedeemResult
+	out.Password = grouped
+	out.Restored = true
+
+	var (
+		entID     uuid.UUID
+		status    string
+		source    string
+		expires   time.Time
+		used      int64
+		limit     *int64
+		entRouter *uuid.UUID
+		username  *string
+	)
+	err := tx.QueryRow(ctx, `
+		SELECT e.id, e.status, e.source, e.expires_at, e.bytes_used, e.bytes_limit, e.router_id, sb.radius_username
+		FROM vouchers v
+		JOIN entitlements e ON e.id = v.redeemed_entitlement_id
+		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+		WHERE v.id = $1 AND v.org_id = $2
+		FOR UPDATE OF e
+	`, voucherID, orgID).Scan(&entID, &status, &source, &expires, &used, &limit, &entRouter, &username)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, ErrVoucherUsed
+	}
+	if err != nil {
+		return out, err
+	}
+
+	var routerID, rOrg uuid.UUID
+	err = tx.QueryRow(ctx, `
+		SELECT id, org_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
+	`, routerSlug).Scan(&routerID, &rOrg)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, ErrNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	if rOrg != orgID {
+		return out, ErrForbidden
+	}
+	if entRouter == nil || *entRouter != routerID {
+		return out, ErrForbidden
+	}
+
+	snap := ResumeSnapshot{
+		Status: status, Source: source, ExpiresAt: expires,
+		BytesUsed: used, BytesLimit: limit, RouterID: routerID.String(),
+	}
+	if !SessionStillValid(snap, time.Now().UTC()) {
+		return out, ErrSessionExpired
+	}
+
+	out.EntitlementID = entID
+	if username != nil && *username != "" {
+		out.Username = *username
+	} else {
+		out.Username = radiuswriter.LoginUsername("hotspot", "", grouped, entID)
+	}
+	var hasPwd bool
+	_ = tx.QueryRow(ctx, `
+		SELECT true FROM radcheck WHERE username = $1 AND attribute = 'Cleartext-Password' LIMIT 1
+	`, out.Username).Scan(&hasPwd)
+	out.Ready = hasPwd
+	if err := tx.Commit(ctx); err != nil {
+		return out, err
+	}
+	if out.Ready {
+		s.bindSessionMAC(ctx, out.EntitlementID, mac)
 	}
 	return out, nil
 }
@@ -705,7 +867,7 @@ func (s *Service) InsertPaidVoucher(ctx context.Context, tx pgx.Tx, orgID, packa
 	norm := radiuswriter.NormalizeVoucherCode(code)
 	grouped := radiuswriter.GroupVoucherCode(norm)
 	sum := sha256.Sum256([]byte(norm))
-	hint := grouped[:3] + "****" + grouped[len(grouped)-2:]
+	hint := CodeHint(grouped)
 	var env kms.Envelope
 	if s.kms != nil {
 		env, err = s.kms.Encrypt([]byte(grouped), kms.AAD(orgID, kms.PurposeVoucher))

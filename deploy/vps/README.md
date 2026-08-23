@@ -91,7 +91,7 @@ Also open 80/443 TCP in **Contabo Cloud Firewall** — ACME HTTP-01 needs **80**
 - Comments: [`deploy/compose/.env.example`](../compose/.env.example)
 - Template: [`env.example`](./env.example)
 
-Public hosts refuse placeholder JWT / KMS / hub tokens. `provision-env.sh` generates those before compose starts.
+Public hosts refuse placeholder JWT / KMS / hub tokens. `provision-env.sh` generates those before compose starts. **Missing keys** (for example a newly required `POSTGRES_RADIUS_PASSWORD` on an existing `.env`) are filled; already-real secrets are never rotated.
 
 ## Backups
 

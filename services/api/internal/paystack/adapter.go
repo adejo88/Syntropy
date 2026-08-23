@@ -21,11 +21,12 @@ func (a *Adapter) Provider() string { return gateway.Paystack }
 
 func (a *Adapter) Initialize(ctx context.Context, creds gateway.Credentials, req gateway.InitRequest) (gateway.InitResult, error) {
 	init, err := a.c.Initialize(ctx, creds.SecretKey, InitRequest{
-		Email:     req.Email,
-		Amount:    req.AmountKobo,
-		Reference: req.Reference,
-		Callback:  req.CallbackURL,
-		Metadata:  req.Metadata,
+		Email:       req.Email,
+		Amount:      req.AmountKobo,
+		Reference:   req.Reference,
+		Callback:    req.CallbackURL,
+		Description: req.Description,
+		Metadata:    req.Metadata,
 	})
 	if err != nil {
 		return gateway.InitResult{}, err

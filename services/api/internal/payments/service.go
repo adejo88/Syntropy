@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/agents"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
+	"github.com/salanium/syntropy/services/api/internal/customers"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/packages"
@@ -32,18 +33,20 @@ var (
 	ErrNotPaid       = errors.New("payment not confirmed by provider")
 	ErrPhoneRequired = errors.New("phone required")
 	ErrCheckout      = errors.New("checkout failed")
+	ErrBlocked       = errors.New("customer is blocked")
 )
 
 // Service creates payment intents and handles paid transitions.
 type Service struct {
-	pool     *pgxpool.Pool
-	fleet    *fleet.Service
-	pkgs     *packages.Service
-	creds    *credentials.Service
-	paystack *paystack.Client
-	gateways gateway.Registry
-	portal   string
-	vouchers *agents.Service
+	pool      *pgxpool.Pool
+	fleet     *fleet.Service
+	pkgs      *packages.Service
+	creds     *credentials.Service
+	paystack  *paystack.Client
+	gateways  gateway.Registry
+	portal    string
+	vouchers  *agents.Service
+	customers *customers.Service
 }
 
 // NewService constructs payments Service.
@@ -63,6 +66,12 @@ func (s *Service) WithVouchers(a *agents.Service) *Service {
 	return s
 }
 
+// WithCustomers enables blocked-phone checks and lazy customer attach.
+func (s *Service) WithCustomers(c *customers.Service) *Service {
+	s.customers = c
+	return s
+}
+
 // CreateIntentRequest is portal intent create.
 type CreateIntentRequest struct {
 	PackageID         uuid.UUID
@@ -74,6 +83,7 @@ type CreateIntentRequest struct {
 	MacAddress        string
 	ClientIP          string
 	LinkLogin         string
+	Dst               string // post-login landing page carried through checkout
 	Fulfillment       string // session | voucher
 	IdempotencyKey    string
 }
@@ -237,6 +247,12 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	if !ValidNGPhone11(phone) {
 		return IntentView{}, ErrPhoneRequired
 	}
+	if s.customers != nil {
+		blocked, err := s.customers.IsBlocked(ctx, rt.OrgID, phone)
+		if err == nil && blocked {
+			return IntentView{}, ErrBlocked
+		}
+	}
 	email := CustomerEmail(req.Email, phone)
 	if email == "" {
 		return IntentView{}, ErrPhoneRequired
@@ -247,13 +263,17 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 		fulfillment = "session"
 	}
 
-	if req.LinkLogin != "" && !AllowedHotspotLogin(req.LinkLogin) {
+	var dnsName string
+	if rt.HotspotDNSName != nil {
+		dnsName = *rt.HotspotDNSName
+	}
+	if req.LinkLogin != "" && !AllowedHotspotLogin(req.LinkLogin, RouterHotspotLoginHosts(dnsName, rt.HotspotLoginBaseURL)...) {
 		req.LinkLogin = ""
 	}
 	id := uuid.New()
 	ref := paystack.NewReference()
 	expires := time.Now().UTC().Add(time.Hour)
-	callback := IntentReturnURL(s.portal, req.RouterSlug, id, req.MacAddress, req.ClientIP, req.LinkLogin)
+	callback := IntentReturnURL(s.portal, req.RouterSlug, id, req.MacAddress, req.ClientIP, req.LinkLogin, req.Dst)
 	handoffRaw, handoffHash, herr := NewHandoffToken()
 	if herr != nil {
 		return IntentView{}, herr
@@ -293,13 +313,20 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 
 	var init gateway.InitResult
 	gw := s.gateways.Get(provider)
+	desc := CheckoutDescription(pkg.Name)
 	initReq := gateway.InitRequest{
 		Email: email, AmountKobo: pkg.PriceKobo, Reference: ref,
 		CallbackURL: callback, Phone: phone, CustomerName: "Customer",
 		ContractCode: creds.ContractCode,
+		Description:  desc,
 		Metadata: map[string]any{
 			"router_slug": req.RouterSlug, "package_id": pkg.ID.String(),
-			"provider": provider, "intent_id": id.String(),
+			"package": pkg.Name, "provider": provider, "intent_id": id.String(),
+			"custom_fields": []map[string]any{
+				{"display_name": "Purpose", "variable_name": "purpose", "value": desc},
+				{"display_name": "Package", "variable_name": "package", "value": pkg.Name},
+				{"display_name": "Phone", "variable_name": "phone", "value": phone},
+			},
 		},
 	}
 	if s.creds != nil {
@@ -315,7 +342,7 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	if gw == nil && provider == gateway.Paystack && s.paystack != nil {
 		initRes, err := s.paystack.Initialize(ctx, creds.SecretKey, paystack.InitRequest{
 			Email: email, Amount: pkg.PriceKobo, Reference: ref,
-			Callback: callback,
+			Callback: callback, Description: desc,
 			Metadata: initReq.Metadata,
 		})
 		if err != nil {
@@ -905,7 +932,15 @@ func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInpu
 		`, orgID, intentID, smsPayload)
 	}
 
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if phone != nil && *phone != "" && s.customers != nil {
+		if cust, err := s.customers.FindOrCreate(ctx, orgID, *phone, "payment"); err == nil {
+			s.customers.AttachEntitlement(ctx, orgID, entID, cust.ID)
+		}
+	}
+	return nil
 }
 
 func (s *Service) insertPaymentRow(ctx context.Context, tx pgx.Tx, orgID, intentID uuid.UUID, reference string, txID, amount int64, channel string, raw json.RawMessage, provider, providerTx string) error {

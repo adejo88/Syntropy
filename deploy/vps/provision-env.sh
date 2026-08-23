@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fill production secrets in a Syntropy .env. Idempotent: never overwrites
-# a value that does not look like a placeholder.
+# a value that does not look like a placeholder. Missing keys are created.
+# When you add a required compose variable, add a fill()/ensure_user() here.
 #
 #   ./deploy/vps/provision-env.sh [path/to/.env]
 #
@@ -92,16 +93,42 @@ fill() {
   return 1
 }
 
+# Non-secret identity: set a stable default when the key is missing, never rotate.
+ensure_user() {
+  local key="$1" def="$2" cur
+  cur="$(env_get "$key")"
+  if [[ -z "$cur" ]]; then
+    upsert_env "$key" "$def"
+    log "Set $key=$def"
+  fi
+}
+
 CHANGED=0
 fill POSTGRES_SUPERUSER_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
 fill POSTGRES_APP_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
 fill POSTGRES_MIGRATE_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
+fill POSTGRES_RADIUS_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
+ensure_user POSTGRES_RADIUS_USER "syntropy_radius"
 fill SYNTROPY_JWT_ACCESS_SECRET "$(openssl rand -base64 48 | tr -d '\n')" && CHANGED=1
 fill SYNTROPY_JWT_REFRESH_SECRET "$(openssl rand -base64 48 | tr -d '\n')" && CHANGED=1
 fill SYNTROPY_HUB_AGENT_TOKEN "$(openssl rand -hex 32)" && CHANGED=1
 fill SYNTROPY_RADIUS_SECRET "$(openssl rand -hex 16)" && CHANGED=1
 fill SYNTROPY_KMS_MASTER_KEY_B64 "$(openssl rand -base64 32 | tr -d '\n')" && CHANGED=1
 fill PGADMIN_DEFAULT_PASSWORD "$(openssl rand -hex 16)" && CHANGED=1 || true
+
+require_set() {
+  local key="$1" cur
+  cur="$(env_get "$key")"
+  if is_placeholder "$cur"; then
+    echo "error: $key is missing or still a placeholder in $ENV_FILE" >&2
+    exit 1
+  fi
+}
+require_set POSTGRES_SUPERUSER_PASSWORD
+require_set POSTGRES_APP_PASSWORD
+require_set POSTGRES_MIGRATE_PASSWORD
+require_set POSTGRES_RADIUS_PASSWORD
+require_set POSTGRES_RADIUS_USER
 
 if [[ "$CHANGED" -eq 1 ]]; then
   log "Secrets written to $ENV_FILE (mode 600). Keep a copy off the VPS."

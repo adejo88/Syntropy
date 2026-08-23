@@ -77,8 +77,8 @@ func (c *Client) Initialize(ctx context.Context, creds gateway.Credentials, req 
 		"cancelUrl":   req.CallbackURL,
 		"expireAt":    3600,
 		"product": map[string]any{
-			"name":        firstNonEmpty(req.CustomerName, "Wi-Fi access"),
-			"description": "Hotspot / broadband package",
+			"name":        firstNonEmpty(req.Description, "WiFi access"),
+			"description": firstNonEmpty(req.Description, "WiFi access"),
 		},
 		"userInfo": map[string]any{
 			"userEmail":  req.Email,

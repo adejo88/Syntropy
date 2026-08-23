@@ -63,6 +63,7 @@ type PatchRouterRequest struct {
 	WANInterface        *string `json:"wan_interface"`
 	AllowOfflineConfig  *bool   `json:"allow_offline_config"`
 	EnforcementMode     *string `json:"enforcement_mode"`
+	Status              *string `json:"status"`
 }
 
 // ConfigJob is a Phase-B apply job.
@@ -214,6 +215,21 @@ func (s *Service) PatchRouter(ctx context.Context, orgID, routerID uuid.UUID, ro
 	if req.AllowOfflineConfig != nil {
 		allowOffline = *req.AllowOfflineConfig
 	}
+	status := r.Status
+	if req.Status != nil {
+		st := strings.TrimSpace(*req.Status)
+		switch st {
+		case "disabled":
+			status = "disabled"
+		case "offline", "pending":
+			// Re-enable a disabled router. Handshake telemetry will flip to online.
+			if r.Status == "disabled" {
+				status = st
+			}
+		default:
+			return Router{}, fmt.Errorf("%w: status must be disabled, offline, or pending", ErrInvalidInput)
+		}
+	}
 
 	var loc, desc, dns, hsLogin *string
 	if req.Location != nil {
@@ -258,6 +274,7 @@ func (s *Service) PatchRouter(ctx context.Context, orgID, routerID uuid.UUID, ro
 			hotspot_login_base_url = $9,
 			wan_interface = $10,
 			allow_offline_config = $11,
+			status = $13,
 			setup_state = CASE
 				WHEN setup_state IN ('draft', '') OR setup_state IS NULL THEN $12
 				ELSE setup_state
@@ -269,7 +286,7 @@ func (s *Service) PatchRouter(ctx context.Context, orgID, routerID uuid.UUID, ro
 		          created_at, updated_at, location, description, hotspot_dns_name, wan_interface,
 		          setup_state, allow_offline_config, desired_network_config, last_apply_report,
 		          bootstrap_mode, setup_completed_at
-	`, routerID, orgID, name, portal, mode, loc, desc, dns, hsLogin, wan, allowOffline, setupState).Scan(
+	`, routerID, orgID, name, portal, mode, loc, desc, dns, hsLogin, wan, allowOffline, setupState, status).Scan(
 		&out.ID, &out.OrgID, &out.SiteID, &out.Name, &out.PortalSlug, &out.NasIdentifier, &out.EnforcementMode,
 		&out.HotspotLoginBaseURL, &out.WGPublicKey, &out.WGAllowedIP, &out.Status, &out.LastHandshakeAt,
 		&out.CreatedAt, &out.UpdatedAt, &out.Location, &out.Description, &out.HotspotDNSName, &out.WANInterface,
@@ -286,6 +303,7 @@ func (s *Service) PatchRouter(ctx context.Context, orgID, routerID uuid.UUID, ro
 		return Router{}, err
 	}
 	out.LastApplyReport = decodeApplyReport(out.LastApplyReportRaw)
+	out.AntiSharing = AntiSharingEnabled(out.DesiredNetworkConfig)
 	return out, nil
 }
 
@@ -371,7 +389,18 @@ func (s *Service) ListInterfaces(ctx context.Context, orgID, routerID uuid.UUID,
 	}, nil
 }
 
-// ApplyNetworkConfig creates a Phase-B job, stores RSC, zero-touch URL, and attempts hub push.
+// Config job statuses. `succeeded`/`failed` are honest push outcomes;
+// `pending_zero_touch` means the operator must paste the fallback command.
+const (
+	ConfigJobSucceeded        = "succeeded"
+	ConfigJobFailed           = "failed"
+	ConfigJobPendingZeroTouch = "pending_zero_touch"
+)
+
+// ApplyNetworkConfig creates a Phase-B job, builds typed ops, attempts the
+// live push over WG (hub-agent → RouterOS API), and always persists the
+// ops-derived RSC + zero-touch bundle as fallback. Failure is reported
+// honestly — there is no silent success path.
 func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor uuid.UUID, role auth.Role, req NetworkConfigRequest) (ConfigJob, error) {
 	if !auth.CanWriteOrg(role) {
 		return ConfigJob{}, ErrForbidden
@@ -396,13 +425,10 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 	if req.Hotspot.DNSName == "" && r.HotspotDNSName != nil {
 		req.Hotspot.DNSName = *r.HotspotDNSName
 	}
-	if len(filterBridgePorts(req.Bridge.Ports, req.WANInterface)) == 0 && req.Services.Hotspot {
-		// allow empty ports but warn in report
-	}
 
+	ops := NetworkConfigOps(req, r.NasIdentifier)
 	rsc, report := RenderNetworkConfigRSC(req, r.NasIdentifier)
 	payload, _ := json.Marshal(req)
-	reportJSON, _ := json.Marshal(report)
 
 	jobID := uuid.New()
 	tokenBytes := make([]byte, 24)
@@ -412,9 +438,7 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 	pathToken := base64.RawURLEncoding.EncodeToString(tokenBytes)
 	expires := time.Now().UTC().Add(72 * time.Hour)
 	base := trimSlash(s.apiBase)
-	downloadURL := fmt.Sprintf("%s/v1/bootstrap/%s/rsc", base, pathToken) // reuse public fetch path via config job table? separate path better
-	// Use dedicated apply path
-	downloadURL = fmt.Sprintf("%s/v1/network-config/%s/rsc", base, pathToken)
+	downloadURL := fmt.Sprintf("%s/v1/network-config/%s/rsc", base, pathToken)
 
 	zeroTouch := fmt.Sprintf(
 		`:do { /file remove [find name=syntropy-network.rsc] } on-error={}; /tool fetch url="%s" mode=https dst-path=syntropy-network.rsc check-certificate=no; :delay 2s; /import file-name=syntropy-network.rsc`,
@@ -427,48 +451,105 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 		)
 	}
 
-	status := "running"
+	status := ConfigJobPendingZeroTouch
 	var errMsg *string
-	// Attempt hub-agent apply when online
+
+	// Attempt the live push when the tunnel is up.
 	if st.Online && r.WGAllowedIP != nil && s.hub.Enabled() {
-		if err := s.hub.ApplyRSC(ctx, strings.Split(*r.WGAllowedIP, "/")[0], rsc); err != nil {
-			// Non-fatal: zero-touch remains available
-			msg := "hub apply deferred: " + err.Error() + "; use zero-touch command"
+		rosUser, rosPass, credErr := s.EnsureROSAPICredentials(ctx, routerID)
+		switch {
+		case credErr != nil || rosPass == "":
+			// Pre-000014 bootstraps have no stored ROS creds → offline-path.
+			msg := "router API credentials unavailable for push; use the zero-touch command"
 			errMsg = &msg
+			status = ConfigJobPendingZeroTouch
+		default:
+			res, pushErr := s.hub.ApplyOps(ctx, strings.Split(*r.WGAllowedIP, "/")[0], rosUser, rosPass, ops)
+			switch {
+			case pushErr != nil:
+				msg := "config push failed: " + pushErr.Error()
+				errMsg = &msg
+				status = ConfigJobFailed
+			default:
+				for _, pr := range res {
+					if pr.OK {
+						continue
+					}
+					item := ApplyReportItem{
+						Code:    fmt.Sprintf("push_op_%d", pr.Index),
+						Message: fmt.Sprintf("op %d (%s %s): %s", pr.Index, pr.Menu, pr.Action, pr.Error),
+						OK:      false,
+					}
+					report = append(report, item)
+					if errMsg == nil {
+						msg := fmt.Sprintf("op %d (%s %s) failed on router: %s", pr.Index, pr.Menu, pr.Action, pr.Error)
+						errMsg = &msg
+					}
+					status = ConfigJobFailed
+				}
+				if status != ConfigJobFailed {
+					status = ConfigJobSucceeded
+				} else if len(res) < len(ops) {
+					msg2 := *errMsg + " (remaining ops not attempted)"
+					errMsg = &msg2
+				}
+			}
 		}
 	}
 
-	// Mark succeeded if we produced a valid script (operator applies via zero-touch or hub)
-	status = "succeeded"
 	now := time.Now().UTC()
+	reportJSON, _ := json.Marshal(report)
+
+	var finishedAt any
+	if status != ConfigJobPendingZeroTouch {
+		finishedAt = now
+	}
 
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO router_config_jobs (
 			id, org_id, router_id, requested_by, status, payload, apply_rsc, zero_touch_cmd,
 			download_url, path_token, result_report, error_message, expires_at, started_at, finished_at
-		) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$14)
+		) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15)
 	`, jobID, orgID, routerID, actor, status, string(payload), rsc, zeroTouch, downloadURL, pathToken,
-		string(reportJSON), errMsg, expires, now)
+		string(reportJSON), errMsg, expires, now, finishedAt)
 	if err != nil {
 		return ConfigJob{}, err
+	}
+
+	// Wizard state follows the honest outcome.
+	newSetupState := ""
+	setupCompleted := false
+	switch status {
+	case ConfigJobSucceeded:
+		newSetupState = string(SetupServicesApplied)
+		setupCompleted = true
+	case ConfigJobFailed:
+		newSetupState = string(SetupApplyFailed)
+	default:
+		// pending_zero_touch keeps prior wizard state until the operator pastes.
+		newSetupState = r.SetupState
 	}
 
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE routers SET
 			desired_network_config = $2::jsonb,
 			last_apply_report = $3::jsonb,
-			setup_state = $4,
-			setup_completed_at = NOW(),
-			hotspot_dns_name = COALESCE(NULLIF($5, ''), hotspot_dns_name),
+			setup_state = CASE WHEN $4 <> '' THEN $4 ELSE setup_state END,
+			setup_completed_at = CASE WHEN $5 THEN NOW() ELSE setup_completed_at END,
+			hotspot_dns_name = COALESCE(NULLIF($6, ''), hotspot_dns_name),
 			updated_at = NOW()
 		WHERE id = $1
-	`, routerID, string(payload), string(reportJSON), string(SetupServicesApplied), req.Hotspot.DNSName)
+	`, routerID, string(payload), string(reportJSON), newSetupState, setupCompleted, req.Hotspot.DNSName)
 
 	_, _ = s.pool.Exec(ctx, `
 		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
 		VALUES ($1,$2,'user','router.network_config.apply','router',$3,$4::jsonb)
-	`, orgID, actor, routerID, fmt.Sprintf(`{"job_id":%q,"ports":%d}`, jobID.String(), len(req.Bridge.Ports)))
+	`, orgID, actor, routerID, fmt.Sprintf(`{"job_id":%q,"ports":%d,"status":%q}`, jobID.String(), len(req.Bridge.Ports), status))
 
+	var fin *time.Time
+	if t, ok := finishedAt.(time.Time); ok {
+		fin = &t
+	}
 	return ConfigJob{
 		ID: jobID, RouterID: routerID, Status: status,
 		ResultReport: report, ErrorMessage: errMsg, ApplyRSC: rsc,
@@ -477,7 +558,7 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 			FetchOnly: fmt.Sprintf(`/tool fetch url="%s" dst-path=syntropy-network.rsc`, downloadURL),
 			URL:       downloadURL, ExpiresAt: expires,
 		},
-		CreatedAt: now, FinishedAt: &now,
+		CreatedAt: now, FinishedAt: fin,
 	}, nil
 }
 

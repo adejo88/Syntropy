@@ -49,5 +49,19 @@ func (c *HubClient) SendCoA(ctx context.Context, req CoARequest) (CoAResponse, e
 	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
 		return CoAResponse{}, fmt.Errorf("decode coa response: %w", err)
 	}
+	if !out.Accepted && ShouldRetryCoA(out.Code) {
+		return out, fmt.Errorf("coa %s: %s", out.Code, out.Message)
+	}
 	return out, nil
+}
+
+// ShouldRetryCoA is true for NAS NAK / transport failures. ACK and
+// unrecoverable local errors (missing hub/secret) must not loop.
+func ShouldRetryCoA(code string) bool {
+	switch code {
+	case "Disconnect-NAK", "CoA-NAK", "COA_TIMEOUT", "COA_DIAL", "COA_WRITE", "COA_SHORT":
+		return true
+	default:
+		return false
+	}
 }

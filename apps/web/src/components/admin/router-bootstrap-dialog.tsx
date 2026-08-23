@@ -89,9 +89,10 @@ export function RouterBootstrapDialog({
   const [ports, setPorts] = useState<string[]>([]);
   const [ifaces, setIfaces] = useState<RouterInterface[]>([]);
   const [ifaceMsg, setIfaceMsg] = useState<string | null>(null);
-  // Management WiFi (WPA2) for operator — not customer captive SSID
+  // Open captive SSID on the router radio (same role as Ethernet LAN ports).
   const [wifiEnabled, setWifiEnabled] = useState(true);
-  const [wifiSsid, setWifiSsid] = useState("Syntropy-Mgmt");
+  const [wifiSsid, setWifiSsid] = useState("Syntropy WIFI");
+  const [customPortName, setCustomPortName] = useState("");
   const [applyJob, setApplyJob] = useState<NetworkConfigJob | null>(null);
   const [confirmApply, setConfirmApply] = useState(false);
   const [detecting, setDetecting] = useState(false);
@@ -388,6 +389,28 @@ export function RouterBootstrapDialog({
     setPorts((prev) =>
       prev.includes(name) ? prev.filter((p) => p !== name) : [...prev, name],
     );
+  };
+
+  const addCustomPort = () => {
+    const p = customPortName.trim();
+    if (!p) return;
+    if (!ifaces.some((i) => i.name === p)) {
+      setIfaces((prev) => [
+        ...prev,
+        {
+          name: p,
+          type: "other",
+          running: true,
+          is_wan_candidate: false,
+          disabled: false,
+          source: "manual",
+        },
+      ]);
+    }
+    if (!ports.includes(p) && p !== wanIface) {
+      setPorts((prev) => [...prev, p]);
+    }
+    setCustomPortName("");
   };
 
   return (
@@ -951,35 +974,24 @@ export function RouterBootstrapDialog({
                 {ifaceMsg && (
                   <p className="text-[11px] text-emerald-500">{ifaceMsg}</p>
                 )}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                   {(ifaces.length
                     ? ifaces
                     : [
-                        {
-                          name: "ether2",
-                          is_wan_candidate: false,
-                          disabled: false,
-                        },
-                        {
-                          name: "ether3",
-                          is_wan_candidate: false,
-                          disabled: false,
-                        },
-                        {
-                          name: "ether4",
-                          is_wan_candidate: false,
-                          disabled: false,
-                        },
-                        {
-                          name: "ether5",
-                          is_wan_candidate: false,
-                          disabled: false,
-                        },
-                        {
-                          name: "wlan1",
-                          is_wan_candidate: false,
-                          disabled: false,
-                        },
+                        { name: "ether2", is_wan_candidate: false, disabled: false },
+                        { name: "ether3", is_wan_candidate: false, disabled: false },
+                        { name: "ether4", is_wan_candidate: false, disabled: false },
+                        { name: "ether5", is_wan_candidate: false, disabled: false },
+                        { name: "ether6", is_wan_candidate: false, disabled: false },
+                        { name: "ether7", is_wan_candidate: false, disabled: false },
+                        { name: "ether8", is_wan_candidate: false, disabled: false },
+                        { name: "ether9", is_wan_candidate: false, disabled: false },
+                        { name: "ether10", is_wan_candidate: false, disabled: false },
+                        { name: "sfp1", is_wan_candidate: false, disabled: false },
+                        { name: "wlan1", is_wan_candidate: false, disabled: false },
+                        { name: "wlan2", is_wan_candidate: false, disabled: false },
+                        { name: "wifi1", is_wan_candidate: false, disabled: false },
+                        { name: "wifi2", is_wan_candidate: false, disabled: false },
                       ]
                   ).map((ifc) => {
                     const isWan =
@@ -1013,6 +1025,28 @@ export function RouterBootstrapDialog({
                     );
                   })}
                 </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <Input
+                    className="font-mono text-xs max-w-xs h-8"
+                    placeholder="Custom port (e.g. sfp-sfpplus1, ether24)"
+                    value={customPortName}
+                    onChange={(e) => setCustomPortName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addCustomPort();
+                      }
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={addCustomPort}
+                  >
+                    Add Port
+                  </Button>
+                </div>
               </section>
 
               <section className="space-y-3 border border-border p-4">
@@ -1043,7 +1077,7 @@ export function RouterBootstrapDialog({
                       id="rs-ssid"
                       value={wifiSsid}
                       onChange={(e) => setWifiSsid(e.target.value)}
-                      placeholder="Site Free WiFi"
+                      placeholder="Syntropy WIFI"
                     />
                   </div>
                 )}

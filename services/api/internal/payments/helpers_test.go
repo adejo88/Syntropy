@@ -43,6 +43,18 @@ func TestCustomerEmail(t *testing.T) {
 	}
 }
 
+func TestCheckoutDescription(t *testing.T) {
+	if got := CheckoutDescription("Daily"); got != "WiFi access — Daily" {
+		t.Fatalf("got %q", got)
+	}
+	if got := CheckoutDescription("  "); got != "WiFi access" {
+		t.Fatalf("empty name: %q", got)
+	}
+	if got := CheckoutDescription("Daily\nPlan"); got != "WiFi access — Daily Plan" {
+		t.Fatalf("whitespace: %q", got)
+	}
+}
+
 func TestCanFulfillStatus(t *testing.T) {
 	if !CanFulfillStatus("awaiting_customer_payment") || !CanFulfillStatus("grace_active") {
 		t.Fatal("open statuses should fulfill")
@@ -72,11 +84,22 @@ func TestHandoffTokenRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSafeDestinationDecodesLinkOrigEsc(t *testing.T) {
+	got := safeDestination("http%3A%2F%2Fcaptive.apple.com%2Fhotspot-detect.html")
+	if got != "http://captive.apple.com/hotspot-detect.html" {
+		t.Fatalf("got %q", got)
+	}
+	if safeDestination("javascript:alert(1)") != "" {
+		t.Fatal("scheme")
+	}
+}
+
 func TestAllowedHotspotLogin(t *testing.T) {
 	ok := []string{
 		"http://10.10.0.1/login",
 		"http://192.168.88.1/login",
 		"http://login.hotspot/login",
+		"http://hotspot.local/login",
 		"http://172.16.0.1/login?dst=1",
 	}
 	for _, u := range ok {
@@ -90,10 +113,58 @@ func TestAllowedHotspotLogin(t *testing.T) {
 		"javascript:alert(1)",
 		"//evil.test/login",
 		"",
+		"http://shop.wifi/login",
+		"http://evil.wifi/login",
 	}
 	for _, u := range bad {
 		if AllowedHotspotLogin(u) {
 			t.Fatalf("deny %s", u)
+		}
+	}
+}
+
+func TestAllowedHotspotLoginExtraHosts(t *testing.T) {
+	// Bootstrap default dns-name is {slug}.wifi — first-party, not a wildcard TLD.
+	if !AllowedHotspotLogin("http://shop.wifi/login", "shop.wifi") {
+		t.Fatal("allow router dns-name")
+	}
+	if !AllowedHotspotLogin("http://SHOP.WIFI/login", "shop.wifi") {
+		t.Fatal("dns-name match is case-insensitive")
+	}
+	if !AllowedHotspotLogin("http://shop.wifi:80/login", "shop.wifi") {
+		t.Fatal("allow dns-name with explicit port")
+	}
+	if AllowedHotspotLogin("http://evil.wifi/login", "shop.wifi") {
+		t.Fatal(".wifi is a public gTLD — do not allow sibling names")
+	}
+	if AllowedHotspotLogin("https://evil.example/login", "shop.wifi") {
+		t.Fatal("extra host must not open the allowlist")
+	}
+	if !AllowedHotspotLogin("http://shop.wifi/login", "http://shop.wifi/login") {
+		t.Fatal("extra host may be a full login URL")
+	}
+}
+
+func TestRouterHotspotLoginHosts(t *testing.T) {
+	base := "http://10.10.0.1/login"
+	got := RouterHotspotLoginHosts("shop.wifi", &base)
+	want := map[string]bool{"shop.wifi": false, "10.10.0.1": false}
+	for _, h := range got {
+		if _, ok := want[h]; !ok {
+			t.Fatalf("unexpected host %q in %v", h, got)
+		}
+		want[h] = true
+	}
+	if !want["shop.wifi"] {
+		t.Fatalf("missing dns-name in %v", got)
+	}
+	if RouterHotspotLoginHosts("login.hotspot", nil) != nil && len(RouterHotspotLoginHosts("login.hotspot", nil)) != 0 {
+		// static names are already built-in; helper should not duplicate them
+		hosts := RouterHotspotLoginHosts("login.hotspot", nil)
+		for _, h := range hosts {
+			if h == "login.hotspot" || h == "hotspot.local" {
+				t.Fatalf("static host should not be returned as extra: %v", hosts)
+			}
 		}
 	}
 }
@@ -127,7 +198,7 @@ func TestAcceptPaidAmount(t *testing.T) {
 
 func TestIntentReturnURL(t *testing.T) {
 	id := uuid.MustParse("11111111-1111-1111-1111-111111111111")
-	u := IntentReturnURL("https://syntropy.com.ng/", "shop", id, "aa:bb", "10.0.0.2", "http://10.10.0.1/login")
+	u := IntentReturnURL("https://syntropy.com.ng/", "shop", id, "aa:bb", "10.0.0.2", "http://10.10.0.1/login", "")
 	if !strings.Contains(u, "/p/shop/intent/"+id.String()) {
 		t.Fatalf("path: %s", u)
 	}
@@ -136,5 +207,17 @@ func TestIntentReturnURL(t *testing.T) {
 	}
 	if strings.Contains(u, "intent-return") {
 		t.Fatal("must not use missing intent-return route")
+	}
+}
+
+func TestIntentReturnURLCarriesSafeDst(t *testing.T) {
+	id := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+	u := IntentReturnURL("https://syntropy.com.ng", "shop", id, "", "", "", "https://example.net/landing")
+	if !strings.Contains(u, "dst=https%3A%2F%2Fexample.net%2Flanding") {
+		t.Fatalf("safe dst missing: %s", u)
+	}
+	bad := IntentReturnURL("https://syntropy.com.ng", "shop", id, "", "", "", "javascript:alert(1)")
+	if strings.Contains(bad, "dst=") {
+		t.Fatalf("unsafe dst must be dropped: %s", bad)
 	}
 }

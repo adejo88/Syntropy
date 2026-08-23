@@ -5,30 +5,25 @@ import {
   setRefreshToken,
 } from "@/lib/auth-storage";
 import { loadHandoff, storeHandoff } from "@/lib/handoff";
+import { getCaptiveState, captiveStateUrl } from "@/lib/validation/captive";
+import type { CaptiveState } from "@/lib/validation/captive";
+import { resolveApiBase } from "@/lib/api-base";
 
-/**
- * Public API origin for browser calls.
- * - unset / "same-origin" / "" → same host as the Next app (proxied via next.config rewrites)
- * - absolute URL → direct cross-origin calls to Core
- * - local default when neither is set: http://localhost:8080
- */
-function resolveApiBase(): string {
-  const raw = process.env.NEXT_PUBLIC_SYNTROPY_API_BASE;
-  if (raw === undefined) {
-    // Local dev default when .env is missing
-    return "http://localhost:8080";
-  }
-  const v = raw.trim();
-  if (v === "" || v === "same-origin" || v === "/") {
-    return "";
-  }
-  return v.replace(/\/$/, "");
-}
+export { resolveApiBase };
 
 const API_BASE = resolveApiBase();
 
 export function apiBase() {
   return API_BASE;
+}
+
+/** Resolve branding image src (https or same-origin public media path). */
+export function brandingAssetUrl(path?: string | null): string {
+  if (!path) return "";
+  if (/^https?:\/\//i.test(path) || path.startsWith("data:")) return path;
+  const base = API_BASE;
+  if (!base) return path;
+  return base + (path.startsWith("/") ? path : `/${path}`);
 }
 
 export type PortalPackage = {
@@ -53,15 +48,30 @@ export type PortalPackage = {
 
 export type PortalBranding = {
   logo_url?: string | null;
+  banner_url?: string | null;
+  background_url?: string | null;
   primary_color?: string | null;
+  accent_color?: string | null;
+  secondary_color?: string | null;
+  theme_preset?: string | null;
   welcome_message?: string | null;
+  tagline?: string | null;
+  announcement_banner?: string | null;
+  amenities?: string[] | null;
+  default_tab?: "plans" | "voucher" | string | null;
   support_phone?: string | null;
   support_whatsapp?: string | null;
+  location_note?: string | null;
   facebook_url?: string | null;
   instagram_url?: string | null;
+  tiktok_url?: string | null;
   x_url?: string | null;
+  website_url?: string | null;
   terms_url?: string | null;
-  background_url?: string | null;
+  custom_terms_text?: string | null;
+  show_ndpa_badge?: boolean | null;
+  show_logo?: boolean | null;
+  enable_online_payment?: boolean | null;
 };
 
 export type Site = {
@@ -88,6 +98,9 @@ export type Router = {
   wg_allowed_ip?: string | null;
   last_apply_report?: ApplyReportItem[];
   setup_completed_at?: string | null;
+  status?: string;
+  anti_sharing?: boolean;
+  desired_network_config?: Record<string, unknown> | null;
 };
 
 export type RouterStatus = {
@@ -112,6 +125,16 @@ export type ApplyReportItem = {
   code: string;
   message: string;
   ok: boolean;
+};
+
+// Per-op outcome from the hub-agent structured-op push (ros/exec).
+export type RosOpResult = {
+  index: number;
+  menu?: string;
+  action?: string;
+  ok: boolean;
+  error?: string;
+  note?: string;
 };
 
 export type RouterSetupState = {
@@ -158,7 +181,8 @@ export type RouterInterfacesResponse = {
 export type NetworkConfigJob = {
   id: string;
   router_id: string;
-  status: string;
+  // Honest push outcomes: succeeded | failed | pending_zero_touch (| running legacy)
+  status: "running" | "succeeded" | "failed" | "pending_zero_touch" | string;
   result_report?: ApplyReportItem[];
   error_message?: string | null;
   apply_rsc?: string;
@@ -443,6 +467,20 @@ async function refreshAccess(): Promise<string> {
   return access;
 }
 
+function authHeaders(access: string, init?: RequestInit): HeadersInit {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${access}`,
+  };
+  if (!(init?.body instanceof FormData)) {
+    headers["Content-Type"] = "application/json";
+  }
+  const extra = init?.headers;
+  if (extra && typeof extra === "object" && !Array.isArray(extra) && !(extra instanceof Headers)) {
+    Object.assign(headers, extra as Record<string, string>);
+  }
+  return headers;
+}
+
 export async function authFetch(
   path: string,
   token: string,
@@ -462,11 +500,7 @@ export async function authFetch(
 
   const res = await fetch(`${apiBase()}${path}`, {
     ...init,
-    headers: {
-      Authorization: `Bearer ${access}`,
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
+    headers: authHeaders(access, init),
   });
 
   if (res.status === 401) {
@@ -474,11 +508,7 @@ export async function authFetch(
     if (retried) {
       return fetch(`${apiBase()}${path}`, {
         ...init,
-        headers: {
-          Authorization: `Bearer ${retried}`,
-          "Content-Type": "application/json",
-          ...(init?.headers ?? {}),
-        },
+        headers: authHeaders(retried, init),
       });
     }
     setAdminToken("");
@@ -494,6 +524,9 @@ export async function fetchPackages(slug: string): Promise<{
   router_slug: string;
   site_name: string;
   branding?: PortalBranding | null;
+  hotspot_dns_name?: string | null;
+  hotspot_login_base_url?: string | null;
+  hotspot_login_hosts?: string[];
   items: PortalPackage[];
 }> {
   const res = await fetch(`${apiBase()}/v1/portal/${slug}/packages`, {
@@ -522,6 +555,20 @@ export async function fetchPaymentMethods(
   return res.json();
 }
 
+export type { CaptiveState };
+
+/**
+ * RFC 8908 captive portal state for a router portal. The optional mac
+ * identifies this device — the API cannot see client IPs through the NAT'd
+ * MikroTik, so identity must be explicit (RFC 8910 discovery + ?mac=).
+ */
+export async function fetchCaptiveState(
+  slug: string,
+  mac?: string,
+): Promise<CaptiveState> {
+  return getCaptiveState(captiveStateUrl(apiBase(), slug, mac));
+}
+
 export async function createIntent(body: {
   package_id: string;
   router_slug: string;
@@ -531,6 +578,7 @@ export async function createIntent(body: {
   mac_address?: string;
   client_ip?: string;
   link_login?: string;
+  dst?: string;
   fulfillment?: "session" | "voucher";
 }) {
   const res = await fetch(`${apiBase()}/v1/portal/intents`, {
@@ -576,11 +624,15 @@ export async function confirmIntent(id: string) {
 export async function redeemVoucher(body: {
   code: string;
   router_slug: string;
+  mac_address?: string;
 }): Promise<{
   entitlement_id: string;
   status: string;
   username?: string;
   password?: string;
+  ready?: boolean;
+  restored?: boolean;
+  restore_token?: string;
 }> {
   const res = await fetch(`${apiBase()}/v1/portal/redeem`, {
     method: "POST",
@@ -589,18 +641,59 @@ export async function redeemVoucher(body: {
   });
   if (!res.ok) {
     let msg = `redeem ${res.status}`;
+    let code: string | undefined;
     try {
       const j = await res.json();
+      code = j?.error?.code;
       msg = j?.error?.message || j?.message || msg;
     } catch {
       /* keep */
     }
-    throw new Error(msg);
+    const err = new Error(msg) as Error & { code?: string };
+    err.code = code;
+    throw err;
   }
   return res.json();
 }
 
-export async function fetchHotspotLogin(entitlementId: string): Promise<{
+export type RestoreSessionResult = {
+  entitlement_id: string;
+  status: string;
+  restored?: boolean;
+  source?: string;
+  hotspot_login?: { username: string; password: string };
+};
+
+export async function redeemRestoreToken(body: {
+  token: string;
+  mac_address?: string;
+}): Promise<RestoreSessionResult> {
+  const res = await fetch(`${apiBase()}/v1/portal/restore`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = `restore ${res.status}`;
+    let code: string | undefined;
+    try {
+      const j = await res.json();
+      code = j?.error?.code;
+      msg = j?.error?.message || j?.message || msg;
+    } catch {
+      /* keep */
+    }
+    const err = new Error(msg) as Error & { code?: string };
+    err.code = code;
+    throw err;
+  }
+  return res.json();
+}
+
+export async function fetchHotspotLogin(
+  entitlementId: string,
+  opts?: { proofCode?: string },
+): Promise<{
   username?: string;
   password?: string;
   restore_token?: string | null;
@@ -608,7 +701,12 @@ export async function fetchHotspotLogin(entitlementId: string): Promise<{
 }> {
   const res = await fetch(
     `${apiBase()}/v1/portal/entitlements/${entitlementId}/hotspot_login`,
-    { cache: "no-store" },
+    {
+      cache: "no-store",
+      headers: opts?.proofCode
+        ? { "X-Proof-Code": opts.proofCode }
+        : undefined,
+    },
   );
   if (!res.ok) {
     throw new Error(`credentials ${res.status}`);

@@ -3,21 +3,35 @@
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Loader2, Wifi } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  Wifi,
+} from "lucide-react";
 import {
   apiBase,
   confirmIntent,
+  fetchPackages,
   formatNaira,
   getIntent,
 } from "@/lib/api";
+import { hotspotLoginFallback } from "@/lib/hotspot-login";
 import { loadHandoff } from "@/lib/handoff";
+import { PortalChrome } from "@/components/portal/portal-chrome";
+import { SYNTHROPY_BRAND } from "@/components/portal/syntropy-mark";
+import { CredentialsCard } from "@/components/portal/credentials-card";
+import { VoucherResult } from "@/components/portal/voucher-result";
+import { cn } from "@/lib/utils";
 
 function handoffHeaders(intentId: string): HeadersInit {
   const tok = loadHandoff(intentId);
   return tok ? { "X-Handoff-Token": tok } : {};
 }
-import { CredentialsCard } from "@/components/portal/credentials-card";
-import { VoucherResult } from "@/components/portal/voucher-result";
 
 type Intent = {
   id: string;
@@ -36,7 +50,7 @@ type Intent = {
   package_snapshot?: { service_type?: string; name?: string };
 };
 
-const ACCENT = "#0f766e";
+const ACCENT = SYNTHROPY_BRAND.teal;
 
 function providerLabel(id?: string): string {
   switch (id) {
@@ -56,14 +70,14 @@ function statusLabel(s: string): string {
       return "Ready";
     case "fulfillment_pending":
     case "paid":
-      return "Activating";
+      return "Activating Access";
     case "pending":
     case "awaiting_payment":
     case "awaiting_customer_payment":
-      return "Awaiting payment";
+      return "Awaiting Payment";
     case "failed":
     case "expired":
-      return "Failed";
+      return "Payment Failed";
     default:
       return s;
   }
@@ -73,6 +87,11 @@ export default function IntentStatusPage() {
   const params = useParams<{ slug: string; intentId: string }>();
   const search = useSearchParams();
   const linkLogin = search.get("link-login") || "";
+  const dst = search.get("dst") || search.get("link-orig") || "";
+  const chapId = search.get("chap-id") || "";
+  const chapChallenge = search.get("chap-challenge") || "";
+  const [loginHosts, setLoginHosts] = useState<string[]>([]);
+  const [fallbackLogin, setFallbackLogin] = useState<string | null>(null);
   const [intent, setIntent] = useState<Intent | null>(null);
   const [login, setLogin] = useState<{
     username: string;
@@ -86,6 +105,20 @@ export default function IntentStatusPage() {
 
   useEffect(() => {
     let cancelled = false;
+    void fetchPackages(params.slug)
+      .then((data) => {
+        if (cancelled) return;
+        setLoginHosts(data.hotspot_login_hosts ?? []);
+        setFallbackLogin(
+          hotspotLoginFallback(
+            data.hotspot_dns_name,
+            data.hotspot_login_base_url,
+          ),
+        );
+      })
+      .catch(() => {
+        /* voucher/session still works without auto-login */
+      });
     const apply = async (data: Intent) => {
       if (cancelled) return;
       setIntent((prev) => {
@@ -154,7 +187,7 @@ export default function IntentStatusPage() {
         await apply(data);
       } catch (e) {
         if (!cancelled)
-          setError(e instanceof Error ? e.message : "Could not load status");
+          setError(e instanceof Error ? e.message : "Could not load transaction status");
       }
     };
     void tick();
@@ -165,7 +198,7 @@ export default function IntentStatusPage() {
       clearInterval(id);
       clearTimeout(stop);
     };
-  }, [params.intentId]);
+  }, [params.intentId, params.slug]);
 
   const done =
     intent?.status === "fulfilled" ||
@@ -173,65 +206,145 @@ export default function IntentStatusPage() {
     intent?.status === "paid";
   const failed =
     intent?.status === "failed" || intent?.status === "expired";
+  const activating =
+    intent?.status === "paid" || intent?.status === "fulfillment_pending";
 
   return (
-    <div className="min-h-dvh w-full bg-zinc-100 text-zinc-900">
-      <div
-        className="border-b border-black/5"
-        style={{ backgroundColor: ACCENT }}
-      >
-        <div className="mx-auto flex w-full max-w-md items-center gap-3 px-4 py-5">
-          <div className="flex size-12 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25">
-            <Wifi className="size-6 text-white" aria-hidden />
-          </div>
-          <div className="text-white">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-white/80">
-              Payment
-            </p>
-            <h1 className="text-xl font-bold tracking-tight">Access status</h1>
-          </div>
-        </div>
-      </div>
-
-      <div className="mx-auto w-full max-w-md px-4 py-6">
-        <p className="text-sm text-zinc-600">
-          Stay on this page until your access is ready.
-        </p>
-
+    <PortalChrome
+      title="Connection Status"
+      subtitle="Stay on this page while we activate your high-speed access."
+    >
+      <div className="space-y-4">
+        {/* Error Alert */}
         {error && (
           <div
             role="alert"
-            className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800"
+            className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs font-semibold text-red-900 shadow-xs"
           >
-            {error}
+            <AlertCircle className="size-4 shrink-0 text-red-600 mt-0.5" />
+            <span>{error}</span>
           </div>
         )}
 
-        <div className="mt-5 rounded-xl border border-zinc-200 bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-zinc-900">Order</h2>
+        {/* 3-Step Visual Progress Stepper */}
+        <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-sm space-y-4">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+            Access Activation
+          </h3>
+
+          <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-semibold">
+            {/* Step 1: Payment */}
+            <div className="flex flex-col items-center gap-1.5">
+              <span
+                className={cn(
+                  "flex size-7 items-center justify-center rounded-full text-xs font-bold transition-all",
+                  done || activating
+                    ? "bg-emerald-500 text-white"
+                    : failed
+                      ? "bg-red-500 text-white"
+                      : "bg-slate-200 text-slate-700 animate-pulse",
+                )}
+              >
+                {done || activating ? (
+                  <Check className="size-4" />
+                ) : (
+                  <span>1</span>
+                )}
+              </span>
+              <span className={done || activating ? "text-emerald-700" : "text-slate-500"}>
+                Payment
+              </span>
+            </div>
+
+            {/* Step 2: Provisioning */}
+            <div className="flex flex-col items-center gap-1.5">
+              <span
+                className={cn(
+                  "flex size-7 items-center justify-center rounded-full text-xs font-bold transition-all",
+                  done && (login || intent?.fulfillment === "voucher")
+                    ? "bg-emerald-500 text-white"
+                    : activating || done
+                      ? "bg-amber-500 text-white"
+                      : "bg-slate-100 text-slate-400",
+                )}
+              >
+                {done && (login || intent?.fulfillment === "voucher") ? (
+                  <Check className="size-4" />
+                ) : activating ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <span>2</span>
+                )}
+              </span>
+              <span
+                className={
+                  done && (login || intent?.fulfillment === "voucher")
+                    ? "text-emerald-700"
+                    : activating
+                      ? "text-amber-700 font-bold"
+                      : "text-slate-400"
+                }
+              >
+                RADIUS Auth
+              </span>
+            </div>
+
+            {/* Step 3: Online */}
+            <div className="flex flex-col items-center gap-1.5">
+              <span
+                className={cn(
+                  "flex size-7 items-center justify-center rounded-full text-xs font-bold transition-all",
+                  done && (login || intent?.fulfillment === "voucher")
+                    ? "bg-emerald-500 text-white shadow-xs"
+                    : "bg-slate-100 text-slate-400",
+                )}
+              >
+                <Wifi className="size-3.5" />
+              </span>
+              <span
+                className={
+                  done && (login || intent?.fulfillment === "voucher")
+                    ? "text-emerald-700 font-bold"
+                    : "text-slate-400"
+                }
+              >
+                Connected
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Order Details Summary Card */}
+        <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <h3 className="text-sm font-extrabold text-slate-900">Order Summary</h3>
             {intent ? (
               <span
-                className="rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white"
-                style={{
-                  backgroundColor: done ? ACCENT : failed ? "#b91c1c" : "#a1a1aa",
-                }}
+                className={cn(
+                  "rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-white shadow-2xs",
+                  done
+                    ? "bg-emerald-500"
+                    : failed
+                      ? "bg-red-600"
+                      : "bg-amber-500",
+                )}
               >
                 {statusLabel(intent.status)}
               </span>
             ) : (
-              <Loader2 className="size-4 animate-spin text-zinc-400" />
+              <Loader2 className="size-4 animate-spin text-slate-400" />
             )}
           </div>
+
           {intent && (
-            <dl className="mt-4 space-y-2.5 text-sm">
+            <dl className="space-y-2 text-xs">
               {intent.package_snapshot?.name && (
-                <Row label="Plan" value={intent.package_snapshot.name} />
+                <Row label="Plan Selected" value={intent.package_snapshot.name} />
               )}
-              <Row label="Amount" value={formatNaira(intent.amount_kobo)} />
-              <Row label="Method" value={providerLabel(intent.provider)} />
+              <Row label="Amount Paid" value={formatNaira(intent.amount_kobo)} highlight />
+              <Row label="Payment Method" value={providerLabel(intent.provider)} />
               <Row
-                label="Reference"
+                label="Transaction Ref"
                 value={
                   intent.provider_reference ||
                   intent.paystack_reference ||
@@ -239,72 +352,87 @@ export default function IntentStatusPage() {
                 }
                 mono
               />
+
+              {/* Checkout Re-open CTA if user closed payment window */}
               {(intent.checkout_url || intent.authorization_url) &&
                 !done &&
                 !failed && (
-                  <a
-                    href={intent.checkout_url || intent.authorization_url}
-                    className="mt-2 flex h-12 items-center justify-center rounded-lg text-sm font-semibold text-white"
-                    style={{ backgroundColor: ACCENT }}
-                  >
-                    Open {providerLabel(intent.provider)} checkout
-                  </a>
+                  <div className="pt-2">
+                    <a
+                      href={intent.checkout_url || intent.authorization_url}
+                      className="flex h-12 w-full items-center justify-center gap-2 rounded-xl text-xs sm:text-sm font-bold text-white shadow-xs transition-all active:scale-[0.98]"
+                      style={{ backgroundColor: ACCENT }}
+                    >
+                      <span>Complete {providerLabel(intent.provider)} Payment</span>
+                      <ExternalLink className="size-3.5" />
+                    </a>
+                  </div>
                 )}
             </dl>
           )}
+
+          {/* Polling feedback */}
           {intent && !done && !login && !failed && (
-            <p className="mt-4 flex items-center gap-2 text-xs text-zinc-500">
-              <Loader2 className="size-3.5 animate-spin" aria-hidden />
-              Confirming payment with {providerLabel(intent.provider)}…
-            </p>
+            <div className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-slate-50 p-2.5 text-xs text-slate-500">
+              <Loader2 className="size-3.5 animate-spin text-slate-400" />
+              <span>Verifying transaction with {providerLabel(intent.provider)}…</span>
+            </div>
           )}
+
+          {/* Retry Button on failure */}
           {failed && (
-            <Link
-              href={`/p/${params.slug}${typeof window !== "undefined" ? window.location.search : ""}`}
-              className="mt-4 flex h-12 items-center justify-center rounded-lg text-sm font-semibold text-white"
-              style={{ backgroundColor: ACCENT }}
-            >
-              Try again
-            </Link>
+            <div className="pt-2">
+              <Link
+                href={`/p/${params.slug}${typeof window !== "undefined" ? window.location.search : ""}`}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl text-xs sm:text-sm font-bold text-white shadow-xs transition-all"
+                style={{ backgroundColor: ACCENT }}
+              >
+                <RefreshCw className="size-4" />
+                <span>Try Again</span>
+              </Link>
+            </div>
           )}
         </div>
 
+        {/* Voucher Fulfillment Display */}
         {intent?.fulfillment === "voucher" && done && (
-          <div className="mt-4">
-            <VoucherResult
-              code={intent.voucher_code}
-              hint={intent.voucher_hint}
-              planName={intent.package_snapshot?.name}
-              accent={ACCENT}
-            />
-          </div>
+          <VoucherResult
+            code={intent.voucher_code}
+            hint={intent.voucher_hint}
+            planName={intent.package_snapshot?.name}
+            accent={ACCENT}
+          />
         )}
 
+        {/* Session Fulfillment Display with Credentials & Auto-Connect */}
         {login && intent?.fulfillment !== "voucher" && (
-          <div className="mt-4">
-            <CredentialsCard
-              title={
-                login.kind === "pppoe" ? "PPPoE credentials" : "You’re online"
-              }
-              description={
-                login.kind === "pppoe"
-                  ? "Password is shown once. Configure on the CPE or dialer."
-                  : linkLogin
-                    ? "Connecting you to Wi‑Fi…"
-                    : "Use these details on the hotspot login page."
-              }
-              username={login.username}
-              password={login.password}
-              restoreToken={login.kind === "pppoe" ? restore : null}
-              framedPool={login.kind === "pppoe" ? login.framed_pool : null}
-              accent={ACCENT}
-              linkLogin={linkLogin || null}
-              autoConnect={login.kind !== "pppoe"}
-            />
-          </div>
+          <CredentialsCard
+            title={
+              login.kind === "pppoe" ? "PPPoE Credentials" : "You’re Online!"
+            }
+            description={
+              login.kind === "pppoe"
+                ? "Password is shown once. Configure on your router or dialer."
+                : linkLogin
+                  ? "Connecting your phone to high-speed internet…"
+                  : "Use these details on the hotspot login page."
+            }
+            username={login.username}
+            password={login.password}
+            restoreToken={login.kind === "pppoe" ? restore : null}
+            framedPool={login.kind === "pppoe" ? login.framed_pool : null}
+            accent={ACCENT}
+            linkLogin={linkLogin || null}
+            dst={dst || null}
+            chapId={chapId || null}
+            chapChallenge={chapChallenge || null}
+            loginHosts={loginHosts}
+            fallbackLogin={fallbackLogin}
+            autoConnect={login.kind !== "pppoe"}
+          />
         )}
       </div>
-    </div>
+    </PortalChrome>
   );
 }
 
@@ -312,20 +440,22 @@ function Row({
   label,
   value,
   mono,
+  highlight,
 }: {
   label: string;
   value: string;
   mono?: boolean;
+  highlight?: boolean;
 }) {
   return (
-    <div className="flex justify-between gap-3">
-      <dt className="text-zinc-500">{label}</dt>
+    <div className="flex items-center justify-between gap-3">
+      <dt className="text-slate-500 font-medium">{label}</dt>
       <dd
-        className={
-          mono
-            ? "break-all text-right font-mono text-xs text-zinc-900"
-            : "text-right font-semibold text-zinc-900"
-        }
+        className={cn(
+          "text-right font-bold text-slate-800",
+          mono && "font-mono text-[11px] text-slate-600 break-all",
+          highlight && "text-sm text-slate-900",
+        )}
       >
         {value}
       </dd>

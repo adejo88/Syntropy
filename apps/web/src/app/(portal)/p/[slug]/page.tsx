@@ -3,31 +3,57 @@
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import {
+  AlertCircle,
+  ChevronDown,
   CreditCard,
+  Globe,
   HeadphonesIcon,
+  HelpCircle,
   Loader2,
   Phone,
+  QrCode,
+  ShieldCheck,
+  Smartphone,
   Ticket,
   Wifi,
 } from "lucide-react";
 import {
   createIntent,
+  fetchCaptiveState,
   fetchHotspotLogin,
   fetchPackages,
   fetchPaymentMethods,
+  formatBytes,
+  formatDuration,
+  redeemRestoreToken,
   type PortalBranding,
   type PortalPackage,
   type PortalPaymentMethod,
 } from "@/lib/api";
-import { groupPackages, PackageCard } from "@/components/portal/package-card";
+import type { CaptiveState } from "@/lib/validation/captive";
+import { groupPackages, PackageCard, packageGroup } from "@/components/portal/package-card";
 import { VoucherRedeem } from "@/components/portal/voucher-redeem";
 import { CredentialsCard } from "@/components/portal/credentials-card";
+import { hotspotLoginFallback } from "@/lib/hotspot-login";
+import {
+  PortalChrome,
+  portalAccent,
+} from "@/components/portal/portal-chrome";
+import { PortalTabStrip } from "@/components/portal/portal-tabs";
+import { ResumeSession } from "@/components/portal/resume-session";
+import { portalTabs } from "@/lib/amenities";
+import {
+  clearRestoreToken,
+  readRestoreToken,
+  writeRestoreToken,
+} from "@/lib/session-restore";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
 type Tab = "plans" | "voucher";
-const DEFAULT_ACCENT = "#0f766e";
+
+const PHONE_STORAGE_KEY = "syntropy_portal_phone";
 
 export default function PortalPackagesPage() {
   const params = useParams<{ slug: string }>();
@@ -38,27 +64,84 @@ export default function PortalPackagesPage() {
   const mac = search.get("mac") || "";
   const clientIp = search.get("ip") || "";
   const linkLogin = search.get("link-login") || "";
+  const dst =
+    search.get("dst") || search.get("link-orig") || "";
+  const chapId = search.get("chap-id") || "";
+  const chapChallenge = search.get("chap-challenge") || "";
 
   const [site, setSite] = useState("");
   const [branding, setBranding] = useState<PortalBranding | null>(null);
   const [items, setItems] = useState<PortalPackage[]>([]);
   const [methods, setMethods] = useState<PortalPaymentMethod[]>([]);
   const [provider, setProvider] = useState("");
-  const [fulfillment, setFulfillment] = useState<"session" | "voucher">(
-    "session",
-  );
+  const [fulfillment, setFulfillment] = useState<"session" | "voucher">("session");
   const [phone, setPhone] = useState("");
   const [phoneTouched, setPhoneTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [buying, setBuying] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("plans");
+  const [activeCategory, setActiveCategory] = useState<string>("all");
+  const [faqOpen, setFaqOpen] = useState<string | null>(null);
   const [access, setAccess] = useState<{
     username: string;
     password: string;
     restore?: string | null;
+    restored?: boolean;
   } | null>(null);
   const [provisioning, setProvisioning] = useState(false);
+  const [loginHosts, setLoginHosts] = useState<string[]>([]);
+  const [hotspotDns, setHotspotDns] = useState("");
+  const [loginBaseURL, setLoginBaseURL] = useState<string | null>(null);
+  const [captive, setCaptive] = useState<CaptiveState | null>(null);
+
+  // Restore saved phone number from previous sessions
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(PHONE_STORAGE_KEY);
+      if (saved && saved.length === 11) {
+        setPhone(saved);
+      }
+    } catch {
+      /* ignore private browsing */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (access?.restore) writeRestoreToken(slug, access.restore);
+  }, [access?.restore, slug]);
+
+  useEffect(() => {
+    const token = readRestoreToken(slug);
+    if (!token) return;
+    let cancelled = false;
+    void redeemRestoreToken({
+      token,
+      mac_address: mac || undefined,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const user = res.hotspot_login?.username;
+        const pass = res.hotspot_login?.password;
+        if (user && pass) {
+          setAccess({
+            username: user,
+            password: pass,
+            restore: token,
+            restored: true,
+          });
+        }
+      })
+      .catch((e) => {
+        const code = (e as Error & { code?: string }).code;
+        if (code === "SESSION_EXPIRED" || code === "RESTORE_INVALID") {
+          clearRestoreToken(slug);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, mac]);
 
   useEffect(() => {
     let cancelled = false;
@@ -73,6 +156,11 @@ export default function PortalPackagesPage() {
         if (cancelled) return;
         setSite(data.site_name || "");
         setBranding(data.branding ?? null);
+        setLoginHosts(data.hotspot_login_hosts ?? []);
+        setHotspotDns(data.hotspot_dns_name ?? "");
+        setLoginBaseURL(data.hotspot_login_base_url ?? null);
+        const tabs = portalTabs(data.branding ?? null);
+        setTab(tabs.defaultTab);
         setItems((data.items ?? []).filter((p) => p.active !== false));
         const m = pm.items ?? [];
         setMethods(m);
@@ -86,7 +174,7 @@ export default function PortalPackagesPage() {
         setError(
           e instanceof Error
             ? e.message
-            : "Could not load plans for this hotspot",
+            : "Could not load plans for this hotspot. Please check your network connection.",
         );
       } finally {
         if (!cancelled) setLoading(false);
@@ -97,35 +185,60 @@ export default function PortalPackagesPage() {
     };
   }, [slug]);
 
+  // RFC 8908 state probe: when the captive ?mac= is present, ask whether this
+  // device already has a live session ("seamless return"). Display only —
+  // never gates redeem/buy flows.
+  useEffect(() => {
+    let cancelled = false;
+    fetchCaptiveState(slug, mac || undefined)
+      .then((state) => {
+        if (!cancelled) setCaptive(state);
+      })
+      .catch(() => {
+        /* banner is best-effort; ignore failures */
+      });
+    return () => {
+      cancelled = true;
+      setCaptive(null);
+    };
+  }, [slug, mac]);
+
   function phoneDigits(raw: string): string {
     return raw.replace(/\D/g, "").slice(0, 11);
   }
 
-  const phoneOk = phoneDigits(phone).length === 11 && phoneDigits(phone).startsWith("0");
+  const phoneClean = phoneDigits(phone);
+  const phoneOk = phoneClean.length === 11 && phoneClean.startsWith("0");
   const phoneHint = !phoneTouched
     ? null
-    : phoneDigits(phone).length === 0
+    : phoneClean.length === 0
       ? "Enter your 11-digit phone number."
-      : !phoneDigits(phone).startsWith("0")
-        ? "Number must start with 0 (for example 08012345678)."
-        : phoneDigits(phone).length !== 11
-          ? `${phoneDigits(phone).length} of 11 digits`
+      : !phoneClean.startsWith("0")
+        ? "Number must start with 0 (e.g. 08012345678)."
+        : phoneClean.length !== 11
+          ? `${phoneClean.length} of 11 digits entered`
           : null;
 
   async function buy(pkg: PortalPackage) {
     if (methods.length === 0) {
-      setError(
-        "Payments are not set up. Use a voucher, or ask the attendant.",
-      );
+      setError("Online payment is not enabled on this hotspot. Please use a voucher ticket.");
       setTab("voucher");
       return;
     }
     setPhoneTouched(true);
     const digits = phoneDigits(phone);
     if (digits.length !== 11 || !digits.startsWith("0")) {
-      setError("Enter an 11-digit phone number like 08012345678.");
+      setError("Please enter a valid 11-digit Nigerian phone number (e.g. 08012345678).");
       return;
     }
+
+    // Save phone for future convenience
+    try {
+      localStorage.setItem(PHONE_STORAGE_KEY, digits);
+    } catch {
+      /* ignore */
+    }
+
     setBuying(pkg.id);
     setError(null);
     try {
@@ -133,15 +246,14 @@ export default function PortalPackagesPage() {
         package_id: pkg.id,
         router_slug: slug,
         provider: provider || methods[0]?.provider,
-        phone,
+        phone: digits,
         mac_address: mac || undefined,
         client_ip: clientIp || undefined,
         link_login: linkLogin || undefined,
+        dst: dst || undefined,
         fulfillment,
       });
-      const checkout = String(
-        intent.checkout_url ?? intent.authorization_url ?? "",
-      );
+      const checkout = String(intent.checkout_url ?? intent.authorization_url ?? "");
       const next = `/p/${slug}/intent/${intent.id}${window.location.search || ""}`;
       if (checkout && !checkout.includes("/mock/")) {
         window.location.assign(checkout);
@@ -149,7 +261,7 @@ export default function PortalPackagesPage() {
       }
       router.push(next);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Checkout failed");
+      setError(e instanceof Error ? e.message : "Checkout initialization failed");
     } finally {
       setBuying(null);
     }
@@ -159,9 +271,16 @@ export default function PortalPackagesPage() {
     entitlementId: string,
     username?: string,
     password?: string,
+    ready?: boolean,
+    restored?: boolean,
+    restoreToken?: string,
+    code?: string,
   ) {
-    if (username && password) {
-      setAccess({ username, password });
+    // Auto-connect only after radcheck/radreply are committed. Early POST
+    // to MikroTik while RADIUS is still empty yields Access-Reject (no internet).
+    if (restoreToken) writeRestoreToken(slug, restoreToken);
+    if (ready && username && password) {
+      setAccess({ username, password, restore: restoreToken, restored });
       setError(null);
       return;
     }
@@ -170,325 +289,416 @@ export default function PortalPackagesPage() {
     setAccess(null);
     for (let i = 0; i < 15; i++) {
       try {
-        const body = await fetchHotspotLogin(entitlementId);
+        const body = await fetchHotspotLogin(entitlementId, {
+          proofCode: code,
+        });
         const user = body.hotspot_login?.username ?? body.username;
         const pass = body.hotspot_login?.password ?? body.password;
         if (user && pass) {
+          if (body.restore_token) writeRestoreToken(slug, body.restore_token);
           setAccess({
             username: user,
             password: pass,
-            restore: body.restore_token,
+            restore: body.restore_token ?? restoreToken,
+            restored,
           });
           setProvisioning(false);
           return;
         }
       } catch {
-        /* retry */
+        /* retry polling */
       }
       await new Promise((r) => setTimeout(r, 1200));
     }
     setProvisioning(false);
     setError(
-      "Voucher accepted. Access is still activating — wait a moment and open the hotspot login again.",
+      "Voucher verified! Your access is finishing activation — please tap connect or retry in a moment.",
     );
   }
 
-  const accent = branding?.primary_color || DEFAULT_ACCENT;
-  const welcome =
-    branding?.welcome_message || "Buy a plan or enter a voucher code.";
+  const accent = portalAccent(branding?.primary_color || branding?.accent_color);
+  const welcome = branding?.tagline?.trim() || branding?.welcome_message?.trim() || "High-speed Wi‑Fi at your fingertips.";
   const showChooser = methods.length > 1;
+  const tabs = portalTabs(branding);
+  const showLogo = branding?.show_logo !== false;
+
+  // Compute package categories for filtering
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of items) {
+      set.add(packageGroup(item).id);
+    }
+    return Array.from(set);
+  }, [items]);
+
+  const filteredGroups = useMemo(() => {
+    const groups = groupPackages(items);
+    if (activeCategory === "all") return groups;
+    return groups.filter((g) => g.group.id === activeCategory);
+  }, [items, activeCategory]);
+
   const featuredId = useMemo(() => {
     if (items.length >= 2) return items[1].id;
     return items[0]?.id;
   }, [items]);
 
   return (
-    <div className="min-h-dvh bg-[#fafafa] text-zinc-900 antialiased">
-      <header
-        className="sticky top-0 z-10 border-b border-black/5 text-white"
-        style={{ backgroundColor: accent }}
-      >
-        <div className="mx-auto flex max-w-md items-center gap-3 px-4 py-4">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-white/15">
-            {branding?.logo_url ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={branding.logo_url} alt="" className="size-8 object-contain" />
-            ) : (
-              <Wifi className="size-5 text-white" aria-hidden />
-            )}
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-white/75">
-              Free Wi‑Fi
-            </p>
-            <h1 className="truncate text-lg font-bold leading-tight">
-              {site || "Get online"}
-            </h1>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto w-full max-w-md px-4 pb-16 pt-5">
-        <p className="text-[15px] leading-relaxed text-zinc-600">{welcome}</p>
-
-        {!loading && (
-          <div className="mt-4">
-            <ContactHelp
-              accent={accent}
-              phone={branding?.support_phone}
-              whatsapp={branding?.support_whatsapp}
-            />
+    <PortalChrome
+      siteName={site}
+      logoUrl={showLogo ? branding?.logo_url : null}
+      bannerUrl={branding?.banner_url}
+      backgroundUrl={branding?.background_url}
+      accentColor={accent}
+      announcement={branding?.announcement_banner}
+      amenities={branding?.amenities}
+      locationNote={branding?.location_note}
+      title={branding?.welcome_message || "Connect to Wi‑Fi"}
+      subtitle={welcome}
+      showNdpaBadge={branding?.show_ndpa_badge !== false}
+    >
+      <div className="space-y-4">
+        {/* RFC 8908 seamless-return banner (display only) */}
+        {!access && captive?.captive === false && (
+          <div
+            className="flex items-start gap-3 rounded-2xl border bg-white/80 p-4 text-xs font-semibold text-slate-900 shadow-xs sm:text-sm"
+            style={{ borderColor: `${accent}66` }}
+            data-testid="captive-state-banner"
+          >
+            <Wifi className="mt-0.5 size-4 shrink-0" style={{ color: accent }} />
+            <span>{captiveBannerText(captive)}</span>
           </div>
         )}
 
+        {/* Connected Success Banner if access is granted */}
         {access && (
-          <div className="mt-5 space-y-3">
+          <div className="space-y-3">
             <CredentialsCard
-              title="You’re online"
-              description="Tap Connect to finish on the router, or use the username/password below."
+              title={access.restored ? "Session restored" : "You’re ready to go"}
+              description={
+                access.restored
+                  ? "Tap Connect to finish on the router with your remaining time."
+                  : "Tap Connect below to finish on the router, or use these credentials."
+              }
               username={access.username}
               password={access.password}
               restoreToken={access.restore}
               accent={accent}
               linkLogin={linkLogin || null}
+              dst={dst || null}
+              chapId={chapId || null}
+              chapChallenge={chapChallenge || null}
+              loginHosts={loginHosts}
+              fallbackLogin={hotspotLoginFallback(hotspotDns, loginBaseURL)}
+              autoConnect
             />
           </div>
         )}
 
+        {/* Provisioning Loader */}
         {provisioning && (
-          <div className="mt-5 flex items-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-3 text-sm">
-            <Loader2 className="size-4 animate-spin" style={{ color: accent }} />
-            Activating access…
+          <div className="flex items-center gap-3 rounded-2xl border border-teal-200/80 bg-teal-50/70 p-4 text-sm font-semibold text-teal-900 shadow-xs">
+            <Loader2 className="size-5 animate-spin text-teal-600" />
+            <span>Activating your Wi‑Fi session…</span>
           </div>
         )}
 
         {!access && (
           <>
-            <div
-              className="mt-5 grid grid-cols-2 gap-1 rounded-2xl bg-zinc-200/80 p-1"
-              role="tablist"
-            >
-              <TabButton
-                active={tab === "plans"}
-                onClick={() => setTab("plans")}
-                accent={accent}
-                icon={CreditCard}
-                label="Buy plan"
-              />
-              <TabButton
-                active={tab === "voucher"}
-                onClick={() => setTab("voucher")}
-                accent={accent}
-                icon={Ticket}
-                label="Voucher"
-              />
-            </div>
+            <PortalTabStrip
+              tab={tabs.showPlans ? tab : "voucher"}
+              onChange={setTab}
+              accent={accent}
+              showPlans={tabs.showPlans}
+            />
 
-            <div className="mt-5">
-              {tab === "voucher" ? (
-                <div className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm">
-                  <VoucherRedeem
-                    slug={slug}
+            {/* Tab 1: Redeem Voucher */}
+            {(!tabs.showPlans || tab === "voucher") ? (
+              <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                <VoucherRedeem
+                  slug={slug}
+                  mac={mac}
+                  accent={accent}
+                  onSuccess={(id, user, pass, ready, restored, token, code) =>
+                    void onVoucherSuccess(id, user, pass, ready, restored, token, code)
+                  }
+                />
+                <ResumeSession
+                  mac={mac}
+                  accent={accent}
+                  onRestored={(user, pass, _ent, token) => {
+                    writeRestoreToken(slug, token);
+                    setAccess({
+                      username: user,
+                      password: pass,
+                      restore: token,
+                      restored: true,
+                    });
+                  }}
+                />
+              </div>
+            ) : (
+              /* Tab 2: Buy Plans */
+              <div className="space-y-4">
+                {/* Step 1: Customer Phone Number Input Card */}
+                <div className="rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="phone" className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                      Your Phone Number
+                    </Label>
+                    <span className="text-[11px] font-medium text-slate-400">
+                      For receipt & auto-connect
+                    </span>
+                  </div>
+
+                  <div className="relative">
+                    <Phone className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+                    <Input
+                      id="phone"
+                      type="tel"
+                      inputMode="numeric"
+                      autoComplete="tel-national"
+                      maxLength={11}
+                      placeholder="0801 234 5678"
+                      value={phone}
+                      onChange={(e) => {
+                        setPhone(phoneDigits(e.target.value));
+                        setError(null);
+                      }}
+                      onBlur={() => setPhoneTouched(true)}
+                      aria-invalid={phoneTouched && !phoneOk}
+                      aria-describedby="phone-hint"
+                      className={cn(
+                        "h-12 rounded-xl bg-slate-50/70 pl-10 font-mono text-base font-bold tracking-wider text-slate-900 transition-all shadow-2xs",
+                        phoneTouched && !phoneOk
+                          ? "border-red-400 bg-red-50/30 focus-visible:ring-red-300"
+                          : phoneOk
+                            ? "border-emerald-400 bg-emerald-50/30 focus-visible:ring-emerald-300"
+                            : "border-slate-300",
+                      )}
+                      aria-required
+                    />
+                  </div>
+
+                  <p
+                    id="phone-hint"
+                    className={cn(
+                      "text-[11px] font-medium",
+                      phoneHint ? "text-red-600 font-semibold" : "text-slate-500",
+                    )}
+                  >
+                    {phoneHint || "11 digits (e.g. 08012345678). Used to deliver your session credentials."}
+                  </p>
+                </div>
+
+                {/* Step 2: Fulfillment Mode (This Phone vs Buy as Voucher for Friend) */}
+                <div className="grid grid-cols-2 gap-2">
+                  <FulfillTile
+                    active={fulfillment === "session"}
                     accent={accent}
-                    onSuccess={(id, user, pass) => void onVoucherSuccess(id, user, pass)}
+                    icon={Smartphone}
+                    title="For This Device"
+                    hint="Connects phone automatically"
+                    onClick={() => setFulfillment("session")}
+                  />
+                  <FulfillTile
+                    active={fulfillment === "voucher"}
+                    accent={accent}
+                    icon={Ticket}
+                    title="Buy as Voucher"
+                    hint="Get code for another phone"
+                    onClick={() => setFulfillment("voucher")}
                   />
                 </div>
-              ) : (
-                <div className="space-y-4">
-                  <div className="space-y-2 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
-                    <Label htmlFor="phone" className="text-sm font-semibold text-zinc-800">
-                      Your phone
+
+                {/* Optional Multi-Gateway Selector */}
+                {showChooser && (
+                  <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-sm space-y-2.5">
+                    <Label className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                      Payment Method
                     </Label>
-                    <div className="relative">
-                      <Phone className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
-                      <Input
-                        id="phone"
-                        type="tel"
-                        inputMode="numeric"
-                        autoComplete="tel-national"
-                        maxLength={11}
-                        placeholder="08012345678"
-                        value={phone}
-                        onChange={(e) => {
-                          setPhone(phoneDigits(e.target.value));
-                          setError(null);
-                        }}
-                        onBlur={() => setPhoneTouched(true)}
-                        aria-invalid={phoneTouched && !phoneOk}
-                        aria-describedby="phone-hint"
-                        className={cn(
-                          "h-12 rounded-xl bg-white pl-10 font-mono text-base tracking-wide",
-                          phoneTouched && !phoneOk
-                            ? "border-red-400 focus-visible:ring-red-300"
-                            : phoneOk
-                              ? "border-emerald-400"
-                              : "border-zinc-200",
-                        )}
-                        aria-required
-                      />
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {methods.map((m) => {
+                        const selected = provider === m.provider;
+                        return (
+                          <button
+                            key={m.provider}
+                            type="button"
+                            onClick={() => setProvider(m.provider)}
+                            className={cn(
+                              "flex h-11 items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition-all shadow-2xs",
+                              selected
+                                ? "border-transparent text-white shadow-xs"
+                                : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100",
+                            )}
+                            style={selected ? { backgroundColor: accent } : undefined}
+                          >
+                            <CreditCard className="size-3.5" />
+                            <span>{m.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                    <p
-                      id="phone-hint"
+                  </div>
+                )}
+
+                {/* Error Banner */}
+                {error && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs font-semibold text-red-900 shadow-xs"
+                  >
+                    <AlertCircle className="size-4 shrink-0 text-red-600 mt-0.5" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                {/* Loading Skeleton */}
+                {loading && (
+                  <div className="space-y-3">
+                    <div className="h-24 animate-pulse rounded-2xl bg-slate-200" />
+                    <div className="h-24 animate-pulse rounded-2xl bg-slate-200" />
+                    <div className="h-24 animate-pulse rounded-2xl bg-slate-200" />
+                  </div>
+                )}
+
+                {/* Empty State */}
+                {!loading && items.length === 0 && (
+                  <div className="rounded-3xl border border-dashed border-slate-300 bg-white px-4 py-12 text-center shadow-sm">
+                    <Wifi className="mx-auto size-8 text-slate-400 mb-2" />
+                    <p className="text-sm font-bold text-slate-800">No active plans available</p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      If you have a voucher ticket, you can redeem it directly.
+                    </p>
+                    <button
+                      type="button"
+                      className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold underline"
+                      style={{ color: accent }}
+                      onClick={() => setTab("voucher")}
+                    >
+                      <Ticket className="size-3.5" />
+                      <span>Enter Voucher Code</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Category Filtering Pills */}
+                {!loading && items.length > 0 && categories.length > 1 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                    <button
+                      type="button"
+                      onClick={() => setActiveCategory("all")}
                       className={cn(
-                        "text-xs",
-                        phoneHint ? "font-medium text-red-600" : "text-zinc-500",
+                        "rounded-full px-3 py-1 text-xs font-bold transition-all shadow-2xs shrink-0",
+                        activeCategory === "all"
+                          ? "bg-slate-900 text-white"
+                          : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50",
                       )}
                     >
-                      {phoneHint || "Exactly 11 digits. Example: 08012345678"}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <FulfillTile
-                      active={fulfillment === "session"}
-                      accent={accent}
-                      title="This phone"
-                      hint="Go online after you pay"
-                      onClick={() => setFulfillment("session")}
-                    />
-                    <FulfillTile
-                      active={fulfillment === "voucher"}
-                      accent={accent}
-                      title="Buy a voucher"
-                      hint="Code for another device"
-                      onClick={() => setFulfillment("voucher")}
-                    />
-                  </div>
-
-                  {showChooser && (
-                    <div className="space-y-2">
-                      <Label className="text-sm font-semibold">Pay with</Label>
-                      <div className="grid gap-2">
-                        {methods.map((m) => {
-                          const selected = provider === m.provider;
-                          return (
-                            <button
-                              key={m.provider}
-                              type="button"
-                              onClick={() => setProvider(m.provider)}
-                              className={cn(
-                                "flex h-12 items-center gap-3 rounded-xl border px-3 text-left text-sm font-semibold",
-                                selected
-                                  ? "border-transparent text-white"
-                                  : "border-zinc-200 bg-white text-zinc-800",
-                              )}
-                              style={selected ? { backgroundColor: accent } : undefined}
-                            >
-                              <CreditCard className="size-4" />
-                              {m.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {!loading && methods.length === 1 && (
-                    <p className="text-xs text-zinc-500">
-                      Paying with <strong className="text-zinc-800">{methods[0].label}</strong>
-                    </p>
-                  )}
-
-                  {error && (
-                    <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800">
-                      {error}
-                    </div>
-                  )}
-
-                  {loading && (
-                    <div className="space-y-2">
-                      <div className="h-14 animate-pulse rounded-xl bg-zinc-200" />
-                      <div className="h-14 animate-pulse rounded-xl bg-zinc-200" />
-                      <div className="h-14 animate-pulse rounded-xl bg-zinc-200" />
-                    </div>
-                  )}
-
-                  {!loading && items.length === 0 && (
-                    <div className="rounded-2xl border border-dashed border-zinc-300 bg-white px-4 py-12 text-center">
-                      <p className="text-sm font-semibold">No plans published</p>
-                      <p className="mt-1 text-xs text-zinc-500">
-                        Use a voucher code if you have one.
-                      </p>
+                      All Plans ({items.length})
+                    </button>
+                    {categories.map((catId) => (
                       <button
+                        key={catId}
                         type="button"
-                        className="mt-4 text-sm font-bold underline"
-                        style={{ color: accent }}
-                        onClick={() => setTab("voucher")}
+                        onClick={() => setActiveCategory(catId)}
+                        className={cn(
+                          "rounded-full px-3 py-1 text-xs font-bold capitalize transition-all shadow-2xs shrink-0",
+                          activeCategory === catId
+                            ? "text-white shadow-xs"
+                            : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50",
+                        )}
+                        style={activeCategory === catId ? { backgroundColor: accent } : undefined}
                       >
-                        Enter voucher
+                        {catId}
                       </button>
-                    </div>
-                  )}
+                    ))}
+                  </div>
+                )}
 
-                  {!loading && items.length > 0 && (
-                    <div className="space-y-5">
-                      {groupPackages(items).map(({ group, items: pkgs }) => (
-                        <section key={group.id} aria-labelledby={`pkg-${group.id}`}>
-                          <h2
+                {/* Published Plans List */}
+                {!loading && items.length > 0 && (
+                  <div className="space-y-4">
+                    {filteredGroups.map(({ group, items: pkgs }) => (
+                      <section key={group.id} aria-labelledby={`pkg-${group.id}`}>
+                        <div className="mb-2 flex items-center justify-between px-1">
+                          <h3
                             id={`pkg-${group.id}`}
-                            className="mb-2 text-[11px] font-bold uppercase tracking-[0.16em] text-zinc-500"
+                            className="text-[11px] font-black uppercase tracking-[0.16em] text-slate-500"
                           >
-                            {group.label}
-                          </h2>
-                          <ul className="flex flex-col gap-2">
-                            {pkgs.map((pkg) => (
-                              <li key={pkg.id}>
-                                <PackageCard
-                                  pkg={pkg}
-                                  buying={buying === pkg.id}
-                                  featured={pkg.id === featuredId}
-                                  accent={accent}
-                                  onBuy={buy}
-                                  disabled={methods.length === 0 || !phoneOk}
-                                  payLabel="Pay"
-                                />
-                              </li>
-                            ))}
-                          </ul>
-                        </section>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+                            {group.label} Plans
+                          </h3>
+                        </div>
+                        <ul className="flex flex-col gap-2.5">
+                          {pkgs.map((pkg) => (
+                            <li key={pkg.id}>
+                              <PackageCard
+                                pkg={pkg}
+                                buying={buying === pkg.id}
+                                featured={pkg.id === featuredId}
+                                accent={accent}
+                                onBuy={buy}
+                                disabled={methods.length === 0}
+                                payLabel={
+                                  !phoneOk
+                                    ? "Enter phone to pay"
+                                    : fulfillment === "voucher"
+                                      ? "Buy as Voucher"
+                                      : "Pay & Connect"
+                                }
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </>
         )}
 
-        <footer className="mt-10 space-y-4">
-          <SocialFooter
+        {/* Attendant & Support Card */}
+        {!loading && (
+          <ContactHelp
+            accent={accent}
+            siteName={site}
+            phone={branding?.support_phone}
             whatsapp={branding?.support_whatsapp}
-            facebook={branding?.facebook_url}
-            instagram={branding?.instagram_url}
-            x={branding?.x_url}
           />
-          <p className="text-center text-[11px] leading-relaxed text-zinc-400">
-            Phone and device identifiers are used only to provide this session
-            and are kept for 90 days (Nigeria Data Protection Act 2023). Ask
-            the operator to erase your data.
-          </p>
-          <p className="text-center text-xs text-zinc-400">Powered by Syntropy</p>
-        </footer>
-      </main>
-    </div>
-  );
-}
+        )}
 
-function toWhatsAppHref(raw: string): string {
-  const d = raw.replace(/\D/g, "");
-  const n = d.length === 11 && d.startsWith("0") ? `234${d.slice(1)}` : d;
-  return `https://wa.me/${n}`;
+        {/* Self-Service FAQ Accordion */}
+        <FAQAccordion
+          openId={faqOpen}
+          onToggle={(id) => setFaqOpen((prev) => (prev === id ? null : id))}
+        />
+
+        {/* Social Links Footer */}
+        <SocialFooter
+          whatsapp={branding?.support_whatsapp}
+          facebook={branding?.facebook_url}
+          instagram={branding?.instagram_url}
+          tiktok={branding?.tiktok_url}
+          x={branding?.x_url}
+          website={branding?.website_url}
+        />
+      </div>
+    </PortalChrome>
+  );
 }
 
 function FulfillTile({
   active,
   accent,
+  icon: Icon,
   title,
   hint,
   onClick,
 }: {
   active: boolean;
   accent: string;
+  icon: ComponentType<{ className?: string }>;
   title: string;
   hint: string;
   onClick: () => void;
@@ -498,17 +708,34 @@ function FulfillTile({
       type="button"
       onClick={onClick}
       className={cn(
-        "min-h-[72px] rounded-2xl border px-3 py-3 text-left",
-        active ? "text-white" : "border-zinc-200 bg-white text-zinc-800",
+        "flex min-h-[72px] flex-col justify-center rounded-2xl border p-3 text-left transition-all duration-150 shadow-2xs",
+        active
+          ? "text-white shadow-xs border-transparent"
+          : "border-slate-200/90 bg-white text-slate-800 hover:bg-slate-50",
       )}
-      style={active ? { backgroundColor: accent, borderColor: accent } : undefined}
+      style={active ? { backgroundColor: accent } : undefined}
     >
-      <p className="text-sm font-bold">{title}</p>
-      <p className={cn("mt-0.5 text-[11px]", active ? "text-white/80" : "text-zinc-500")}>
+      <div className="flex items-center gap-1.5">
+        <Icon className={cn("size-4", active ? "text-white" : "text-slate-500")} />
+        <span className="text-xs sm:text-sm font-bold tracking-tight">{title}</span>
+      </div>
+      <p className={cn("mt-1 text-[10px] sm:text-[11px] leading-tight", active ? "text-white/85" : "text-slate-500")}>
         {hint}
       </p>
     </button>
   );
+}
+
+/** "You're connected — 45m left · 1.2 GB data left." Display only. */
+function captiveBannerText(state: CaptiveState): string {
+  const parts: string[] = [];
+  const secs = state["seconds-remaining"];
+  if (secs != null) parts.push(`${formatDuration(secs)} left`);
+  const bytes = state["bytes-remaining"];
+  if (bytes != null) parts.push(`${formatBytes(bytes)} data left`);
+  return parts.length > 0
+    ? `You’re connected — ${parts.join(" · ")}.`
+    : "You’re connected to Wi-Fi.";
 }
 
 function prettyPhone(raw: string): string {
@@ -520,68 +747,141 @@ function prettyPhone(raw: string): string {
   return raw.trim();
 }
 
+function toWhatsAppHref(raw: string, siteName?: string): string {
+  const d = raw.replace(/\D/g, "");
+  const n = d.length === 11 && d.startsWith("0") ? `234${d.slice(1)}` : d;
+  const msg = siteName
+    ? `Hello, I am at ${siteName} Wi-Fi hotspot and need assistance with my internet connection.`
+    : "Hello, I am connecting to your Wi-Fi hotspot and need assistance.";
+  return `https://wa.me/${n}?text=${encodeURIComponent(msg)}`;
+}
+
 function ContactHelp({
   accent,
+  siteName,
   phone,
   whatsapp,
 }: {
   accent: string;
+  siteName?: string;
   phone?: string | null;
   whatsapp?: string | null;
 }) {
   const display = phone || whatsapp;
   if (!display) {
     return (
-      <div className="rounded-2xl border border-dashed border-zinc-200 bg-white px-4 py-4 text-center text-xs text-zinc-500">
-        <HeadphonesIcon className="mx-auto mb-1 size-4 text-zinc-400" />
-        Need a voucher? Ask the attendant at this hotspot.
+      <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-4 text-center text-xs text-slate-500">
+        <HeadphonesIcon className="mx-auto mb-1 size-4 text-slate-400" />
+        <span>Need a paper voucher or help? Ask the attendant at the counter.</span>
       </div>
     );
   }
   const tel = display.replace(/\s+/g, "");
   return (
-    <div className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
-      <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-zinc-500">
-        Need a voucher?
+    <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-sm">
+      <div className="flex items-center justify-between">
+        <p className="text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">
+          Need Help or Voucher?
+        </p>
+        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+          <HeadphonesIcon className="size-2.5" />
+          Attendant Desk
+        </span>
+      </div>
+      <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-slate-600">
+        No bank card? Call or message our venue attendant to purchase a cash voucher.
       </p>
-      <p className="mt-1 text-sm leading-relaxed text-zinc-600">
-        No account? Call or send a message and we will generate a voucher and
-        send it to you.
-      </p>
-      <a
-        href={`tel:${tel}`}
-        className="mt-3 block text-[1.65rem] font-extrabold leading-none tracking-tight"
-        style={{ color: accent }}
-      >
-        {prettyPhone(display)}
-      </a>
-      <div className="mt-3 grid grid-cols-2 gap-2">
+
+      <div className="mt-3.5 grid grid-cols-2 gap-2">
         <a
           href={`tel:${tel}`}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-zinc-200 text-sm font-semibold text-zinc-800"
+          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold text-slate-800 shadow-2xs hover:bg-slate-50 transition-all"
         >
-          <Phone className="size-4" style={{ color: accent }} />
-          Call
+          <Phone className="size-3.5" style={{ color: accent }} />
+          <span>Call Attendant</span>
         </a>
         {whatsapp ? (
           <a
-            href={toWhatsAppHref(whatsapp)}
+            href={toWhatsAppHref(whatsapp, siteName)}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl text-sm font-semibold text-white"
-            style={{ backgroundColor: "#25D366" }}
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#25D366] text-xs sm:text-sm font-bold text-white shadow-2xs hover:bg-[#20bd5a] transition-all"
           >
             <WhatsAppMark />
-            Message
+            <span>WhatsApp</span>
           </a>
         ) : (
           <a
-            href={`sms:${tel}?body=${encodeURIComponent("Please send me a Wi-Fi voucher")}`}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-zinc-200 text-sm font-semibold text-zinc-800"
+            href={`sms:${tel}?body=${encodeURIComponent("Please send me a Wi-Fi voucher code")}`}
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold text-slate-800 shadow-2xs hover:bg-slate-50 transition-all"
           >
-            Message
+            <span>SMS Message</span>
           </a>
         )}
+      </div>
+    </div>
+  );
+}
+
+function FAQAccordion({
+  openId,
+  onToggle,
+}: {
+  openId: string | null;
+  onToggle: (id: string) => void;
+}) {
+  const faqs = [
+    {
+      id: "connect",
+      q: "How do I connect after paying?",
+      a: "Once your payment completes, your browser will immediately redirect to the connection screen. Tap 'Connect to Internet' or wait for auto-connect to start browsing.",
+    },
+    {
+      id: "devices",
+      q: "Can I use my plan on multiple devices?",
+      a: "Plans with multi-device support allow you to log in on laptops or tablets using your generated username and password.",
+    },
+    {
+      id: "voucher",
+      q: "How do paper vouchers work?",
+      a: "Purchase a scratch card or receipt from the attendant, switch to the 'Redeem Voucher' tab above, and enter your 10-character code.",
+    },
+  ];
+
+  return (
+    <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-4 shadow-sm space-y-2">
+      <div className="flex items-center gap-1.5 pb-1">
+        <HelpCircle className="size-4 text-slate-400" />
+        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+          Frequently Asked Questions
+        </h4>
+      </div>
+      <div className="divide-y divide-slate-100">
+        {faqs.map((faq) => {
+          const isOpen = openId === faq.id;
+          return (
+            <div key={faq.id} className="py-2">
+              <button
+                type="button"
+                onClick={() => onToggle(faq.id)}
+                className="flex w-full items-center justify-between text-left text-xs font-bold text-slate-800 hover:text-slate-950"
+              >
+                <span>{faq.q}</span>
+                <ChevronDown
+                  className={cn(
+                    "size-3.5 text-slate-400 transition-transform duration-200",
+                    isOpen && "rotate-180",
+                  )}
+                />
+              </button>
+              {isOpen && (
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-500 pl-0.5">
+                  {faq.a}
+                </p>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -591,12 +891,16 @@ function SocialFooter({
   whatsapp,
   facebook,
   instagram,
+  tiktok,
   x,
+  website,
 }: {
   whatsapp?: string | null;
   facebook?: string | null;
   instagram?: string | null;
+  tiktok?: string | null;
   x?: string | null;
+  website?: string | null;
 }) {
   const socials = [
     whatsapp
@@ -612,12 +916,22 @@ function SocialFooter({
     instagram
       ? { href: instagram, label: "Instagram", icon: <InstagramMark /> }
       : null,
+    tiktok
+      ? { href: tiktok, label: "TikTok", icon: <TikTokMark /> }
+      : null,
     x ? { href: x, label: "X", icon: <XMark /> } : null,
+    website
+      ? {
+          href: website,
+          label: "Website",
+          icon: <Globe className="size-4 text-slate-700" />,
+        }
+      : null,
   ].filter(Boolean) as { href: string; label: string; icon: ReactNode }[];
 
   if (socials.length === 0) return null;
   return (
-    <nav aria-label="Social" className="flex items-center justify-center gap-3">
+    <nav aria-label="Venue Social Links" className="flex items-center justify-center gap-2.5 pt-2">
       {socials.map((s) => (
         <a
           key={s.label}
@@ -625,7 +939,7 @@ function SocialFooter({
           target="_blank"
           rel="noreferrer"
           aria-label={s.label}
-          className="flex size-11 items-center justify-center rounded-full border border-zinc-200 bg-white"
+          className="flex size-10 items-center justify-center rounded-full border border-slate-200 bg-white shadow-2xs hover:bg-slate-50 transition-all"
         >
           {s.icon}
         </a>
@@ -677,6 +991,14 @@ function InstagramMark() {
   );
 }
 
+function TikTokMark() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-4 fill-slate-900" aria-hidden>
+      <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64c.29 0 .58.04.85.12V9.38a6.33 6.33 0 0 0-.85-.06A6.34 6.34 0 0 0 3.14 15.7a6.34 6.34 0 0 0 10.82 4.48c.32-.32.6-.68.82-1.07V10.7a8.27 8.27 0 0 0 4.81 1.54v-3.45a4.84 4.84 0 0 1-.8-.1c-.39-.1-.78-.27-1.18-.5Z" />
+    </svg>
+  );
+}
+
 function XMark() {
   return (
     <svg viewBox="0 0 24 24" className="size-4" aria-hidden>
@@ -685,36 +1007,5 @@ function XMark() {
         d="M18.9 1.5h3.4l-7.4 8.5L24 22.5h-7.4l-5.8-7.6-6.6 7.6H.8l7.9-9.1L0 1.5h7.6l5.3 7 6-7Zm-1.2 18.9h1.9L6.4 3.4H4.4l13.3 17Z"
       />
     </svg>
-  );
-}
-
-function TabButton({
-  active,
-  onClick,
-  accent,
-  icon: Icon,
-  label,
-}: {
-  active: boolean;
-  onClick: () => void;
-  accent: string;
-  icon: ComponentType<{ className?: string }>;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={active}
-      onClick={onClick}
-      className={cn(
-        "flex h-11 items-center justify-center gap-1.5 rounded-xl text-sm font-bold transition",
-        active ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600",
-      )}
-      style={active ? { color: accent } : undefined}
-    >
-      <Icon className="size-4" />
-      {label}
-    </button>
   );
 }

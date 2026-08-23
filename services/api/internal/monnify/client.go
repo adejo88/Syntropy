@@ -108,7 +108,7 @@ func (c *Client) Initialize(ctx context.Context, creds gateway.Credentials, req 
 		"customerName":       firstNonEmpty(req.CustomerName, "Customer"),
 		"customerEmail":      req.Email,
 		"paymentReference":   req.Reference,
-		"paymentDescription": "Syntropy hotspot access",
+		"paymentDescription": firstNonEmpty(req.Description, "WiFi access"),
 		"currencyCode":       "NGN",
 		"contractCode":       contract,
 		"redirectUrl":        req.CallbackURL,

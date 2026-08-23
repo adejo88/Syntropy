@@ -3,8 +3,10 @@ package fleet
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -413,7 +415,10 @@ func (h *Handler) ReportTelemetry(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, st)
 }
 
-// MetricsEnableScript GET /v1/routers/{routerId}/metrics-enable-rsc — short script to enable live metrics.
+// MetricsEnableScript GET/POST /v1/routers/{routerId}/metrics-enable-rsc —
+// short script to enable live metrics. With ?apply=true (or POST {"apply":true})
+// the scheduler ops are pushed over WG and {applied, report} returned; the
+// fallback RSC stays in the response either way (backward-compatible shape).
 func (h *Handler) MetricsEnableScript(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
@@ -430,7 +435,7 @@ func (h *Handler) MetricsEnableScript(w http.ResponseWriter, r *http.Request) {
 		writeFleetErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"router_id": id,
 		"rsc":       body,
 		"guidance": []string{
@@ -438,10 +443,30 @@ func (h *Handler) MetricsEnableScript(w http.ResponseWriter, r *http.Request) {
 			"Creates syntropy-edge API user + 30s telemetry scheduler.",
 			"Dashboard CPU/memory should fill within ~30 seconds.",
 		},
-	})
+	}
+	if applyRequested(r) {
+		var push PushOutcome
+		ops, opsErr := h.svc.MetricsEnableOps(r.Context(), id)
+		if opsErr != nil {
+			push.Reason = "could not build telemetry ops: " + opsErr.Error()
+		} else if out, perr := h.svc.PushRouterOps(r.Context(), c.OrgID, id, c.Role, ops); perr != nil {
+			writeFleetErr(w, perr)
+			return
+		} else {
+			push = out
+		}
+		resp["applied"] = push.Applied
+		resp["attempted"] = push.Attempted
+		resp["report"] = push.Results
+		if push.Reason != "" {
+			resp["reason"] = push.Reason
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// TetherEnableScript GET /v1/routers/{routerId}/tether-enable-rsc — block Personal Hotspot without rebootstrap.
+// TetherEnableScript GET/POST /v1/routers/{routerId}/tether-enable-rsc — block
+// Personal Hotspot without rebootstrap. With ?apply=true the ops are pushed over WG.
 func (h *Handler) TetherEnableScript(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
@@ -458,7 +483,7 @@ func (h *Handler) TetherEnableScript(w http.ResponseWriter, r *http.Request) {
 		writeFleetErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"router_id": id,
 		"rsc":       body,
 		"guidance": []string{
@@ -467,7 +492,100 @@ func (h *Handler) TetherEnableScript(w http.ResponseWriter, r *http.Request) {
 			"Does not recreate the hotspot — current sessions stay online.",
 			"A phone that already shared its hotspot will lose the second device immediately.",
 		},
-	})
+	}
+	if applyRequested(r) {
+		push, perr := h.svc.PushRouterOps(r.Context(), c.OrgID, id, c.Role, TetherEnableOps())
+		if perr != nil {
+			writeFleetErr(w, perr)
+			return
+		}
+		resp["applied"] = push.Applied
+		resp["attempted"] = push.Attempted
+		resp["report"] = push.Results
+		if push.Reason != "" {
+			resp["reason"] = push.Reason
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// RebootScript GET/POST /v1/routers/{routerId}/reboot-rsc. With ?apply=true
+// the reboot op is pushed over WG (safe: tunnel re-establishes post-reboot).
+func (h *Handler) RebootScript(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	body, err := h.svc.RebootRSC(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	resp := map[string]any{
+		"router_id": id,
+		"rsc":       body,
+		"guidance": []string{
+			"Paste this into MikroTik New Terminal (Winbox over WireGuard).",
+			"The router will drop the tunnel for about a minute, then reconnect.",
+			"Does not factory-reset or change Hotspot configuration.",
+		},
+	}
+	if applyRequested(r) {
+		push, perr := h.svc.PushRouterOps(r.Context(), c.OrgID, id, c.Role, RebootOps())
+		if perr != nil {
+			writeFleetErr(w, perr)
+			return
+		}
+		resp["applied"] = push.Applied
+		resp["attempted"] = push.Attempted
+		resp["report"] = push.Results
+		if push.Reason != "" {
+			resp["reason"] = push.Reason
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// applyRequested reports whether the caller asked for a live op push:
+// ?apply=true on GET or {"apply":true} body on POST.
+func applyRequested(r *http.Request) bool {
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("apply")), "true") {
+		return true
+	}
+	if r.Method == http.MethodPost {
+		var b struct {
+			Apply bool `json:"apply"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&b); err == nil {
+			return b.Apply
+		}
+	}
+	return false
+}
+
+// DeleteRouter handles DELETE /v1/routers/{routerId}.
+func (h *Handler) DeleteRouter(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	if err := h.svc.DeleteRouter(r.Context(), c.OrgID, id, c.Role); err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // EdgeTelemetry handles GET/POST /v1/edge/telemetry/{token} from MikroTik scheduler (no JWT).
@@ -563,6 +681,75 @@ func (h *Handler) PutSiteBranding(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, site)
 }
 
+// PutSiteMedia POST /v1/sites/{siteId}/media/{kind}
+func (h *Handler) PutSiteMedia(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "siteId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid site id")
+		return
+	}
+	kind := chi.URLParam(r, "kind")
+	if err := r.ParseMultipartForm(maxBannerBytes + 64*1024); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "multipart file required")
+		return
+	}
+	f, hdr, err := r.FormFile("file")
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "file field required")
+		return
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBannerBytes+1))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "could not read file")
+		return
+	}
+	ct := hdr.Header.Get("Content-Type")
+	if ct == "" || ct == "application/octet-stream" {
+		ct = hdr.Filename
+		switch {
+		case strings.HasSuffix(strings.ToLower(ct), ".png"):
+			ct = "image/png"
+		case strings.HasSuffix(strings.ToLower(ct), ".jpg"), strings.HasSuffix(strings.ToLower(ct), ".jpeg"):
+			ct = "image/jpeg"
+		case strings.HasSuffix(strings.ToLower(ct), ".webp"):
+			ct = "image/webp"
+		default:
+			ct = hdr.Header.Get("Content-Type")
+		}
+	}
+	url, err := h.svc.PutSiteMedia(r.Context(), c.OrgID, id, c.Role, kind, ct, data)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"url": url, "kind": kind})
+}
+
+// GetPublicSiteMedia GET /v1/public/sites/{siteId}/media/{kind}
+func (h *Handler) GetPublicSiteMedia(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "siteId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid site id")
+		return
+	}
+	kind := chi.URLParam(r, "kind")
+	ct, data, err := h.svc.GetPublicSiteMedia(r.Context(), id, kind)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
 func writeFleetErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrForbidden):
@@ -570,7 +757,7 @@ func writeFleetErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "FLEET_NOT_FOUND", "Not found")
 	case errors.Is(err, ErrConflict):
-		httpx.WriteError(w, http.StatusConflict, "FLEET_CONFLICT", "Conflict")
+		httpx.WriteError(w, http.StatusConflict, "FLEET_CONFLICT", err.Error())
 	case errors.Is(err, ErrInvalidInput):
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", err.Error())
 	case errors.Is(err, ErrEdgeNotReady):

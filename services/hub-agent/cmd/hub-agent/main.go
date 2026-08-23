@@ -32,8 +32,12 @@ func main() {
 	}
 	token := env("SYNTROPY_HUB_AGENT_TOKEN", "")
 	insecureLab := env("SYNTROPY_HUB_AGENT_INSECURE_LAB", "0") == "1"
+	if authn.InsecureLabForbidden(insecureLab, env("SYNTROPY_ENV", "")) {
+		slog.Error("SYNTROPY_HUB_AGENT_INSECURE_LAB=1 requires SYNTROPY_ENV=lab")
+		os.Exit(1)
+	}
 	if authn.TokenForbidden(token, insecureLab) {
-		slog.Error("hub-agent token is empty or a known placeholder; set SYNTROPY_HUB_AGENT_TOKEN or SYNTROPY_HUB_AGENT_INSECURE_LAB=1")
+		slog.Error("hub-agent token is empty or a known placeholder; set SYNTROPY_HUB_AGENT_TOKEN")
 		os.Exit(1)
 	}
 	persistPath := env("SYNTROPY_PEERS_PERSIST_PATH", "/var/lib/syntropy/hub-agent/peers.json")
@@ -98,6 +102,9 @@ func main() {
 		r.Get("/ros/interfaces", rosH.ListInterfaces)
 		r.Get("/ros/resource", rosH.Resource)
 		r.Post("/ros/resource", rosH.Resource)
+		// Typed structured-op execution (replaces raw RSC /ros/apply).
+		r.Post("/ros/exec", rosH.Exec)
+		// Legacy alias: 410 Gone pointing at /ros/exec.
 		r.Post("/ros/apply", rosH.Apply)
 	})
 

@@ -16,14 +16,19 @@ type HubClient struct {
 	base   string
 	token  string
 	client *http.Client
+	// execClient has no short total timeout: a full op batch can legally run
+	// for minutes over WG (up to MaxOps × per-op budget), so ApplyOps must not
+	// be cut off by the generic 15s client while the agent keeps applying.
+	execClient *http.Client
 }
 
 // NewHubClient constructs a hub-agent client. Empty base disables remote calls.
 func NewHubClient(base, token string) *HubClient {
 	return &HubClient{
-		base:   stringsTrimSlash(base),
-		token:  token,
-		client: &http.Client{Timeout: 15 * time.Second},
+		base:       stringsTrimSlash(base),
+		token:      token,
+		client:     &http.Client{Timeout: 15 * time.Second},
+		execClient: &http.Client{Timeout: 5 * time.Minute},
 	}
 }
 
@@ -187,28 +192,48 @@ func (c *HubClient) ListInterfaces(ctx context.Context, peerIP, user, pass strin
 	return out.Items, nil
 }
 
-// ApplyRSC POST /internal/v1/ros/apply
-func (c *HubClient) ApplyRSC(ctx context.Context, peerIP, rsc string) error {
+// HubOpResult mirrors hub-agent ros.OpResult.
+type HubOpResult struct {
+	Index  int    `json:"index"`
+	Menu   string `json:"menu,omitempty"`
+	Action string `json:"action,omitempty"`
+	OK     bool   `json:"ok"`
+	Error  string `json:"error,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+// ApplyOps POST /internal/v1/ros/exec — typed structured ops over WG →
+// RouterOS API. Sequential execution, stop on first failure; per-op results
+// are returned so partial applies are reported honestly.
+func (c *HubClient) ApplyOps(ctx context.Context, peerIP, user, pass string, ops []ConfigOp) ([]HubOpResult, error) {
 	if !c.Enabled() {
-		return fmt.Errorf("hub-agent not configured")
+		return nil, fmt.Errorf("hub-agent not configured")
 	}
-	body, _ := json.Marshal(map[string]string{"peer_ip": peerIP, "rsc": rsc})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/internal/v1/ros/apply", bytes.NewReader(body))
+	body, _ := json.Marshal(map[string]any{
+		"peer_ip": peerIP, "user": user, "password": pass, "ops": ops,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/internal/v1/ros/exec", bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Hub-Token", c.token)
-	res, err := c.client.Do(req)
+	res, err := c.execClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		return fmt.Errorf("hub apply: status %d: %s", res.StatusCode, string(b))
+		return nil, fmt.Errorf("hub ros exec: status %d: %s", res.StatusCode, stringsTrimSpace(string(b)))
 	}
-	return nil
+	var out struct {
+		Results []HubOpResult `json:"results"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Results, nil
 }
 
 func stringsTrimSlash(s string) string {

@@ -19,13 +19,40 @@ func NormalizeVoucherCode(raw string) string {
 	return b.String()
 }
 
-// GroupVoucherCode formats a 10-char code as XXXXX-XXXXX.
+// GroupVoucherCode inserts dashes for print. 10-char stays XXXXX-XXXXX.
 func GroupVoucherCode(raw string) string {
 	code := NormalizeVoucherCode(raw)
-	if len(code) == 10 {
+	n := len(code)
+	switch {
+	case n <= 4:
+		return code
+	case n == 10:
 		return code[:5] + "-" + code[5:]
+	case n%4 == 0:
+		return joinEvery(code, 4)
+	case n%3 == 0:
+		return joinEvery(code, 3)
+	case n%2 == 0:
+		mid := n / 2
+		return code[:mid] + "-" + code[mid:]
+	default:
+		return code
 	}
-	return code
+}
+
+func joinEvery(code string, size int) string {
+	var b strings.Builder
+	for i := 0; i < len(code); i += size {
+		if i > 0 {
+			b.WriteByte('-')
+		}
+		end := i + size
+		if end > len(code) {
+			end = len(code)
+		}
+		b.WriteString(code[i:end])
+	}
+	return b.String()
 }
 
 // NormalizeMAC returns AA:BB:CC:DD:EE:FF or "".

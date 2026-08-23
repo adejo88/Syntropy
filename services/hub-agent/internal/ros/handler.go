@@ -136,31 +136,81 @@ func (h *Handler) Resource(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Apply POST /internal/v1/ros/apply { peer_ip, rsc }
-func (h *Handler) Apply(w http.ResponseWriter, r *http.Request) {
+// Apply POST /internal/v1/ros/apply — retired. Raw RSC push is replaced by the
+// typed structured-op endpoint POST /internal/v1/ros/exec.
+func (h *Handler) Apply(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusGone)
+	_, _ = w.Write([]byte(`{"error":{"code":"ROS_APPLY_GONE","message":"raw RSC push removed; use POST /internal/v1/ros/exec with typed ops"}}`))
+}
+
+// Exec POST /internal/v1/ros/exec { peer_ip, user, password, ops: [...] }
+// → { results: [{ index, menu, action, ok, error, note }] }
+// Sequential execution, stop on first failure; per-op results returned honestly.
+func (h *Handler) Exec(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxExecBody)
 	var body struct {
-		PeerIP string `json:"peer_ip"`
-		RSC    string `json:"rsc"`
+		PeerIP   string `json:"peer_ip"`
+		User     string `json:"user"`
+		Password string `json:"password"`
+		Ops      []Op   `json:"ops"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, `{"error":{"code":"INVALID","message":"invalid json"}}`, http.StatusBadRequest)
+		http.Error(w, `{"error":{"code":"INVALID","message":"invalid json or body over 256KiB"}}`, http.StatusBadRequest)
 		return
 	}
-	if strings.TrimSpace(body.PeerIP) == "" || strings.TrimSpace(body.RSC) == "" {
-		http.Error(w, `{"error":{"code":"INVALID","message":"peer_ip and rsc required"}}`, http.StatusBadRequest)
+	body.PeerIP = strings.TrimSpace(body.PeerIP)
+	if body.PeerIP == "" {
+		http.Error(w, `{"error":{"code":"INVALID","message":"peer_ip required"}}`, http.StatusBadRequest)
 		return
 	}
-	if !h.LabMode {
-		http.Error(w, `{"error":{"code":"ROS_APPLY_UNAVAILABLE","message":"live ROS apply is not enabled; import the RSC via zero-touch"}}`, http.StatusNotImplemented)
+	if err := ValidateOps(body.Ops); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": map[string]string{"code": "MENU_FORBIDDEN", "message": err.Error()},
+		})
 		return
 	}
+
+	var results []OpResult
+	if h.LabMode {
+		results = make([]OpResult, 0, len(body.Ops))
+		for i, op := range body.Ops {
+			results = append(results, OpResult{Index: i, Menu: op.Menu, Action: op.Action, OK: true, Note: "lab_mode"})
+		}
+	} else {
+		addr := body.PeerIP
+		if !strings.Contains(addr, ":") {
+			addr = body.PeerIP + ":8728"
+		}
+		c := Client{Addr: addr, User: body.User, Pass: body.Password, Timeout: perOpTimeout}
+		var err error
+		results, err = c.RunOps(body.Ops)
+		if err != nil {
+			slog.Warn("ros exec dial/login", "peer", body.PeerIP, "error", err)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]string{"code": "ROS_API_FAILED", "message": err.Error()},
+			})
+			return
+		}
+	}
+
+	allOK := true
+	for _, res := range results {
+		if !res.OK {
+			allOK = false
+			break
+		}
+	}
+	slog.Info("ros exec", "peer", body.PeerIP, "ops", len(body.Ops), "all_ok", allOK, "lab_mode", h.LabMode)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":   "accepted",
 		"peer_ip":  body.PeerIP,
-		"bytes":    len(body.RSC),
-		"lab_mode": true,
-		"source":   "lab_template",
-		"message":  "Script accepted in lab mode only. Production uses zero-touch /import.",
+		"ok":       allOK,
+		"lab_mode": h.LabMode,
+		"results":  results,
 	})
 }

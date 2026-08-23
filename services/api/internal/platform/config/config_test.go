@@ -92,3 +92,57 @@ func TestProductionSecretsError(t *testing.T) {
 		t.Fatal("explicit production is locked")
 	}
 }
+
+func TestApplyProductionPolicyForbidsLabLevers(t *testing.T) {
+	base := Config{
+		Env:              "production",
+		PublicAPIBase:    "https://syntropy.com.ng",
+		PublicPortalBase: "https://syntropy.com.ng",
+		RadiusSecret:     "a-real-radius-secret-32",
+	}
+	if err := ApplyProductionPolicy(&base); err != nil {
+		t.Fatalf("clean production config: %v", err)
+	}
+	if !base.ProvisionStrict || base.BootstrapAllowEnvFallback {
+		t.Fatal("production must force strict provision and disable env fallback")
+	}
+
+	mockPay := base
+	mockPay.PaystackMock = true
+	if err := ApplyProductionPolicy(&mockPay); err == nil {
+		t.Fatal("paystack mock")
+	}
+	mockComms := base
+	mockComms.CommsMock = true
+	if err := ApplyProductionPolicy(&mockComms); err == nil {
+		t.Fatal("comms mock")
+	}
+	seed := base
+	seed.SeedAdminEmail = "admin@lab.syntropy.io"
+	if err := ApplyProductionPolicy(&seed); err == nil {
+		t.Fatal("seed admin")
+	}
+	ph := base
+	ph.RadiusSecret = "change-me-radius-secret-16"
+	if err := ApplyProductionPolicy(&ph); err == nil {
+		t.Fatal("placeholder radius secret")
+	}
+}
+
+func TestApplyProductionPolicyAllowsLab(t *testing.T) {
+	cfg := Config{
+		Env:                       "",
+		PublicAPIBase:             "http://localhost",
+		PublicPortalBase:          "http://localhost",
+		PaystackMock:              true,
+		CommsMock:                 true,
+		SeedAdminEmail:            "admin@lab.syntropy.io",
+		BootstrapAllowEnvFallback: true,
+	}
+	if err := ApplyProductionPolicy(&cfg); err != nil {
+		t.Fatalf("lab must keep mock/seed/fallback: %v", err)
+	}
+	if cfg.ProvisionStrict {
+		t.Fatal("lab must not force provision strict")
+	}
+}

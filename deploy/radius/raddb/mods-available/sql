@@ -29,12 +29,15 @@ sql {
 	delete_stale_sessions = yes
 
 	pool {
-		start = 1
-		min = 1
-		max = 8
-		spare = 1
+		# Budget: Postgres max_connections=100 must cover pgbouncer (40) +
+		# api/worker pools + superuser reserve; keep FR well under the rest.
+		start = 10
+		min = 10
+		max = 32
+		spare = 5
 		uses = 0
-		retry_delay = 30
+		retry_delay = 2
+		connect_timeout = 3.0
 		lifetime = 0
 		idle_timeout = 60
 	}

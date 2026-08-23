@@ -21,7 +21,11 @@ import {
   openVoucherPrintWindow,
   type PrintLayout,
 } from "@/lib/voucher-print";
-import { issueVoucherBatchSchema } from "@/lib/validation/voucher";
+import Link from "next/link";
+import {
+  issueVoucherBatchSchema,
+  specialVoucherSchema,
+} from "@/lib/validation/voucher";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -84,6 +88,17 @@ export default function AdminVouchersPage() {
   const [open, setOpen] = useState(false);
   const [pkgId, setPkgId] = useState("");
   const [qty, setQty] = useState(10);
+  const [codeLen, setCodeLen] = useState(10);
+  const [charset, setCharset] = useState<
+    "crockford" | "alphanumeric" | "letters" | "digits"
+  >("crockford");
+  const [casing, setCasing] = useState<"upper" | "lower">("upper");
+  const [prefix, setPrefix] = useState("");
+  const [groupCodes, setGroupCodes] = useState(true);
+  const [specialOpen, setSpecialOpen] = useState(false);
+  const [specialCode, setSpecialCode] = useState("");
+  const [specialMax, setSpecialMax] = useState(1);
+  const [specialNote, setSpecialNote] = useState("");
   const [issuing, setIssuing] = useState(false);
   const [lastIssued, setLastIssued] = useState<Issued[]>([]);
   const [printOpen, setPrintOpen] = useState(false);
@@ -133,6 +148,13 @@ export default function AdminVouchersPage() {
     const parsed = issueVoucherBatchSchema.safeParse({
       package_id: pkgId,
       quantity: qty,
+      format: {
+        length: codeLen,
+        charset,
+        casing,
+        prefix,
+        group: groupCodes,
+      },
     });
     if (!parsed.success) {
       toast.error(parsed.error.issues[0]?.message ?? "Select a package");
@@ -146,7 +168,8 @@ export default function AdminVouchersPage() {
         body: JSON.stringify({
           package_id: pkgId,
           quantity: qty,
-          unit_price_kobo: 0, // server uses package price
+          unit_price_kobo: 0,
+          format: parsed.data.format,
         }),
       });
       if (!res.ok) {
@@ -168,6 +191,44 @@ export default function AdminVouchersPage() {
       setPrintQueue(codes);
       toast.success(`Issued ${codes.length} vouchers`);
       setOpen(false);
+      setPrintOpen(true);
+      void load();
+    } catch {
+      toast.error("Issue failed");
+    } finally {
+      setIssuing(false);
+    }
+  }
+
+  async function issueSpecial() {
+    const parsed = specialVoucherSchema.safeParse({
+      package_id: pkgId,
+      code: specialCode,
+      max_redemptions: specialMax,
+      note: specialNote,
+    });
+    if (!parsed.success) {
+      toast.error(parsed.error.issues[0]?.message ?? "Invalid special code");
+      return;
+    }
+    setIssuing(true);
+    try {
+      const res = await authFetch("/v1/vouchers/special", token, {
+        method: "POST",
+        body: JSON.stringify(parsed.data),
+      });
+      if (!res.ok) {
+        const j = (await res.json().catch(() => ({}))) as {
+          error?: { message?: string };
+        };
+        toast.error(j.error?.message || "Could not create special code");
+        return;
+      }
+      const body = (await res.json()) as Issued;
+      setLastIssued([body]);
+      setPrintQueue([body]);
+      toast.success("Special voucher created");
+      setSpecialOpen(false);
       setPrintOpen(true);
       void load();
     } catch {
@@ -286,6 +347,14 @@ export default function AdminVouchersPage() {
               <Printer className="size-4" />
               Print last batch
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setSpecialOpen(true)}
+            >
+              Special code
+            </Button>
             <Button type="button" size="sm" onClick={() => setOpen(true)}>
               <Plus className="size-4" />
               Generate vouchers
@@ -337,9 +406,12 @@ export default function AdminVouchersPage() {
                     <DataTableColumnHeader column={column} title="Code" />
                   ),
                   cell: ({ row }) => (
-                    <span className="font-mono text-xs font-semibold">
+                    <Link
+                      href={`/admin/vouchers/${row.original.id}`}
+                      className="font-mono text-xs font-semibold text-primary hover:underline"
+                    >
                       {row.original.code_hint}
-                    </span>
+                    </Link>
                   ),
                 }),
                 cols.accessor("package_name", {
@@ -444,7 +516,7 @@ export default function AdminVouchersPage() {
       </div>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Generate vouchers</DialogTitle>
             <DialogDescription>
@@ -480,6 +552,66 @@ export default function AdminVouchersPage() {
                 onChange={(e) => setQty(Number(e.target.value) || 1)}
               />
             </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label htmlFor="len">Code length</Label>
+                <Input
+                  id="len"
+                  type="number"
+                  min={6}
+                  max={16}
+                  value={codeLen}
+                  onChange={(e) => setCodeLen(Number(e.target.value) || 10)}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label>Characters</Label>
+                <select
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  value={charset}
+                  onChange={(e) =>
+                    setCharset(e.target.value as typeof charset)
+                  }
+                >
+                  <option value="crockford">Easy (no 0/O/1/I)</option>
+                  <option value="alphanumeric">Letters + digits</option>
+                  <option value="letters">Letters only</option>
+                  <option value="digits">Digits only</option>
+                </select>
+              </div>
+              <div className="space-y-2">
+                <Label>Letter case</Label>
+                <select
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  value={casing}
+                  onChange={(e) =>
+                    setCasing(e.target.value === "lower" ? "lower" : "upper")
+                  }
+                >
+                  <option value="upper">UPPERCASE</option>
+                  <option value="lower">lowercase</option>
+                </select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="pfx">Prefix</Label>
+                <Input
+                  id="pfx"
+                  value={prefix}
+                  maxLength={6}
+                  className="font-mono"
+                  onChange={(e) => setPrefix(e.target.value.toUpperCase())}
+                  placeholder="optional"
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={groupCodes}
+                onChange={(e) => setGroupCodes(e.target.checked)}
+              />
+              Group with dashes (easier to type)
+            </label>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
@@ -492,6 +624,85 @@ export default function AdminVouchersPage() {
                 <Ticket className="size-4" />
               )}
               Issue
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={specialOpen} onOpenChange={setSpecialOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Special voucher code</DialogTitle>
+            <DialogDescription>
+              You choose the exact code (for example WELCOME2026). Default is
+              one redeem.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label>Package</Label>
+              <select
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                value={pkgId}
+                onChange={(e) => setPkgId(e.target.value)}
+              >
+                {packages.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} · {formatNaira(p.price_kobo)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="sp-code">Code</Label>
+              <Input
+                id="sp-code"
+                className="font-mono uppercase"
+                value={specialCode}
+                onChange={(e) => setSpecialCode(e.target.value.toUpperCase())}
+                placeholder="WELCOME2026"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="sp-max">Max redemptions</Label>
+              <Input
+                id="sp-max"
+                type="number"
+                min={1}
+                max={10000}
+                value={specialMax}
+                onChange={(e) => setSpecialMax(Number(e.target.value) || 1)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="sp-note">Note</Label>
+              <Input
+                id="sp-note"
+                value={specialNote}
+                onChange={(e) => setSpecialNote(e.target.value)}
+                placeholder="Launch promo"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setSpecialOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void issueSpecial()}
+              disabled={issuing}
+            >
+              {issuing ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Ticket className="size-4" />
+              )}
+              Create
             </Button>
           </DialogFooter>
         </DialogContent>

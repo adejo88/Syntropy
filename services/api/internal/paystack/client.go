@@ -38,11 +38,12 @@ func (c *Client) Mock() bool { return c.mock }
 
 // InitRequest is initialize transaction body.
 type InitRequest struct {
-	Email     string
-	Amount    int64 // kobo
-	Reference string
-	Callback  string
-	Metadata  map[string]any
+	Email       string
+	Amount      int64 // kobo
+	Reference   string
+	Callback    string
+	Description string
+	Metadata    map[string]any
 }
 
 // InitResponse is subset of Paystack initialize response.
@@ -83,6 +84,9 @@ func (c *Client) Initialize(ctx context.Context, secretKey string, req InitReque
 		// Hosted checkout shows only these methods. Test and live use the
 		// same picker; test cards/USSD are Paystack sandbox, not a different UI.
 		"channels": []string{"card", "bank", "ussd", "bank_transfer", "qr"},
+	}
+	if req.Description != "" {
+		body["description"] = req.Description
 	}
 	if req.Callback != "" {
 		body["callback_url"] = req.Callback

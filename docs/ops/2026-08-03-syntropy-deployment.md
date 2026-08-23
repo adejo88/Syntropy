@@ -250,7 +250,7 @@ Org Termii/WhatsApp/Telegram secrets: encrypted credentials API, not env, in mul
 
 ## 6. Compose outline (self-host)
 
-Illustrative service list for `deploy/compose/` (PR-30). Not production SaaS HA.
+Illustrative service list for `deploy/compose/` (PR-30). Default is **one Postgres primary**. HA is primary + standby (ADR 0009), never multi-master. Optional `--profile ha` starts PgBouncer for API/worker; FreeRADIUS keeps a direct SQL pool (`max=32`) to the primary. Failover: retarget FR + API at the new primary; NAS already match `0.0.0.0/0`. During the window, MikroTik trial profile `syn-emergency` offers 10 minutes at 256k/256k (ADR 0010), not `type=bypassed`.
 
 ```yaml
 # Conceptual outline — implement in deploy/compose/docker-compose.yml

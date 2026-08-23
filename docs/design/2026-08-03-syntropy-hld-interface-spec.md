@@ -990,11 +990,11 @@ Attributes from §9.3.3. NAS enforces Session-Timeout locally (offline resilienc
 
 ---
 
-### 9.6 IF-API-ROSAPI — Socket mode (S1)
+### 9.6 IF-API-ROSAPI — Socket mode (S1, live for config management)
 
 | Field | Spec |
 | :--- | :--- |
-| **When** | `enforcement_mode=socket`; Phase 4 |
+| **When** | `enforcement_mode=socket`; Phase 4; **config management push is live** (network-config + one-off actions) |
 | **Transport** | TCP 8728/8729 **only over WG** to `wg_allowed_ip` |
 | **Idempotency** | RouterOS object `name` = `radius_username` / entitlement id; provision is upsert (set if exists) |
 | **Kick active** | `/ip/hotspot/active/remove` where user=name; PPPoE `/ppp/active remove` |
@@ -1010,6 +1010,61 @@ Attributes from §9.3.3. NAS enforces Session-Timeout locally (offline resilienc
 | data_bytes | Recv/Xmit-Limit | `limit-bytes-total` / profile |
 | shared_users | Simultaneous-Use | profile shared-users |
 | revoke | DM + delete rad* | disable/remove user + kick active |
+
+#### 9.6.1 Config management over WG — typed structured ops (normative)
+
+Router configuration (settings + one-off actions) executes directly on the NAS
+via typed structured operations sent C-API/C-WRK → hub-agent
+(`POST /internal/v1/ros/exec`) → RouterOS API (TCP 8728 over WG). Paste-in
+`.rsc` / zero-touch is the offline fallback and the first-install bootstrap path.
+
+**Op schema** (defined once in `fleet.ConfigOp`, mirrored as JSON as `ros.Op`
+in hub-agent):
+
+```json
+{ "menu": "/interface/bridge", "action": "add", "match": {}, "params": {"name": "bridge-syntropy-hs"} }
+```
+
+Actions: `remove_where` (`?match` query words), `add`, `set` (find-by-match
+then set via `.id`; empty match = global set), `reboot`. Wire request:
+`{peer_ip, user, password, ops: [...]}` → `{results: [{index, menu, action, ok, error, note}]}`.
+Sequential execution, **stop on first failure** — partial applies are reported
+honestly. Limits: max 200 ops, 256 KiB body, 8 s per-op timeout. A `set` whose
+match matches nothing is reported `ok` with a note (converges like the RSC
+`:do {...} on-error={}` wrapper).
+
+**Allow-list (hub-agent, deny by default):** `/ip/pool`, `/ip/address`,
+`/ip/dhcp-server/network`, `/ip/dhcp-server/option`, `/ip/dhcp-server`,
+`/ip/hotspot` (+profile/user-profile/walled-garden/ip),
+`/ip/firewall/{filter,nat,address-list,mangle}`, `/ip/dns/static`,
+`/interface/bridge` (+port), `/interface/wireless` (+security-profiles),
+`/interface/wifi` (+security-profiles/security/configuration),
+`/interface/list` (+member), `/interface/pppoe-server/server`, `/ppp/profile`,
+`/ppp/pppoe-server`, `/system/scheduler`, `/system/graphing/resource`,
+`/system/ntp/client`, `/system/identity`, `/system/reboot`. Everything else —
+especially `/user`, `/file`, `/system/script`, `/tool` — rejected with
+`MENU_FORBIDDEN`. (Deviations from the original list: `/ip/address`,
+`/system/identity`, `/interface/pppoe-server/server` and the wifi
+security/configuration menus were added because the op builders require them;
+`reboot` policy was added to the restricted API group for the reboot op.)
+
+**Failure semantics:** online router + failed push → config job `failed` with
+the failing op index/menu/error surfaced in UI and per-op results appended to
+`result_report`; the ops-derived fallback RSC + zero-touch command are always
+persisted so the operator can converge manually. Router offline (or
+`allow_offline_config`) or missing ROS credentials → job
+`pending_zero_touch` (zero-touch command shown). There is no silent-success
+path: job status is `succeeded` only when every op returned ok.
+
+**One-offs:** metrics/tether/reboot accept `?apply=true` (or POST
+`{"apply":true}`) to push ops live; response keeps `{rsc, guidance}` and adds
+`{applied, attempted, reason?, report}` — backward compatible. User/group
+provisioning stays bootstrap/zero-touch only (`/user` is deny-by-default); the
+bootstrap creates the restricted `syntropy-edge` API group
+(`policy=read,write,api,test,reboot,!local,!telnet,!ssh,!ftp,!password,!web`)
+instead of full admin. Known divergences vs zero-touch scripts: IPv6 tether
+rules and firewall rule reordering (`move`) are not expressible as ops and
+remain bootstrap-scoped.
 
 ---
 
@@ -1257,6 +1312,89 @@ Bootstrap configures Hotspot to use RADIUS for login (not local-only users).
 
 ---
 
+### 9.17 IF-BROWSER-CAPPORT — RFC 8910 discovery + RFC 8908 state document
+
+Native OS captive-portal detection support, **additive** to §9.16: the legacy
+`dns-name` static record + replaced `login.html` hijack stays untouched for clients
+without RFC 8910 support; modern clients skip the CNA hijack entirely.
+
+#### Discovery
+
+Bootstrap emits DHCPv4 **Option 114** (RFC 8910 §4.1) per hotspot network:
+
+```
+/ip dhcp-server option add name=syn-capport code=114 value="'https://<portalFQDN>/v1/captive/<portalSlug>'" comment=syntropy-capport
+/ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-114=syn-capport
+```
+
+Scheme follows the Gate URL rule (`https` for domains, `http` for bare IPs);
+generation is skipped when PortalHost is empty/`localhost`. DHCPv6 Option 103 is the
+IPv6 equivalent — not generated (no DHCPv6 server on the hotspot bridge today).
+Reachability pre-auth is already guaranteed: the walled garden allows the Gate/API FQDN.
+
+#### State endpoint — `GET /v1/captive/{routerSlug}`
+
+Served as `application/captive-portal+json` (exact RFC 8908 media type). The API runs
+behind NAT on a VPS and cannot see client IPs, so device identity is **explicit** via
+`?mac=` (RouterOS dash or colon form, normalized to Postgres `macaddr`).
+
+| Condition | Response |
+| :--- | :--- |
+| No `mac`, or MAC unknown / expired / revoked / quota-exhausted | `captive: true`, `user-portal-url` (Gate `/p/{slug}`), `can-extend-session` = org has active purchasable packages; remaining fields omitted |
+| MAC bound to entitlement with status `active\|grace`, unexpired, quota available | `captive: false`, `can-extend-session: true`, `seconds-remaining` = `expires_at - now`, `bytes-remaining` = `bytes_limit - bytes_used` (omitted when `bytes_limit IS NULL`) |
+
+Standards compliance: `Cache-Control: no-store`; strong `ETag` (sha256 over the body,
+which includes entitlement id + expires_at + bytes_used) honored against
+`If-None-Match` → `304 Not Modified` (RFC 8908 §3.3); unknown slug → `404`
+`PORTAL_NOT_FOUND`; malformed MAC → `400 PORTAL_INVALID_REQUEST` (raw input never
+echoed); rate-limited like other public portal routes. The document never contains
+entitlement UUIDs, phone numbers, or credentials. The Gate portal reads the same
+endpoint when loaded with a `?mac=` param to render the "time/data remaining"
+seamless-return banner (display only; buy/redeem flows are never gated on it).
+
+---
+
+### 9.18 IF-WRK-INTEGRITY — Ghost session remediation + outage compensation (worker)
+
+Billing-integrity sweeps in the outbox worker loop (§9.14 runner):
+
+#### Ghost session remediation (hourly)
+
+Orphaned `radacct` rows — the NAS crashed/rebooted without sending a Stop packet —
+hold Simultaneous-Use slots and distort quota views. Two layers:
+
+| Layer | Cadence | Threshold | acctstoptime |
+| :--- | :--- | :--- | :--- |
+| `acctsync.CloseStale` fast path | every 15s sweep | no interim for 4 min | `NOW()` |
+| `acctsync.PurgeGhosts` backstop | hourly | last activity > 1 h ago | **last activity** (`acctupdatetime`) |
+
+The hourly backstop is the compliance job: it sets
+`acctstoptime = COALESCE(acctupdatetime, acctstarttime)` (the spec's `last_update`)
+so billed session duration never inflates past real usage — catching rows that
+slipped through during worker downtime or DB restores.
+
+#### Allowance re-injection (router outage compensation)
+
+Heartbeat = `GREATEST(routers.last_handshake_at, routers.telemetry_at)`.
+
+1. A router silent for more than **30 minutes** opens a `router_outages` row with
+   `started_at` = last heartbeat (one open outage per router; disabled routers exempt).
+2. While the outage is open, each worker minute injects uncompensated elapsed time
+   into **all active voucher entitlements** of that router (`source='voucher'`,
+   `status='active'`), plus a one-time **15-minute buffer** on the first payment —
+   cumulative total ≈ full outage duration + buffer.
+3. On heartbeat recovery the outage closes; any final tail ≥ 60s is paid once.
+4. Extension reuses the admin-extend RADIUS mechanics: `expires_at` bump,
+   `radreply Session-Timeout`, `radcheck Expiration`, and an outbox `upgrade`
+   CoA so live sessions get the new limit immediately. Audit rows are written as
+   actor_type `system`, action `voucher.compensate`.
+
+Decision math lives in `compensation.PlanCompensation` (pure, unit-tested);
+SQL application in `internal/compensation/service.go`. Expired-during-outage
+reactivation is deliberately out of scope until an operator requests it.
+
+---
+
 ## 10. Sequence Diagrams — Critical Journeys
 
 ### 10.1 CJ-1 — Instant hotspot pay (card / USSD)
@@ -1447,6 +1585,10 @@ sequenceDiagram
 | Mid-session | CoA via hub-agent | set/kick via API |
 | Scale | Multi-router, PPPoE | &lt;50 concurrent |
 | Flag | `enforcement_mode=radius` | `socket` |
+
+Note: the §9.6.1 config-management push (typed ops over WG) changes only the
+*config management* channel. This table is unaffected — AAA stays RADIUS in
+both modes (`enforcement_mode` semantics unchanged).
 
 ---
 
@@ -1641,10 +1783,16 @@ Rollback: previous API binary; RADIUS attr fix + DM; webhook disable switch.
 5. Hotspot redirect to portal URL with identity query params  
 6. Optional: API user for socket mode  
 7. Firewall: allow WG; allow RADIUS outbound; allow CoA from hub WG; block public 8728  
+8. DHCP Option 114 captive-portal API URL (RFC 8910) when PortalHost is public; legacy login.html hijack retained for non-RFC 8910 clients  
 
 **One-time display rules:** `secrets_one_time` shown once; API sets `bootstrap_secrets_delivered_at`; re-bootstrap rotates secrets.
 
 **Stored encrypted:** radius secret, api password, WG private key **not** re-stored after delivery (only public key retained) — private key only on NAS after import.
+
+**Bootstrap stays zero-touch:** first-install (and re-bootstrap with key
+rotation) always uses the paste-in/fetch `.rsc` path — chicken-and-egg: no WG
+tunnel exists before bootstrap, so the §9.6.1 op push cannot be used.
+Re-bootstrap over WG is out of scope.
 
 ---
 

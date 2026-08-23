@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, Copy, Check } from "lucide-react";
+import { Building2, Circle, Copy, Check } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import type { OrgProfile } from "@/lib/api";
@@ -144,13 +144,11 @@ function HealthRow({
   return (
     <div className="flex items-center justify-between py-3 text-sm">
       <span className="flex items-center gap-2">
-        <span
-          className={
-            ok ? "text-emerald-500 text-xs" : "text-muted-foreground text-xs"
-          }
-        >
-          {ok ? "✓" : "○"}
-        </span>
+        {ok ? (
+          <Check className="size-3.5 text-emerald-500" />
+        ) : (
+          <Circle className="size-3.5 text-muted-foreground" />
+        )}
         {label}
       </span>
       {!ok &&

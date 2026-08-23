@@ -134,6 +134,7 @@ type Router struct {
 	SetupCompletedAt     *time.Time        `json:"setup_completed_at,omitempty"`
 	LastInterfaces       json.RawMessage   `json:"-"`
 	LastInterfacesAt     *time.Time        `json:"-"`
+	AntiSharing          bool              `json:"anti_sharing"`
 }
 
 // CreateSite inserts a site.
@@ -220,6 +221,62 @@ func (s *Service) PutSiteBranding(ctx context.Context, orgID, siteID uuid.UUID, 
 		return Site{}, ErrNotFound
 	}
 	return site, err
+}
+
+// PutSiteMedia stores an image and points branding.{kind}_url at the public path.
+func (s *Service) PutSiteMedia(ctx context.Context, orgID, siteID uuid.UUID, role auth.Role, kind, contentType string, data []byte) (string, error) {
+	if !auth.CanWriteOrg(role) {
+		return "", ErrForbidden
+	}
+	if err := ValidateMedia(kind, contentType, len(data)); err != nil {
+		return "", err
+	}
+	if _, err := s.GetSite(ctx, orgID, siteID); err != nil {
+		return "", err
+	}
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if i := strings.Index(ct, ";"); i >= 0 {
+		ct = strings.TrimSpace(ct[:i])
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO site_media (org_id, site_id, kind, content_type, bytes, byte_size)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		ON CONFLICT (site_id, kind) DO UPDATE SET
+			content_type = EXCLUDED.content_type,
+			bytes = EXCLUDED.bytes,
+			byte_size = EXCLUDED.byte_size,
+			created_at = NOW()
+	`, orgID, siteID, kind, ct, data, len(data))
+	if err != nil {
+		return "", err
+	}
+	url := PublicMediaPath(siteID, kind)
+	key := brandingURLKeyForKind(kind)
+	if key != "" {
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE sites SET
+				branding = COALESCE(branding, '{}'::jsonb) || jsonb_build_object($3::text, $4::text),
+				updated_at = NOW()
+			WHERE id = $1 AND org_id = $2
+		`, siteID, orgID, key, url)
+	}
+	return url, nil
+}
+
+// GetPublicSiteMedia returns bytes for the unauthenticated portal <img>.
+func (s *Service) GetPublicSiteMedia(ctx context.Context, siteID uuid.UUID, kind string) (contentType string, data []byte, err error) {
+	switch kind {
+	case "logo", "banner", "background":
+	default:
+		return "", nil, ErrInvalidInput
+	}
+	err = s.pool.QueryRow(ctx, `
+		SELECT content_type, bytes FROM site_media WHERE site_id = $1 AND kind = $2
+	`, siteID, kind).Scan(&contentType, &data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, ErrNotFound
+	}
+	return contentType, data, err
 }
 
 // RouterStatus is WireGuard + hardware telemetry for a NAS.
@@ -639,6 +696,47 @@ func (s *Service) MetricsEnableRSC(ctx context.Context, orgID, routerID uuid.UUI
 	if err != nil {
 		return "", err
 	}
+	base := s.telemetryBaseURL(telTok)
+	var b strings.Builder
+	b.WriteString("# Syntropy metrics enable — paste in New Terminal\n")
+	fmt.Fprintf(&b, ":do { /user remove [find name=%s] } on-error={}\n", user)
+	// Restricted policy group: API + read/write/test/reboot only — no local,
+	// telnet, ssh, ftp, password or web (config-push over WG needs nothing more).
+	b.WriteString(":do { /user group add name=syntropy-edge policy=read,write,api,test,reboot,!local,!telnet,!ssh,!ftp,!password,!web } on-error={}\n")
+	fmt.Fprintf(&b, ":do { /user add name=%s password=\"%s\" group=syntropy-edge comment=syntropy-metrics } on-error={\n", user, pass)
+	fmt.Fprintf(&b, "  :do { /user set [find name=%s] password=\"%s\" } on-error={}\n", user, pass)
+	b.WriteString("}\n")
+	b.WriteString("/ip service set api disabled=no\n")
+	b.WriteString(":do { /system script remove [find name=syntropy-telemetry] } on-error={}\n")
+	// Single-line source string (RouterOS expects string, not { block }; \$ and \" escaped)
+	fmt.Fprintf(&b, "/system script add name=syntropy-telemetry policy=read,write,test,policy source=\":local cpu [/system resource get cpu-load]; :local free [/system resource get free-memory]; :local total [/system resource get total-memory]; :local mem 0; :if (\\$total > 0) do={ :set mem (100 - ((\\$free * 100) / \\$total)) }; :local freeh [/system resource get free-hdd-space]; :local totalh [/system resource get total-hdd-space]; :local disk 0; :if (\\$totalh > 0) do={ :set disk (100 - ((\\$freeh * 100) / \\$totalh)) }; :local base \\\"%s\\\"; :local url (\\$base . \\\"?cpu=\\\" . \\$cpu . \\\"&mem=\\\" . \\$mem . \\\"&disk=\\\" . \\$disk); :do { /tool fetch url=\\$url check-certificate=no keep-result=no } on-error={}\"\n", base)
+	b.WriteString(":do { /system scheduler remove [find name=syntropy-telemetry] } on-error={}\n")
+	b.WriteString("/system scheduler add name=syntropy-telemetry interval=30s on-event=syntropy-telemetry start-time=startup\n")
+	b.WriteString(":do { /system script run syntropy-telemetry } on-error={}\n")
+	_ = r
+	return b.String(), nil
+}
+
+// MetricsEnableOps is the pushable subset of metrics enable: the 30s telemetry
+// scheduler as an inline on-event command. User/group provisioning stays
+// bootstrap/zero-touch only (/user and /system/script are deny-by-default).
+func (s *Service) MetricsEnableOps(ctx context.Context, routerID uuid.UUID) ([]ConfigOp, error) {
+	telTok, err := s.EnsureTelemetryToken(ctx, routerID)
+	if err != nil {
+		return nil, err
+	}
+	base := s.telemetryBaseURL(telTok)
+	onEvent := fmt.Sprintf(`:local cpu [/system resource get cpu-load]; :local free [/system resource get free-memory]; :local total [/system resource get total-memory]; :local mem 0; :if ($total > 0) do={ :set mem (100 - (($free * 100) / $total)) }; :local freeh [/system resource get free-hdd-space]; :local totalh [/system resource get total-hdd-space]; :local disk 0; :if ($totalh > 0) do={ :set disk (100 - (($freeh * 100) / $totalh)) }; :local base "%s"; :local url ($base . "?cpu=" . $cpu . "&mem=" . $mem . "&disk=" . $disk); :do { /tool fetch url=$url check-certificate=no keep-result=no } on-error={}`, base)
+	return []ConfigOp{
+		rmWhere("/system/scheduler", map[string]string{"name": "syntropy-telemetry"}),
+		addOp("/system/scheduler", map[string]string{
+			"name": "syntropy-telemetry", "interval": "30s", "on-event": onEvent,
+			"start-time": "startup", "comment": "syntropy",
+		}),
+	}, nil
+}
+
+func (s *Service) telemetryBaseURL(telTok string) string {
 	host := hostFromURL(s.portalHost)
 	if host == "" || host == "localhost" {
 		host = hostOnly(s.wgEndpoint)
@@ -650,21 +748,57 @@ func (s *Service) MetricsEnableRSC(ctx context.Context, orgID, routerID uuid.UUI
 	if host == "" || host == "localhost" || net.ParseIP(host) != nil {
 		scheme = "http"
 	}
-	base := scheme + "://" + host + "/v1/edge/telemetry/" + telTok
-	var b strings.Builder
-	b.WriteString("# Syntropy metrics enable — paste in New Terminal\n")
-	fmt.Fprintf(&b, ":do { /user remove [find name=%s] } on-error={}\n", user)
-	b.WriteString(":do { /user group add name=syntropy-edge policy=local,ssh,reboot,read,write,policy,test,winbox,password,api,!ftp } on-error={}\n")
-	fmt.Fprintf(&b, "/user add name=%s password=\"%s\" group=syntropy-edge comment=syntropy-metrics\n", user, pass)
-	b.WriteString("/ip service set api disabled=no\n")
-	b.WriteString(":do { /system script remove [find name=syntropy-telemetry] } on-error={}\n")
-	// Single-line source string (RouterOS expects string, not { block }; \$ and \" escaped)
-	fmt.Fprintf(&b, "/system script add name=syntropy-telemetry policy=read,write,test,policy source=\":local cpu [/system resource get cpu-load]; :local free [/system resource get free-memory]; :local total [/system resource get total-memory]; :local mem 0; :if (\\$total > 0) do={ :set mem (100 - ((\\$free * 100) / \\$total)) }; :local freeh [/system resource get free-hdd-space]; :local totalh [/system resource get total-hdd-space]; :local disk 0; :if (\\$totalh > 0) do={ :set disk (100 - ((\\$freeh * 100) / \\$totalh)) }; :local base \\\"%s\\\"; :local url (\\$base . \\\"?cpu=\\\" . \\$cpu . \\\"&mem=\\\" . \\$mem . \\\"&disk=\\\" . \\$disk); :do { /tool fetch url=\\$url check-certificate=no keep-result=no } on-error={}\"\n", base)
-	b.WriteString(":do { /system scheduler remove [find name=syntropy-telemetry] } on-error={}\n")
-	b.WriteString("/system scheduler add name=syntropy-telemetry interval=30s on-event=syntropy-telemetry start-time=startup\n")
-	b.WriteString(":do { /system script run syntropy-telemetry } on-error={}\n")
-	_ = r
-	return b.String(), nil
+	return scheme + "://" + host + "/v1/edge/telemetry/" + telTok
+}
+
+// PushOutcome reports an attempted one-off op push honestly.
+type PushOutcome struct {
+	Attempted bool          `json:"attempted"`
+	Applied   bool          `json:"applied"`
+	Reason    string        `json:"reason,omitempty"`
+	Results   []HubOpResult `json:"results,omitempty"`
+}
+
+// PushRouterOps pushes typed ops to an online router over WG. When the tunnel
+// is down or credentials are unavailable it returns Attempted=false with a
+// reason so callers can fall back to zero-touch.
+func (s *Service) PushRouterOps(ctx context.Context, orgID, routerID uuid.UUID, role auth.Role, ops []ConfigOp) (PushOutcome, error) {
+	if !auth.CanWriteOrg(role) {
+		return PushOutcome{}, ErrForbidden
+	}
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
+		return PushOutcome{}, err
+	}
+	st, err := s.GetRouterStatus(ctx, orgID, routerID)
+	if err != nil {
+		return PushOutcome{}, err
+	}
+	out := PushOutcome{}
+	if !st.Online || r.WGAllowedIP == nil || !s.hub.Enabled() {
+		out.Reason = "router offline or management tunnel unavailable"
+		return out, nil
+	}
+	rosUser, rosPass, credErr := s.EnsureROSAPICredentials(ctx, routerID)
+	if credErr != nil || rosPass == "" {
+		out.Reason = "router API credentials unavailable for push"
+		return out, nil
+	}
+	out.Attempted = true
+	res, err := s.hub.ApplyOps(ctx, strings.Split(*r.WGAllowedIP, "/")[0], rosUser, rosPass, ops)
+	if err != nil {
+		out.Reason = "push failed: " + err.Error()
+		return out, nil
+	}
+	out.Results = res
+	for _, pr := range res {
+		if !pr.OK {
+			out.Reason = fmt.Sprintf("op %d (%s %s) failed: %s", pr.Index, pr.Menu, pr.Action, pr.Error)
+			return out, nil
+		}
+	}
+	out.Applied = true
+	return out, nil
 }
 
 // TetherEnableRSC returns a short script that blocks Personal Hotspot sharing
@@ -679,6 +813,43 @@ func (s *Service) TetherEnableRSC(ctx context.Context, orgID, routerID uuid.UUID
 	WriteSingleDeviceEnforcement(&b, "bridge-syntropy-hs")
 	b.WriteString(":log info \"SYNTROPY: single-device / anti-tether rules applied\"\n")
 	return b.String(), nil
+}
+
+// RebootRSC returns a paste-once /system reboot script.
+func (s *Service) RebootRSC(ctx context.Context, orgID, routerID uuid.UUID) (string, error) {
+	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+		return "", err
+	}
+	return RenderRebootRSC(), nil
+}
+
+// DeleteRouter hard-deletes a NAS with no entitlements or payment history.
+func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID uuid.UUID, role auth.Role) error {
+	if !auth.CanWriteOrg(role) {
+		return ErrForbidden
+	}
+	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+		return err
+	}
+	var ents, pays int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM entitlements WHERE router_id = $1),
+			(SELECT COUNT(*) FROM payment_intents WHERE router_id = $1)
+	`, routerID).Scan(&ents, &pays); err != nil {
+		return err
+	}
+	if !CanHardDeleteRouter(ents, pays) {
+		return fmt.Errorf("%w: router has access or payment history — disable it instead", ErrConflict)
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM routers WHERE id = $1 AND org_id = $2`, routerID, orgID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // SyncRouterMetrics pulls live metrics from hub-agent → RouterOS API for online peers.
@@ -857,6 +1028,7 @@ func (s *Service) GetRouter(ctx context.Context, orgID, routerID uuid.UUID) (Rou
 		return Router{}, err
 	}
 	r.LastApplyReport = decodeApplyReport(r.LastApplyReportRaw)
+	r.AntiSharing = AntiSharingEnabled(r.DesiredNetworkConfig)
 	return r, nil
 }
 
@@ -1202,6 +1374,11 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	if hsDNS == "" && r.HotspotDNSName != nil {
 		hsDNS = *r.HotspotDNSName
 	}
+	// Keep the DB in sync with the router script default (rsc.go dns-name) so the
+	// portal can always resolve a NAS login fallback (http://login.hotspot/login).
+	if strings.TrimSpace(hsDNS) == "" {
+		hsDNS = DefaultHotspotDNSName
+	}
 	bridgePorts := opts.BridgePorts
 	if !opts.CompleteSiteKit {
 		// Safe default: do not attach ports unless operator opted into complete kit
@@ -1294,7 +1471,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	warnings := []string{
 		"Treat the .rsc file as a password. Store offline.",
 		"Winbox/SSH/API are allowed from the WireGuard mgmt subnet and local 192.168.88.0/24 (lockout-safe OOB).",
-		"After import: connect to WiFi SSID Syntropy-Mgmt (WPA2) or cable to LAN for 192.168.88.1 Winbox if the tunnel is not up yet.",
+		"After import: customer WiFi SSID is Syntropy WIFI (open). For Winbox, use Ethernet or 192.168.88.1 if the tunnel is not up yet.",
 		fmt.Sprintf("Script assumes %s is WAN; change WAN interface in Details if your uplink differs.", wan),
 		"Phase A leaves the hotspot bridge without ports until Phase B (or complete site kit). Hotspot needs LAN/WLAN members.",
 		"Verify WireGuard last-handshake under Admin → Sites (refreshes every few seconds from the hub).",
@@ -1417,21 +1594,21 @@ func (s *Service) storeBootstrapArtifact(
 	base := trimSlash(s.apiBase)
 	downloadURL := fmt.Sprintf("%s/v1/bootstrap/%s/rsc", base, pathToken)
 
-	// RouterOS zero-touch: fetch over http(s) then import
+	// RouterOS zero-touch: configure DNS resolvers first, fetch over http(s), then import
 	// Use as-value / file for ROS7 compatibility
 	zeroTouch := fmt.Sprintf(
-		`:do { /file remove [find name=syntropy-bootstrap.rsc] } on-error={}; /tool fetch url="%s" mode=https dst-path=syntropy-bootstrap.rsc check-certificate=no; :delay 2s; /import file-name=syntropy-bootstrap.rsc`,
+		`:do { /ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes } on-error={}; :do { /file remove [find name=syntropy-bootstrap.rsc] } on-error={}; /tool fetch url="%s" mode=https dst-path=syntropy-bootstrap.rsc check-certificate=no; :delay 2s; /import file-name=syntropy-bootstrap.rsc`,
 		downloadURL,
 	)
 	// Lab may be http — also provide auto scheme based on api base
 	if strings.HasPrefix(base, "http://") {
 		zeroTouch = fmt.Sprintf(
-			`:do { /file remove [find name=syntropy-bootstrap.rsc] } on-error={}; /tool fetch url="%s" mode=http dst-path=syntropy-bootstrap.rsc; :delay 2s; /import file-name=syntropy-bootstrap.rsc`,
+			`:do { /ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes } on-error={}; :do { /file remove [find name=syntropy-bootstrap.rsc] } on-error={}; /tool fetch url="%s" mode=http dst-path=syntropy-bootstrap.rsc; :delay 2s; /import file-name=syntropy-bootstrap.rsc`,
 			downloadURL,
 		)
 	}
 	fetchOnly := fmt.Sprintf(
-		`/tool fetch url="%s" dst-path=syntropy-bootstrap.rsc`,
+		`:do { /ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes } on-error={}; /tool fetch url="%s" dst-path=syntropy-bootstrap.rsc`,
 		downloadURL,
 	)
 
@@ -1511,16 +1688,30 @@ func (s *Service) ResolveRouterBySlug(ctx context.Context, slug string) (Router,
 	var siteName string
 	err := s.pool.QueryRow(ctx, `
 		SELECT r.id, r.org_id, r.site_id, r.name, r.portal_slug, r.nas_identifier, r.enforcement_mode,
-		       r.hotspot_login_base_url, r.wg_public_key, r.wg_allowed_ip::text, r.status, r.last_handshake_at,
+		       r.hotspot_login_base_url, r.hotspot_dns_name, r.wg_public_key, r.wg_allowed_ip::text, r.status, r.last_handshake_at,
 		       r.created_at, r.updated_at, s.name
 		FROM routers r
 		JOIN sites s ON s.id = r.site_id
 		WHERE r.portal_slug = $1 AND r.status <> 'disabled'
 	`, slug).Scan(
 		&r.ID, &r.OrgID, &r.SiteID, &r.Name, &r.PortalSlug, &r.NasIdentifier, &r.EnforcementMode,
-		&r.HotspotLoginBaseURL, &r.WGPublicKey, &r.WGAllowedIP, &r.Status, &r.LastHandshakeAt,
+		&r.HotspotLoginBaseURL, &r.HotspotDNSName, &r.WGPublicKey, &r.WGAllowedIP, &r.Status, &r.LastHandshakeAt,
 		&r.CreatedAt, &r.UpdatedAt, &siteName,
 	)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		err = s.pool.QueryRow(ctx, `
+			SELECT r.id, r.org_id, r.site_id, r.name, r.portal_slug, r.nas_identifier, r.enforcement_mode,
+			       r.hotspot_login_base_url, r.wg_public_key, r.wg_allowed_ip::text, r.status, r.last_handshake_at,
+			       r.created_at, r.updated_at, s.name
+			FROM routers r
+			JOIN sites s ON s.id = r.site_id
+			WHERE r.portal_slug = $1 AND r.status <> 'disabled'
+		`, slug).Scan(
+			&r.ID, &r.OrgID, &r.SiteID, &r.Name, &r.PortalSlug, &r.NasIdentifier, &r.EnforcementMode,
+			&r.HotspotLoginBaseURL, &r.WGPublicKey, &r.WGAllowedIP, &r.Status, &r.LastHandshakeAt,
+			&r.CreatedAt, &r.UpdatedAt, &siteName,
+		)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Router{}, "", ErrNotFound
 	}

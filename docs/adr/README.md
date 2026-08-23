@@ -22,6 +22,9 @@ ADRs record **accepted** technical and product architecture choices. Interface d
 | [0005](./0005-money-kobo-outbox.md) | Money as int64 kobo + transactional outbox | Accepted | 2026-08-03 |
 | [0006](./0006-entitlement-identity.md) | Entitlement UUID as access identity | Accepted | 2026-08-03 |
 | [0007](./0007-wireguard-cgnat-fleet.md) | WireGuard reverse tunnels for CGNAT fleet + CoA | Accepted | 2026-08-03 |
+| [0008](./0008-vps-edge-plane-udp.md) | VPS edge plane for UDP (RADIUS, WG) | Accepted | 2026-08-03 |
+| [0009](./0009-postgres-ha-not-multimaster.md) | Postgres HA is primary + standby, not multi-master | Accepted | 2026-08-22 |
+| [0010](./0010-local-bypass-emergency-profile.md) | Constrained 10-minute emergency access (not type=bypassed) | Accepted | 2026-08-22 |
 
 ---
 

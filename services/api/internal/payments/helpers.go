@@ -59,7 +59,9 @@ func HandoffOK(raw string, hash []byte) bool {
 }
 
 // AllowedHotspotLogin is the NAS login form target (never an arbitrary origin).
-func AllowedHotspotLogin(raw string) bool {
+// extraHosts are first-party names configured on the router (dns-name /
+// hotspot_login_base_url). They are not a wildcard: .wifi is a public gTLD.
+func AllowedHotspotLogin(raw string, extraHosts ...string) bool {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return false
@@ -71,15 +73,63 @@ func AllowedHotspotLogin(raw string) bool {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return false
 	}
-	host := u.Hostname()
+	host := strings.ToLower(u.Hostname())
 	if host == "login.hotspot" || host == "hotspot.local" {
 		return true
+	}
+	for _, extra := range extraHosts {
+		if h := normalizeLoginHost(extra); h != "" && h == host {
+			return true
+		}
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || ip.To4() == nil {
 		return false
 	}
 	return ip.IsPrivate() || ip.IsLoopback()
+}
+
+// RouterHotspotLoginHosts are admin-configured NAS hostnames for this router.
+// Static names (login.hotspot, hotspot.local) are already built into AllowedHotspotLogin.
+func RouterHotspotLoginHosts(dnsName string, loginBaseURL *string) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	add := func(raw string) {
+		h := normalizeLoginHost(raw)
+		if h == "" || h == "login.hotspot" || h == "hotspot.local" {
+			return
+		}
+		if _, ok := seen[h]; ok {
+			return
+		}
+		seen[h] = struct{}{}
+		out = append(out, h)
+	}
+	add(dnsName)
+	if loginBaseURL != nil {
+		add(*loginBaseURL)
+	}
+	return out
+}
+
+func normalizeLoginHost(raw string) string {
+	raw = strings.TrimSpace(strings.ToLower(raw))
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		if strings.ContainsAny(raw, "/:") {
+			if u, err := url.Parse("http://" + raw); err == nil && u.Hostname() != "" {
+				return strings.ToLower(u.Hostname())
+			}
+		}
+		return strings.TrimSuffix(raw, ".")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
 }
 
 // AcceptPaidAmount is the money invariant: provider must report a positive
@@ -149,6 +199,16 @@ func CustomerEmail(email, phone string) string {
 	return "pay+" + d + "@wifi.syntropy.ng"
 }
 
+// CheckoutDescription is the customer-facing PSP narration.
+// Example: "WiFi access — Daily". Empty/blank name → "WiFi access".
+func CheckoutDescription(packageName string) string {
+	name := strings.Join(strings.Fields(packageName), " ")
+	if name == "" {
+		return "WiFi access"
+	}
+	return "WiFi access — " + name
+}
+
 // IntentReturnURL is the hosted-checkout redirect target (real portal route).
 func (s *Service) revealVoucher(ctx context.Context, orgID, voucherID uuid.UUID, decrypt bool) (hint, code string) {
 	if s.vouchers == nil {
@@ -164,7 +224,7 @@ func (s *Service) revealVoucher(ctx context.Context, orgID, voucherID uuid.UUID,
 	return h, c
 }
 
-func IntentReturnURL(portal, slug string, intentID uuid.UUID, mac, ip, linkLogin string) string {
+func IntentReturnURL(portal, slug string, intentID uuid.UUID, mac, ip, linkLogin, dst string) string {
 	base := strings.TrimRight(portal, "/")
 	if base == "" {
 		base = "https://syntropy.com.ng"
@@ -183,6 +243,37 @@ func IntentReturnURL(portal, slug string, intentID uuid.UUID, mac, ip, linkLogin
 	if linkLogin != "" {
 		q.Set("link-login", linkLogin)
 	}
+	if d := safeDestination(dst); d != "" {
+		q.Set("dst", d)
+	}
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// safeDestination keeps only http(s) absolute URLs for ?dst= so a crafted
+// portal link cannot steer the router's post-login redirect into exotic schemes.
+// One round of percent-decoding covers MikroTik $(link-orig-esc) in the query.
+func safeDestination(dst string) string {
+	dst = strings.TrimSpace(dst)
+	if dst == "" {
+		return ""
+	}
+	if parsed := parseHTTPURL(dst); parsed != "" {
+		return parsed
+	}
+	if unesc, err := url.QueryUnescape(dst); err == nil && unesc != dst {
+		return parseHTTPURL(unesc)
+	}
+	return ""
+}
+
+func parseHTTPURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	return raw
 }

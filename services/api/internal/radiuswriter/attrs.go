@@ -1,7 +1,6 @@
 package radiuswriter
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -106,20 +105,26 @@ func RateToWISPrBits(one string) int64 {
 	return int64(f * float64(mult))
 }
 
+// AccessPolicy is the MikroTik Access-Accept surface for a provisioned entitlement.
+type AccessPolicy struct {
+	DurationSec int
+	RateLimit   string
+	DataBytes   *int64
+	SharedUsers int
+	ExpiresAt   time.Time
+}
+
 // BuildAccessReplyAttrs builds radreply rows for Hotspot/PPPoE Access-Accept.
-// Best practice for MikroTik:
-//   - Session-Timeout (seconds remaining)
-//   - Mikrotik-Rate-Limit (download/upload)
-//   - WISPr-Bandwidth-Max-* as portable fallback (bits/s)
-//   - Mikrotik-Total-Limit for data cap (bytes)
-//   - Acct-Interim-Interval so Core can enforce + UI stays live
-func BuildAccessReplyAttrs(durationSec int, rateLimit string, dataBytes *int64, sharedUsers int, expiresAt time.Time) [][2]string {
+// MikroTik Hotspot forwards only after Access-Accept includes Mikrotik-Rate-Limit
+// and Session-Timeout. Byte caps use 32-bit limit + Gigawords to avoid 4 GiB wrap.
+func BuildAccessReplyAttrs(p AccessPolicy) [][2]string {
+	durationSec := p.DurationSec
 	if durationSec <= 0 {
 		durationSec = 3600
 	}
 	// Cap session timeout by absolute entitlement expiry (never re-grant past expiry).
-	if !expiresAt.IsZero() {
-		remain := int(time.Until(expiresAt).Seconds())
+	if !p.ExpiresAt.IsZero() {
+		remain := int(time.Until(p.ExpiresAt).Seconds())
 		if remain < 1 {
 			remain = 1
 		}
@@ -127,7 +132,8 @@ func BuildAccessReplyAttrs(durationSec int, rateLimit string, dataBytes *int64, 
 			durationSec = remain
 		}
 	}
-	rate := NormalizeMikrotikRate(rateLimit)
+	rate := NormalizeMikrotikRate(p.RateLimit)
+	sharedUsers := p.SharedUsers
 	if sharedUsers < 1 {
 		sharedUsers = 1
 	}
@@ -137,7 +143,10 @@ func BuildAccessReplyAttrs(durationSec int, rateLimit string, dataBytes *int64, 
 		{"Idle-Timeout", "1800"},
 		{"Acct-Interim-Interval", "60"},
 		{"Mikrotik-Rate-Limit", rate},
-		{"Mikrotik-Group", "syntropy-1dev"},
+		{"Port-Limit", strconv.Itoa(sharedUsers)},
+	}
+	if sharedUsers == 1 {
+		replies = append(replies, [2]string{"Mikrotik-Group", "syntropy-1dev"})
 	}
 
 	// WISPr bandwidth (bits per second) — many NAS honor these when vendor attr fails
@@ -154,13 +163,23 @@ func BuildAccessReplyAttrs(durationSec int, rateLimit string, dataBytes *int64, 
 		replies = append(replies, [2]string{"WISPr-Bandwidth-Max-Up", strconv.FormatInt(upBits, 10)})
 	}
 
-	if dataBytes != nil && *dataBytes > 0 {
-		// MikroTik total volume (bytes). Also set recv/xmit if huge total.
-		replies = append(replies, [2]string{"Mikrotik-Total-Limit", fmt.Sprintf("%d", *dataBytes)})
+	if p.DataBytes != nil && *p.DataBytes > 0 {
+		n := *p.DataBytes
+		replies = appendByteLimit(replies, "Mikrotik-Total-Limit", n)
+		replies = appendByteLimit(replies, "Mikrotik-Recv-Limit", n)
+		replies = appendByteLimit(replies, "Mikrotik-Xmit-Limit", n)
 	}
 
-	_ = sharedUsers // enforced via radcheck Simultaneous-Use, not radreply
 	return replies
+}
+
+func appendByteLimit(dst [][2]string, name string, n int64) [][2]string {
+	lo, hi := SplitOctetsGigawords(n)
+	dst = append(dst, [2]string{name, strconv.FormatUint(uint64(lo), 10)})
+	if hi > 0 {
+		dst = append(dst, [2]string{name + "-Gigawords", strconv.FormatUint(uint64(hi), 10)})
+	}
+	return dst
 }
 
 // BuildExpirationCheck returns radcheck Expiration so FreeRADIUS rejects after wall-clock end.

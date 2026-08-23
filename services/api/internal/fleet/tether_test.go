@@ -16,17 +16,20 @@ func TestWriteSingleDeviceEnforcement(t *testing.T) {
 		"out-interface=bridge-syntropy-hs",
 		"syntropy-tether-ttl63",
 		"syntropy-tether-ttl127",
-		"syntropy-tether-ttl64",
-		"ttl=64",
+		"syntropy-tether-ttl254",
+		"ttl=equal:254",
 		"syntropy-tether-drop",
 		"in-interface=bridge-syntropy-hs",
 		"syntropy-tether6-hl1",
-		"shared-users=1",
+		"shared-users=unlimited",
 		"addresses-per-mac=1",
 	} {
 		if !strings.Contains(rsc, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	if strings.Contains(rsc, "ttl=64 ") || strings.Contains(rsc, "syntropy-tether-ttl64") {
+		t.Fatal("must not drop native un-tethered ttl=64 packets")
 	}
 }
 

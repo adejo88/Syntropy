@@ -21,6 +21,7 @@ type InitRequest struct {
 	WebhookURL   string // server-to-server notify (OPay callbackUrl)
 	CustomerName string
 	Phone        string
+	Description  string // customer-facing narration, e.g. "WiFi access — Daily"
 	Metadata     map[string]any
 	// Monnify
 	ContractCode string

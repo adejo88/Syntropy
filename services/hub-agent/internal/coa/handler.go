@@ -1,6 +1,7 @@
 package coa
 
 import (
+	"crypto/hmac"
 	"crypto/md5"
 	"crypto/rand"
 	"encoding/binary"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -129,7 +131,65 @@ func sendCoA(host string, port int, secret, username, acctSessionID, nasIdent st
 }
 
 func sendRADIUS(pktCode byte, host string, port int, secret, username, acctSessionID, nasIdent string, extra map[string]string) (code, message string, err error) {
-	attrs := make([]byte, 0, 128)
+	buf := buildPacket(pktCode, secret, username, acctSessionID, nasIdent, extra)
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	conn, err := net.DialTimeout("udp", addr, 3*time.Second)
+	if err != nil {
+		return "COA_DIAL", "udp dial failed", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+	if _, err := conn.Write(buf); err != nil {
+		return "COA_WRITE", "udp write failed", err
+	}
+	resp := make([]byte, 4096)
+	n, err := conn.Read(resp)
+	if err != nil {
+		return "COA_TIMEOUT", "no RADIUS ACK (NAS may apply on next interim)", err
+	}
+	if n < 20 {
+		return "COA_SHORT", "short response", fmt.Errorf("len=%d", n)
+	}
+	if c, ok := mapCode(resp[0]); ok {
+		if strings.HasSuffix(c, "-NAK") {
+			return c, "NAS rejected " + c, fmt.Errorf("nak")
+		}
+		return c, replyMessage(c), nil
+	}
+	return fmt.Sprintf("CODE_%d", resp[0]), "unexpected RADIUS code", nil
+}
+
+func replyMessage(code string) string {
+	switch code {
+	case "Disconnect-ACK":
+		return "session disconnected"
+	case "CoA-ACK":
+		return "authorization updated"
+	default:
+		return code
+	}
+}
+
+func mapCode(b byte) (string, bool) {
+	switch b {
+	case 41:
+		return "Disconnect-ACK", true
+	case 42:
+		return "Disconnect-NAK", true
+	case 44:
+		return "CoA-ACK", true
+	case 45:
+		return "CoA-NAK", true
+	default:
+		return "", false
+	}
+}
+
+// buildPacket constructs an RFC 5176 Disconnect/CoA request with
+// Message-Authenticator (attr 80). Request Authenticator is MD5 over the
+// packet with a zero authenticator field plus the shared secret.
+func buildPacket(pktCode byte, secret, username, acctSessionID, nasIdent string, extra map[string]string) []byte {
+	attrs := make([]byte, 0, 160)
 	if username != "" {
 		attrs = append(attrs, encodeAttr(1, []byte(username))...)
 	}
@@ -156,6 +216,7 @@ func sendRADIUS(pktCode byte, host string, port int, secret, username, acctSessi
 	ts := make([]byte, 4)
 	binary.BigEndian.PutUint32(ts, uint32(time.Now().Unix()))
 	attrs = append(attrs, encodeAttr(55, ts)...)
+	attrs = append(attrs, encodeAttr(80, make([]byte, 16))...)
 
 	var idByte [1]byte
 	_, _ = rand.Read(idByte[:])
@@ -167,41 +228,39 @@ func sendRADIUS(pktCode byte, host string, port int, secret, username, acctSessi
 	binary.BigEndian.PutUint16(buf[2:4], uint16(length))
 	copy(buf[20:], attrs)
 
+	mac := hmac.New(md5.New, []byte(secret))
+	mac.Write(buf)
+	sum := mac.Sum(nil)
+	copy(buf[length-16:], sum)
+
 	h := md5.New()
 	h.Write(buf)
 	h.Write([]byte(secret))
 	copy(buf[4:20], h.Sum(nil))
+	return buf
+}
 
-	addr := fmt.Sprintf("%s:%d", host, port)
-	conn, err := net.DialTimeout("udp", addr, 3*time.Second)
-	if err != nil {
-		return "COA_DIAL", "udp dial failed", err
+func hasAttr(pkt []byte, typ byte) bool {
+	return attrValue(pkt, typ) != nil
+}
+
+func attrValue(pkt []byte, typ byte) []byte {
+	if len(pkt) < 20 {
+		return nil
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
-	if _, err := conn.Write(buf); err != nil {
-		return "COA_WRITE", "udp write failed", err
+	i := 20
+	for i+2 <= len(pkt) {
+		t := pkt[i]
+		l := int(pkt[i+1])
+		if l < 2 || i+l > len(pkt) {
+			return nil
+		}
+		if t == typ {
+			return pkt[i+2 : i+l]
+		}
+		i += l
 	}
-	resp := make([]byte, 4096)
-	n, err := conn.Read(resp)
-	if err != nil {
-		return "COA_TIMEOUT", "no RADIUS ACK (NAS may apply on next interim)", err
-	}
-	if n < 20 {
-		return "COA_SHORT", "short response", fmt.Errorf("len=%d", n)
-	}
-	switch resp[0] {
-	case 41:
-		return "Disconnect-ACK", "session disconnected", nil
-	case 42:
-		return "Disconnect-NAK", "NAS rejected disconnect", fmt.Errorf("nak")
-	case 44:
-		return "CoA-ACK", "authorization updated", nil
-	case 45:
-		return "CoA-NAK", "NAS rejected CoA", fmt.Errorf("nak")
-	default:
-		return fmt.Sprintf("CODE_%d", resp[0]), "unexpected RADIUS code", nil
-	}
+	return nil
 }
 
 func encodeAttr(typ byte, val []byte) []byte {

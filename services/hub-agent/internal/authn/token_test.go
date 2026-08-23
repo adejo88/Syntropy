@@ -23,6 +23,21 @@ func TestTokenForbidden(t *testing.T) {
 	}
 }
 
+func TestInsecureLabForbidden(t *testing.T) {
+	if InsecureLabForbidden(false, "production") {
+		t.Fatal("lab mode off is always allowed")
+	}
+	if !InsecureLabForbidden(true, "production") {
+		t.Fatal("INSECURE_LAB must not run as production")
+	}
+	if !InsecureLabForbidden(true, "") {
+		t.Fatal("INSECURE_LAB requires explicit SYNTROPY_ENV=lab")
+	}
+	if InsecureLabForbidden(true, "lab") {
+		t.Fatal("explicit lab env may use INSECURE_LAB")
+	}
+}
+
 func TestTokenMatch(t *testing.T) {
 	if TokenMatch("abc", "") {
 		t.Fatal("empty want must not match")

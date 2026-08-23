@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/audit"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
+	"github.com/salanium/syntropy/services/api/internal/customers"
 	"github.com/salanium/syntropy/services/api/internal/docsapi"
 	"github.com/salanium/syntropy/services/api/internal/entitlements"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
@@ -129,8 +132,10 @@ func main() {
 	graceSvc := grace.NewService(pool)
 	restoreSvc := restore.NewService(pool)
 	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
-	agentSvc := agents.NewService(pool, tokenSvc).WithKMS(kmsProvider).WithProvisioner(prov)
+	agentSvc := agents.NewService(pool, tokenSvc).WithKMS(kmsProvider).WithProvisioner(prov).WithRestore(restoreSvc)
 	paySvc = paySvc.WithVouchers(agentSvc)
+	custSvc := customers.NewService(pool)
+	paySvc = paySvc.WithCustomers(custSvc)
 	reportSvc := reports.NewService(pool)
 	entSvc := entitlements.NewService(pool)
 	radiusOpsSvc := radiusops.NewService(pool)
@@ -141,6 +146,7 @@ func main() {
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
 	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc)
+	captiveH := portal.NewCaptiveHandler(fleetSvc, pkgSvc, portal.NewPGSessions(pool), cfg.PublicPortalBase)
 	whH := webhooks.NewHandler(pool, paySvc, credSvc).WithGateways(gwReg)
 	payAdminH := payments.NewAdminHandler(paySvc)
 	auditH := audit.NewHandler(pool)
@@ -149,6 +155,7 @@ func main() {
 	sessionSvc := sessions.NewService(pool)
 	sessionH := sessions.NewHandler(sessionSvc)
 	entH := entitlements.NewHandler(entSvc)
+	custH := customers.NewHandler(custSvc)
 	radiusOpsH := radiusops.NewHandler(radiusOpsSvc)
 	healthH := health.NewHandler(pool)
 	docsH := docsapi.NewHandler()
@@ -185,13 +192,17 @@ func main() {
 		r.Post("/auth/refresh", authH.Refresh)
 		r.With(middleware.Authenticate(tokenSvc)).Post("/auth/logout", authH.Logout)
 
+		r.Get("/public/sites/{siteId}/media/{kind}", fleetH.GetPublicSiteMedia)
 		r.Get("/portal/{routerSlug}/packages", portalH.ListPackages)
 		r.Get("/portal/{routerSlug}/payment-methods", portalH.ListPaymentMethods)
+		// RFC 8908 captive portal state (RFC 8910 DHCPv4 Option 114 discovery target)
+		r.Get("/captive/{routerSlug}", captiveH.State)
 		r.Post("/portal/intents", portalH.CreateIntent)
 		r.Get("/portal/intents/{intentId}", portalH.GetIntent)
 		r.Post("/portal/intents/{intentId}/confirm", portalH.ConfirmIntent)
 		r.Post("/portal/intents/{intentId}/grace", portalH.StartGrace)
 		r.Post("/portal/restore", portalH.Restore)
+		r.Post("/portal/restore/rotate", portalH.RestoreRotate)
 		r.Post("/portal/redeem", agentH.Redeem)
 		revealRL := ratelimit.New(20, time.Minute)
 		r.Get("/portal/entitlements/{entitlementId}/hotspot_login", func(w http.ResponseWriter, req *http.Request) {
@@ -202,6 +213,32 @@ func main() {
 			id, err := uuid.Parse(chi.URLParam(req, "entitlementId"))
 			if err != nil {
 				httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid id")
+				return
+			}
+			proof := strings.TrimSpace(req.Header.Get("X-Proof-Code"))
+			if proof == "" {
+				proof = strings.TrimSpace(req.URL.Query().Get("proof_code"))
+			}
+			if proof != "" {
+				if !radiuswriter.VoucherProofOK(req.Context(), pool, id, proof) {
+					httpx.WriteError(w, http.StatusUnauthorized, "PROOF_INVALID", "Could not restore that session.")
+					return
+				}
+				sess, err := restoreSvc.LoadSession(req.Context(), id)
+				if err != nil {
+					if errors.Is(err, restore.ErrExpired) {
+						httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
+						return
+					}
+					httpx.WriteError(w, http.StatusNotFound, "ENT_NOT_FOUND", "entitlement or credentials not ready")
+					return
+				}
+				httpx.WriteJSON(w, http.StatusOK, map[string]any{
+					"entitlement_id":         id,
+					"hotspot_login_revealed": false,
+					"restored":               true,
+					"hotspot_login":          map[string]string{"username": sess.Username, "password": sess.Password},
+				})
 				return
 			}
 			tok := req.Header.Get("X-Handoff-Token")
@@ -331,14 +368,17 @@ func main() {
 			r.Post("/sites", fleetH.CreateSite)
 			r.Get("/sites/{siteId}", fleetH.GetSite)
 			r.Put("/sites/{siteId}/branding", fleetH.PutSiteBranding)
+			r.Post("/sites/{siteId}/media/{kind}", fleetH.PutSiteMedia)
 			r.Get("/routers", fleetH.ListRouters)
 			r.Post("/routers", fleetH.CreateRouter)
 			r.Get("/routers/{routerId}", fleetH.GetRouter)
 			r.Patch("/routers/{routerId}", fleetH.PatchRouter)
+			r.Delete("/routers/{routerId}", fleetH.DeleteRouter)
 			r.Post("/routers/{routerId}/bootstrap", fleetH.Bootstrap)
 			r.Get("/routers/{routerId}/status", fleetH.GetRouterStatus)
 			r.Get("/routers/{routerId}/metrics-enable-rsc", fleetH.MetricsEnableScript)
 			r.Get("/routers/{routerId}/tether-enable-rsc", fleetH.TetherEnableScript)
+			r.Get("/routers/{routerId}/reboot-rsc", fleetH.RebootScript)
 			r.Get("/routers/{routerId}/setup-state", fleetH.GetSetupState)
 			r.Get("/routers/{routerId}/interfaces", fleetH.ListInterfaces)
 			r.Post("/routers/{routerId}/network-config", fleetH.ApplyNetworkConfig)
@@ -353,6 +393,14 @@ func main() {
 
 			r.Get("/sessions", sessionH.List)
 			r.Post("/sessions/{entitlementId}/kick", sessionH.Kick)
+
+			r.Get("/customers", custH.List)
+			r.Post("/customers", custH.Create)
+			r.Get("/customers/{customerId}", custH.Get)
+			r.Patch("/customers/{customerId}", custH.Patch)
+			r.Get("/customers/{customerId}/entitlements", custH.Entitlements)
+			r.Post("/customers/{customerId}/export", custH.Export)
+			r.Post("/customers/{customerId}/erase", custH.Erase)
 
 			r.Get("/entitlements", entH.List)
 			r.Post("/entitlements/grant", entH.ManualGrant)
@@ -371,7 +419,10 @@ func main() {
 			r.Post("/agents", agentH.Create)
 			r.Post("/agents/{agentId}/wallet/topup", agentH.TopUp)
 			r.Post("/vouchers/batches", agentH.IssueOrgVouchers)
+			r.Post("/vouchers/special", agentH.IssueSpecial)
 			r.Get("/vouchers", agentH.ListVouchers)
+			r.Get("/vouchers/{voucherId}", agentH.GetVoucher)
+			r.Post("/vouchers/{voucherId}/void", agentH.VoidVoucher)
 			r.Get("/voucher-batches/{batchId}/print", agentH.PrintBatch)
 
 			r.Get("/expenses", reportH.ListExpenses)

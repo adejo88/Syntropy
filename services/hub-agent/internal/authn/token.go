@@ -34,6 +34,14 @@ func IsPlaceholderToken(token string) bool {
 		strings.Contains(s, "changeme")
 }
 
+// InsecureLabForbidden is true when INSECURE_LAB=1 is set outside SYNTROPY_ENV=lab.
+func InsecureLabForbidden(insecureLab bool, env string) bool {
+	if !insecureLab {
+		return false
+	}
+	return strings.ToLower(strings.TrimSpace(env)) != "lab"
+}
+
 // TokenMatch is a constant-time compare. Empty want never matches.
 func TokenMatch(got, want string) bool {
 	if want == "" {

@@ -2,6 +2,7 @@ package radiuswriter
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -26,7 +27,10 @@ func TestNormalizeMikrotikRate(t *testing.T) {
 func TestBuildAccessReplyAttrs(t *testing.T) {
 	data := int64(2 * 1024 * 1024 * 1024)
 	exp := time.Now().UTC().Add(30 * time.Minute)
-	attrs := BuildAccessReplyAttrs(3600, "5/2", &data, 1, exp)
+	attrs := BuildAccessReplyAttrs(AccessPolicy{
+		DurationSec: 3600, RateLimit: "5/2", DataBytes: &data,
+		SharedUsers: 1, ExpiresAt: exp,
+	})
 	m := map[string]string{}
 	for _, a := range attrs {
 		m[a[0]] = a[1]
@@ -41,6 +45,9 @@ func TestBuildAccessReplyAttrs(t *testing.T) {
 	}
 	if m["Mikrotik-Total-Limit"] != "2147483648" {
 		t.Fatalf("total limit %q", m["Mikrotik-Total-Limit"])
+	}
+	if m["Mikrotik-Recv-Limit"] != "2147483648" || m["Mikrotik-Xmit-Limit"] != "2147483648" {
+		t.Fatalf("recv/xmit %q/%q", m["Mikrotik-Recv-Limit"], m["Mikrotik-Xmit-Limit"])
 	}
 	if m["WISPr-Bandwidth-Max-Down"] == "" || m["WISPr-Bandwidth-Max-Up"] == "" {
 		t.Fatal("expected WISPr bandwidth attrs")
@@ -61,7 +68,9 @@ func TestBuildAccessReplyAttrs(t *testing.T) {
 
 func TestBuildAccessReplyAttrsExpiredDoesNotGrantMinute(t *testing.T) {
 	exp := time.Now().UTC().Add(-time.Minute)
-	attrs := BuildAccessReplyAttrs(3600, "1M/1M", nil, 1, exp)
+	attrs := BuildAccessReplyAttrs(AccessPolicy{
+		DurationSec: 3600, RateLimit: "1M/1M", SharedUsers: 1, ExpiresAt: exp,
+	})
 	m := map[string]string{}
 	for _, a := range attrs {
 		m[a[0]] = a[1]
@@ -69,6 +78,57 @@ func TestBuildAccessReplyAttrsExpiredDoesNotGrantMinute(t *testing.T) {
 	sec, _ := strconv.Atoi(m["Session-Timeout"])
 	if sec > 5 {
 		t.Fatalf("expired entitlement must not be floored to 60s, got %d", sec)
+	}
+}
+
+func TestBuildAccessReplyAttrsGigawordsAndRecvXmit(t *testing.T) {
+	data := int64(5 << 30) // 5 GiB
+	attrs := BuildAccessReplyAttrs(AccessPolicy{
+		DurationSec: 1800,
+		RateLimit:   "5/10",
+		DataBytes:   &data,
+		SharedUsers: 1,
+		ExpiresAt:   time.Now().UTC().Add(30 * time.Minute),
+	})
+	m := map[string]string{}
+	for _, a := range attrs {
+		m[a[0]] = a[1]
+	}
+	if m["Mikrotik-Rate-Limit"] != "5M/10M" {
+		t.Fatalf("rate %q", m["Mikrotik-Rate-Limit"])
+	}
+	if m["Session-Timeout"] == "" {
+		t.Fatal("Session-Timeout required for hotspot forwarding")
+	}
+	if m["Mikrotik-Total-Limit"] != "1073741824" { // 5GiB low 32 = 1GiB
+		t.Fatalf("total lo %q", m["Mikrotik-Total-Limit"])
+	}
+	if m["Mikrotik-Total-Limit-Gigawords"] != "1" {
+		t.Fatalf("total hi %q", m["Mikrotik-Total-Limit-Gigawords"])
+	}
+	if m["Mikrotik-Recv-Limit"] != m["Mikrotik-Total-Limit"] || m["Mikrotik-Xmit-Limit"] != m["Mikrotik-Total-Limit"] {
+		t.Fatal("recv/xmit must equal combined cap, not a 50/50 split")
+	}
+	if m["Mikrotik-Recv-Limit-Gigawords"] != "1" || m["Mikrotik-Xmit-Limit-Gigawords"] != "1" {
+		t.Fatal("recv/xmit gigawords")
+	}
+	for _, a := range attrs {
+		if strings.HasPrefix(a[0], "Aruba-") {
+			t.Fatalf("aruba attr leaked: %s", a[0])
+		}
+	}
+}
+
+func TestBuildAccessReplyAttrsOmitsZeroGigawords(t *testing.T) {
+	data := int64(1024)
+	attrs := BuildAccessReplyAttrs(AccessPolicy{
+		DurationSec: 60, RateLimit: "1M/1M", DataBytes: &data,
+		ExpiresAt: time.Now().UTC().Add(time.Minute),
+	})
+	for _, a := range attrs {
+		if strings.Contains(a[0], "Gigawords") {
+			t.Fatalf("unexpected %s=%s", a[0], a[1])
+		}
 	}
 }
 
