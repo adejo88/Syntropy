@@ -150,6 +150,7 @@ func main() {
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
 	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc)
+	captiveH := portal.NewCaptiveHandler(fleetSvc, pkgSvc, portal.NewPGSessions(pool), cfg.PublicPortalBase)
 	whH := webhooks.NewHandler(pool, paySvc, credSvc).WithGateways(gwReg)
 	payAdminH := payments.NewAdminHandler(paySvc)
 	auditH := audit.NewHandler(pool)
@@ -194,6 +195,9 @@ func main() {
 		r.With(middleware.Authenticate(tokenSvc)).Post("/auth/logout", authH.Logout)
 
 		r.Get("/public/sites/{siteId}/media/{kind}", fleetH.GetPublicSiteMedia)
+		r.Get("/captive/{routerSlug}", captiveH.State)
+		r.Get("/captive/{routerSlug}/stats", captiveH.SessionStats)
+		r.Get("/portal/{routerSlug}/session/stats", captiveH.SessionStats)
 		r.Get("/portal/{routerSlug}/packages", portalH.ListPackages)
 		r.Get("/portal/{routerSlug}/payment-methods", portalH.ListPaymentMethods)
 		r.Post("/portal/intents", portalH.CreateIntent)

@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import {
+  Activity,
   AlertCircle,
   ChevronDown,
   CreditCard,
@@ -355,15 +357,29 @@ export default function PortalPackagesPage() {
       showNdpaBadge={branding?.show_ndpa_badge !== false}
     >
       <div className="space-y-4">
-        {/* RFC 8908 seamless-return banner (display only) */}
+        {/* RFC 8908 seamless-return banner with link to stats */}
         {!access && captive?.captive === false && (
           <div
-            className="flex items-start gap-3 rounded-2xl border bg-white/80 p-4 text-xs font-semibold text-slate-900 shadow-xs sm:text-sm"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border bg-white/90 p-4 text-xs font-semibold text-slate-900 shadow-xs sm:text-sm"
             style={{ borderColor: `${accent}66` }}
             data-testid="captive-state-banner"
           >
-            <Wifi className="mt-0.5 size-4 shrink-0" style={{ color: accent }} />
-            <span>{captiveBannerText(captive)}</span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="relative flex size-2 shrink-0">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
+              </span>
+              <span className="truncate">{captiveBannerText(captive)}</span>
+            </div>
+
+            <Link
+              href={`/p/${slug}/stats${typeof window !== "undefined" ? window.location.search : ""}`}
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold text-white shadow-2xs transition-all active:scale-95 shrink-0"
+              style={{ backgroundColor: accent }}
+            >
+              <Activity className="size-3.5" />
+              <span>View Data Stats</span>
+            </Link>
           </div>
         )}
 

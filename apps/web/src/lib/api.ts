@@ -557,6 +557,36 @@ export async function fetchPaymentMethods(
 
 export type { CaptiveState };
 
+export type SessionStats = {
+  connected: boolean;
+  status?: "active" | "grace" | "expired" | "revoked" | string;
+  plan_name?: string;
+  service_type?: string;
+  rate_limit?: string;
+  source?: string;
+  starts_at?: string;
+  expires_at?: string;
+  seconds_remaining?: number;
+  seconds_total?: number;
+  bytes_used?: number;
+  bytes_limit?: number | null;
+  bytes_remaining?: number | null;
+  fup_rate_limit?: string | null;
+  fup_active?: boolean;
+  mac_address?: string;
+  framed_ip?: string;
+  radius_username?: string;
+  can_extend_session?: boolean;
+  shared_users?: number;
+  session_time_sec?: number | null;
+  input_octets?: number | null;
+  output_octets?: number | null;
+  total_octets?: number;
+  online?: boolean;
+  router_name?: string;
+  site_name?: string;
+};
+
 /**
  * RFC 8908 captive portal state for a router portal. The optional mac
  * identifies this device — the API cannot see client IPs through the NAT'd
@@ -567,6 +597,26 @@ export async function fetchCaptiveState(
   mac?: string,
 ): Promise<CaptiveState> {
   return getCaptiveState(captiveStateUrl(apiBase(), slug, mac));
+}
+
+/**
+ * Rich live session stats for connected users (data quota, countdown, active bandwidth).
+ */
+export async function fetchSessionStats(
+  slug: string,
+  opts?: { mac?: string; token?: string },
+): Promise<SessionStats> {
+  const q = new URLSearchParams();
+  if (opts?.mac) q.set("mac", opts.mac);
+  if (opts?.token) q.set("token", opts.token);
+  const qs = q.toString() ? `?${q.toString()}` : "";
+  const res = await fetch(`${apiBase()}/v1/portal/${encodeURIComponent(slug)}/session/stats${qs}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(`stats ${res.status}`);
+  }
+  return res.json();
 }
 
 export async function createIntent(body: {
@@ -738,6 +788,35 @@ export function formatDuration(sec: number): string {
   if (sec < 3600) return `${Math.round(sec / 60)}m`;
   if (sec < 86400) return `${Math.round(sec / 3600)}h`;
   return `${Math.round(sec / 86400)}d`;
+}
+
+export function formatDurationDetailed(sec: number): string {
+  if (sec <= 0) return "0s";
+  const days = Math.floor(sec / 86400);
+  const hours = Math.floor((sec % 86400) / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const secs = Math.floor(sec % 60);
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (mins > 0) parts.push(`${mins}m`);
+  if (secs > 0 && days === 0) parts.push(`${secs}s`);
+  return parts.slice(0, 2).join(" ") || `${secs}s`;
+}
+
+export function formatTimeComponents(sec: number): {
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+} {
+  const total = Math.max(0, Math.floor(sec));
+  return {
+    days: Math.floor(total / 86400),
+    hours: Math.floor((total % 86400) / 3600),
+    minutes: Math.floor((total % 3600) / 60),
+    seconds: Math.floor(total % 60),
+  };
 }
 
 export function formatBytes(bytes: number | null | undefined): string {

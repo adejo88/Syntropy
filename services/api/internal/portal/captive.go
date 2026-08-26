@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/acctsync"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
@@ -44,17 +45,48 @@ type CaptiveSession struct {
 	BytesLimit    *int64 // nil = unlimited
 }
 
+// DetailedSession has comprehensive stats for an active entitlement.
+type DetailedSession struct {
+	EntitlementID  uuid.UUID  `json:"entitlement_id"`
+	Status         string     `json:"status"`
+	Source         string     `json:"source,omitempty"`
+	ServiceType    string     `json:"service_type"`
+	PlanName       string     `json:"plan_name,omitempty"`
+	RateLimit      string     `json:"rate_limit,omitempty"`
+	StartsAt       time.Time  `json:"starts_at"`
+	ExpiresAt      time.Time  `json:"expires_at"`
+	DurationSec    int64      `json:"duration_sec,omitempty"`
+	BytesUsed      int64      `json:"bytes_used"`
+	BytesLimit     *int64     `json:"bytes_limit,omitempty"`
+	FupRateLimit   *string    `json:"fup_rate_limit,omitempty"`
+	FupThreshold   *int64     `json:"fup_threshold_bytes,omitempty"`
+	SharedUsers    int        `json:"shared_users"`
+	MacAddress     string     `json:"mac_address,omitempty"`
+	FramedIP       string     `json:"framed_ip,omitempty"`
+	RadiusUsername string     `json:"radius_username,omitempty"`
+	NasIdentifier  string     `json:"nas_identifier,omitempty"`
+	RouterName     string     `json:"router_name,omitempty"`
+	SiteName       string     `json:"site_name,omitempty"`
+	SessionTimeSec *int64     `json:"session_time_sec,omitempty"`
+	InputOctets    *int64     `json:"input_octets,omitempty"`
+	OutputOctets   *int64     `json:"output_octets,omitempty"`
+	AcctStartTime  *time.Time `json:"acct_start_time,omitempty"`
+	Online         bool       `json:"online"`
+}
+
 // SessionLookup finds entitlement candidates for a normalized device MAC.
 type SessionLookup interface {
 	ByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac string) ([]CaptiveSession, error)
 	// ByIP finds candidates by the client's hotspot-side IP (radacct framedipaddress).
 	// Used as fallback when RFC 8910 Option 114 probes arrive without ?mac=.
 	ByIP(ctx context.Context, orgID, routerID uuid.UUID, ip string) ([]CaptiveSession, error)
+	DetailedByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac string) (*DetailedSession, error)
+	DetailedByIP(ctx context.Context, orgID, routerID uuid.UUID, ip string) (*DetailedSession, error)
+	DetailedByToken(ctx context.Context, orgID, routerID uuid.UUID, token string) (*DetailedSession, error)
 }
 
-// CaptiveHandler serves GET /v1/captive/{routerSlug} (RFC 8908 state document).
-// Reachable pre-auth through the walled garden; devices are identified by an
-// explicit ?mac= because client traffic is NAT'd by the MikroTik upstream.
+// CaptiveHandler serves GET /v1/captive/{routerSlug} (RFC 8908 state document)
+// and GET /v1/portal/{routerSlug}/session/stats (User session statistics).
 type CaptiveHandler struct {
 	routers    RouterResolver
 	pkgs       PackageLister
@@ -137,6 +169,161 @@ func (s *PGSessions) ByIP(ctx context.Context, orgID, routerID uuid.UUID, ip str
 		out = append(out, cs)
 	}
 	return out, rows.Err()
+}
+
+const detailedSessionSelect = `
+	SELECT
+		e.id,
+		e.status,
+		e.source,
+		e.service_type,
+		COALESCE(e.package_snapshot->>'name', ''),
+		COALESCE(e.package_snapshot->>'rate_limit', ''),
+		e.starts_at,
+		e.expires_at,
+		COALESCE((e.package_snapshot->>'duration_sec')::bigint, 0),
+		GREATEST(e.bytes_used, COALESCE(ra.acctinputoctets,0) + COALESCE(ra.acctoutputoctets,0)),
+		e.bytes_limit,
+		e.package_snapshot->>'fup_rate_limit',
+		(e.package_snapshot->>'fup_threshold_bytes')::bigint,
+		COALESCE((e.package_snapshot->>'shared_users')::int, 1),
+		COALESCE(sb.mac_address::text, ra.callingstationid, ''),
+		COALESCE(sb.framed_ip::text, ra.framedipaddress::text, ''),
+		COALESCE(sb.radius_username, COALESCE(e.pppoe_username, '')),
+		COALESCE(sb.nas_identifier, ''),
+		COALESCE(r.name, ''),
+		COALESCE(si.name, ''),
+		ra.acctsessiontime,
+		ra.acctinputoctets,
+		ra.acctoutputoctets,
+		ra.acctstarttime,
+		(ra.radacctid IS NOT NULL) AS online
+	FROM entitlements e
+	LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+	LEFT JOIN routers r ON r.id = COALESCE(sb.nas_id, e.router_id)
+	LEFT JOIN sites si ON si.id = COALESCE(e.site_id, r.site_id)
+	LEFT JOIN LATERAL (
+		SELECT radacctid, acctsessionid, acctsessiontime, acctinputoctets, acctoutputoctets,
+		       framedipaddress, callingstationid, acctstarttime
+		FROM radacct
+		WHERE username = COALESCE(NULLIF(sb.radius_username,''), NULLIF(e.pppoe_username,''), '')
+		  AND acctstoptime IS NULL
+		ORDER BY acctstarttime DESC NULLS LAST
+		LIMIT 1
+	) ra ON true
+`
+
+func scanDetailedSession(row pgx.Row) (*DetailedSession, error) {
+	var ds DetailedSession
+	var pkgName, rateLimit, mac, framedIP, radUser, nasID, routerName, siteName string
+	var fupRate *string
+	var fupThresh *int64
+	var sharedUsers int
+	var durSec int64
+	var online bool
+
+	err := row.Scan(
+		&ds.EntitlementID,
+		&ds.Status,
+		&ds.Source,
+		&ds.ServiceType,
+		&pkgName,
+		&rateLimit,
+		&ds.StartsAt,
+		&ds.ExpiresAt,
+		&durSec,
+		&ds.BytesUsed,
+		&ds.BytesLimit,
+		&fupRate,
+		&fupThresh,
+		&sharedUsers,
+		&mac,
+		&framedIP,
+		&radUser,
+		&nasID,
+		&routerName,
+		&siteName,
+		&ds.SessionTimeSec,
+		&ds.InputOctets,
+		&ds.OutputOctets,
+		&ds.AcctStartTime,
+		&online,
+	)
+	if err != nil {
+		return nil, err
+	}
+	ds.PlanName = pkgName
+	ds.RateLimit = rateLimit
+	ds.DurationSec = durSec
+	ds.FupRateLimit = fupRate
+	ds.FupThreshold = fupThresh
+	ds.SharedUsers = sharedUsers
+	ds.MacAddress = mac
+	ds.FramedIP = framedIP
+	ds.RadiusUsername = radUser
+	ds.NasIdentifier = nasID
+	ds.RouterName = routerName
+	ds.SiteName = siteName
+	ds.Online = online
+	return &ds, nil
+}
+
+// DetailedByMAC returns detailed session for a device MAC.
+func (s *PGSessions) DetailedByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac string) (*DetailedSession, error) {
+	query := detailedSessionSelect + `
+		WHERE e.org_id = $1
+		  AND (sb.mac_address = $2::macaddr OR ra.callingstationid = $2)
+		  AND e.status IN ('active', 'grace')
+		ORDER BY e.expires_at DESC
+		LIMIT 1
+	`
+	row := s.pool.QueryRow(ctx, query, orgID, mac)
+	ds, err := scanDetailedSession(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return ds, err
+}
+
+// DetailedByIP returns detailed session matched by IP.
+func (s *PGSessions) DetailedByIP(ctx context.Context, orgID, routerID uuid.UUID, ip string) (*DetailedSession, error) {
+	if ip == "" {
+		return nil, nil
+	}
+	query := detailedSessionSelect + `
+		WHERE e.org_id = $1
+		  AND (ra.framedipaddress = $2::inet OR sb.framed_ip = $2::inet)
+		  AND e.status IN ('active', 'grace')
+		ORDER BY e.expires_at DESC
+		LIMIT 1
+	`
+	row := s.pool.QueryRow(ctx, query, orgID, ip)
+	ds, err := scanDetailedSession(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return ds, err
+}
+
+// DetailedByToken returns detailed session matched by restore token.
+func (s *PGSessions) DetailedByToken(ctx context.Context, orgID, routerID uuid.UUID, token string) (*DetailedSession, error) {
+	if token == "" {
+		return nil, nil
+	}
+	sum := sha256.Sum256([]byte(token))
+	query := detailedSessionSelect + `
+		WHERE e.org_id = $1
+		  AND e.restore_token_hash = $2
+		  AND e.status IN ('active', 'grace')
+		ORDER BY e.expires_at DESC
+		LIMIT 1
+	`
+	row := s.pool.QueryRow(ctx, query, orgID, sum[:])
+	ds, err := scanDetailedSession(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return ds, err
 }
 
 // captiveResponse uses exact RFC 8908 field names.
@@ -340,3 +527,193 @@ func normalizeMAC(raw string) (string, error) {
 	}
 	return strings.Join(parts, ":"), nil
 }
+
+// SessionStatsResponse is the rich status document for user session dashboards.
+type SessionStatsResponse struct {
+	Connected        bool       `json:"connected"`
+	Status           string     `json:"status,omitempty"`
+	PlanName         string     `json:"plan_name,omitempty"`
+	ServiceType      string     `json:"service_type,omitempty"`
+	RateLimit        string     `json:"rate_limit,omitempty"`
+	Source           string     `json:"source,omitempty"`
+	StartsAt         *time.Time `json:"starts_at,omitempty"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
+	SecondsRemaining *int64     `json:"seconds_remaining,omitempty"`
+	SecondsTotal     *int64     `json:"seconds_total,omitempty"`
+	BytesUsed        int64      `json:"bytes_used"`
+	BytesLimit       *int64     `json:"bytes_limit,omitempty"`
+	BytesRemaining   *int64     `json:"bytes_remaining,omitempty"`
+	FupRateLimit     *string    `json:"fup_rate_limit,omitempty"`
+	FupActive        bool       `json:"fup_active"`
+	MacAddress       string     `json:"mac_address,omitempty"`
+	FramedIP         string     `json:"framed_ip,omitempty"`
+	RadiusUsername   string     `json:"radius_username,omitempty"`
+	CanExtendSession bool       `json:"can_extend_session"`
+	SharedUsers      int        `json:"shared_users,omitempty"`
+	SessionTimeSec   *int64     `json:"session_time_sec,omitempty"`
+	InputOctets      *int64     `json:"input_octets,omitempty"`
+	OutputOctets     *int64     `json:"output_octets,omitempty"`
+	TotalOctets      int64      `json:"total_octets"`
+	Online           bool       `json:"online"`
+	RouterName       string     `json:"router_name,omitempty"`
+	SiteName         string     `json:"site_name,omitempty"`
+}
+
+// SessionStats handles GET /v1/portal/{routerSlug}/session/stats.
+func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
+	slug := chi.URLParam(r, "routerSlug")
+	if !h.rl.allow("stats:" + r.RemoteAddr + ":" + slug) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+		return
+	}
+	rt, _, err := h.routers.ResolveRouterBySlug(r.Context(), slug)
+	if err != nil {
+		if errors.Is(err, fleet.ErrNotFound) {
+			httpx.WriteError(w, http.StatusNotFound, "PORTAL_NOT_FOUND", "Router not found")
+			return
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "lookup failed")
+		return
+	}
+
+	canExtend := true
+	if h.pkgs != nil {
+		items, err := h.pkgs.ListActiveForOrg(r.Context(), rt.OrgID)
+		if err == nil {
+			canExtend = len(items) > 0
+		}
+	}
+
+	now := time.Now().UTC()
+	var ds *DetailedSession
+
+	// 1. Prioritize ?token= if provided (restore token)
+	rawToken := strings.TrimSpace(r.URL.Query().Get("token"))
+	if rawToken != "" && h.sessions != nil {
+		ds, err = h.sessions.DetailedByToken(r.Context(), rt.OrgID, rt.ID, rawToken)
+		if err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "token session lookup failed")
+			return
+		}
+	}
+
+	// 2. Fall back to ?mac=
+	macRaw := strings.TrimSpace(r.URL.Query().Get("mac"))
+	if ds == nil && macRaw != "" && h.sessions != nil {
+		mac, err := normalizeMAC(macRaw)
+		if err == nil {
+			ds, err = h.sessions.DetailedByMAC(r.Context(), rt.OrgID, rt.ID, mac)
+			if err != nil {
+				httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "mac session lookup failed")
+				return
+			}
+		}
+	}
+
+	// 3. Fall back to client IP (RemoteAddr / X-Forwarded-For if available)
+	if ds == nil && h.sessions != nil {
+		clientIP := strings.TrimSpace(r.RemoteAddr)
+		if i := strings.LastIndex(clientIP, ":"); i > 0 {
+			clientIP = clientIP[:i]
+		}
+		clientIP = strings.Trim(clientIP, "[]")
+		if clientIP != "" {
+			ds, _ = h.sessions.DetailedByIP(r.Context(), rt.OrgID, rt.ID, clientIP)
+		}
+	}
+
+	// If no session found or session is not valid
+	if ds == nil || !detailedSessionValid(ds, now) {
+		w.Header().Set("Cache-Control", "no-store")
+		httpx.WriteJSON(w, http.StatusOK, SessionStatsResponse{
+			Connected:        false,
+			CanExtendSession: canExtend,
+		})
+		return
+	}
+
+	// Compute stats
+	secsRemaining := int64(ds.ExpiresAt.Sub(now).Seconds())
+	if secsRemaining < 0 {
+		secsRemaining = 0
+	}
+
+	var bytesRemaining *int64
+	if ds.BytesLimit != nil {
+		rem := *ds.BytesLimit - ds.BytesUsed
+		if rem < 0 {
+			rem = 0
+		}
+		bytesRemaining = &rem
+	}
+
+	fupActive := false
+	if ds.FupThreshold != nil && *ds.FupThreshold > 0 && ds.BytesUsed >= *ds.FupThreshold {
+		fupActive = true
+	}
+
+	var totalOctets int64
+	if ds.InputOctets != nil {
+		totalOctets += *ds.InputOctets
+	}
+	if ds.OutputOctets != nil {
+		totalOctets += *ds.OutputOctets
+	}
+
+	var secTotal *int64
+	if ds.DurationSec > 0 {
+		secTotal = &ds.DurationSec
+	} else if !ds.StartsAt.IsZero() {
+		tot := int64(ds.ExpiresAt.Sub(ds.StartsAt).Seconds())
+		if tot > 0 {
+			secTotal = &tot
+		}
+	}
+
+	resp := SessionStatsResponse{
+		Connected:        true,
+		Status:           ds.Status,
+		PlanName:         ds.PlanName,
+		ServiceType:      ds.ServiceType,
+		RateLimit:        ds.RateLimit,
+		Source:           ds.Source,
+		StartsAt:         &ds.StartsAt,
+		ExpiresAt:        &ds.ExpiresAt,
+		SecondsRemaining: &secsRemaining,
+		SecondsTotal:     secTotal,
+		BytesUsed:        ds.BytesUsed,
+		BytesLimit:       ds.BytesLimit,
+		BytesRemaining:   bytesRemaining,
+		FupRateLimit:     ds.FupRateLimit,
+		FupActive:        fupActive,
+		MacAddress:       ds.MacAddress,
+		FramedIP:         ds.FramedIP,
+		RadiusUsername:   ds.RadiusUsername,
+		CanExtendSession: canExtend,
+		SharedUsers:      ds.SharedUsers,
+		SessionTimeSec:   ds.SessionTimeSec,
+		InputOctets:      ds.InputOctets,
+		OutputOctets:     ds.OutputOctets,
+		TotalOctets:      totalOctets,
+		Online:           ds.Online,
+		RouterName:       ds.RouterName,
+		SiteName:         ds.SiteName,
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func detailedSessionValid(ds *DetailedSession, now time.Time) bool {
+	if ds == nil {
+		return false
+	}
+	if ds.Status != "active" && ds.Status != "grace" {
+		return false
+	}
+	if !ds.ExpiresAt.After(now) {
+		return false
+	}
+	return !acctsync.QuotaExhausted(ds.BytesUsed, ds.BytesLimit)
+}
+

@@ -35,13 +35,18 @@ func (f fakePkgs) ListActiveForOrg(_ context.Context, _ uuid.UUID) ([]packages.P
 }
 
 type fakeSessions struct {
-	cands    []CaptiveSession
-	ipCands  []CaptiveSession
-	err      error
-	gotMac   string
-	gotIP    string
-	called   int
-	ipCalled int
+	cands         []CaptiveSession
+	ipCands       []CaptiveSession
+	detailedMac   *DetailedSession
+	detailedIP    *DetailedSession
+	detailedToken *DetailedSession
+	err           error
+	gotMac        string
+	gotIP         string
+	gotToken      string
+	called        int
+	ipCalled      int
+	tokenCalled   int
 }
 
 func (f *fakeSessions) ByMAC(_ context.Context, _, _ uuid.UUID, mac string) ([]CaptiveSession, error) {
@@ -54,6 +59,24 @@ func (f *fakeSessions) ByIP(_ context.Context, _, _ uuid.UUID, ip string) ([]Cap
 	f.ipCalled++
 	f.gotIP = ip
 	return f.ipCands, f.err
+}
+
+func (f *fakeSessions) DetailedByMAC(_ context.Context, _, _ uuid.UUID, mac string) (*DetailedSession, error) {
+	f.called++
+	f.gotMac = mac
+	return f.detailedMac, f.err
+}
+
+func (f *fakeSessions) DetailedByIP(_ context.Context, _, _ uuid.UUID, ip string) (*DetailedSession, error) {
+	f.ipCalled++
+	f.gotIP = ip
+	return f.detailedIP, f.err
+}
+
+func (f *fakeSessions) DetailedByToken(_ context.Context, _, _ uuid.UUID, token string) (*DetailedSession, error) {
+	f.tokenCalled++
+	f.gotToken = token
+	return f.detailedToken, f.err
 }
 
 func testRouter() fleet.Router {
@@ -72,6 +95,8 @@ func testRouter() fleet.Router {
 func newCaptiveTestMux(h *CaptiveHandler) *chi.Mux {
 	mux := chi.NewRouter()
 	mux.Get("/v1/captive/{routerSlug}", h.State)
+	mux.Get("/v1/captive/{routerSlug}/stats", h.SessionStats)
+	mux.Get("/v1/portal/{routerSlug}/session/stats", h.SessionStats)
 	return mux
 }
 
@@ -375,5 +400,172 @@ func TestCaptiveStateIPFallbackWhenMACAbsent(t *testing.T) {
 	}
 	if sess.ipCalled != 1 {
 		t.Fatalf("ByIP called %d times, want 1", sess.ipCalled)
+	}
+}
+
+func TestSessionStatsConnectedByMAC(t *testing.T) {
+	now := time.Now().UTC()
+	limit := int64(2 * 1024 * 1024 * 1024) // 2GB
+	inOct := int64(10485760)               // 10MB
+	outOct := int64(52428800)              // 50MB
+	sessTime := int64(1800)
+	fupRate := "512k/512k"
+	fupThresh := int64(1073741824)
+
+	sess := &fakeSessions{
+		detailedMac: &DetailedSession{
+			EntitlementID:  uuid.MustParse("550e8400-e29b-41d4-a716-446655440050"),
+			Status:         "active",
+			Source:         "payment",
+			ServiceType:    "hotspot",
+			PlanName:       "Daily 2GB Plan",
+			RateLimit:      "5M/10M",
+			StartsAt:       now.Add(-30 * time.Minute),
+			ExpiresAt:      now.Add(30 * time.Minute),
+			DurationSec:    3600,
+			BytesUsed:      500000000,
+			BytesLimit:     &limit,
+			FupRateLimit:   &fupRate,
+			FupThreshold:   &fupThresh,
+			SharedUsers:    1,
+			MacAddress:     "aa:bb:cc:dd:ee:ff",
+			FramedIP:       "10.10.0.42",
+			RadiusUsername: "e_550e8400",
+			NasIdentifier:  "nas-01",
+			RouterName:     "Gate AP",
+			SiteName:       "Main Gate",
+			SessionTimeSec: &sessTime,
+			InputOctets:    &inOct,
+			OutputOctets:   &outOct,
+			Online:         true,
+		},
+	}
+
+	h := NewCaptiveHandler(fakeRouters{rt: testRouter()}, fakePkgs{}, sess, "https://gate.example")
+	mux := newCaptiveTestMux(h)
+	rec := doCaptive(mux, "/v1/portal/lab-gate/session/stats?mac=aa:bb:cc:dd:ee:ff")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	var resp SessionStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("json decode error: %v", err)
+	}
+
+	if !resp.Connected {
+		t.Fatal("expected connected to be true")
+	}
+	if resp.PlanName != "Daily 2GB Plan" {
+		t.Fatalf("plan_name = %q, want 'Daily 2GB Plan'", resp.PlanName)
+	}
+	if resp.RateLimit != "5M/10M" {
+		t.Fatalf("rate_limit = %q, want '5M/10M'", resp.RateLimit)
+	}
+	if resp.MacAddress != "aa:bb:cc:dd:ee:ff" {
+		t.Fatalf("mac_address = %q", resp.MacAddress)
+	}
+	if resp.RadiusUsername != "e_550e8400" {
+		t.Fatalf("radius_username = %q", resp.RadiusUsername)
+	}
+	if resp.SecondsRemaining == nil || *resp.SecondsRemaining <= 0 {
+		t.Fatalf("seconds_remaining invalid: %v", resp.SecondsRemaining)
+	}
+	if resp.BytesRemaining == nil || *resp.BytesRemaining != (limit-500000000) {
+		t.Fatalf("bytes_remaining = %v, want %d", resp.BytesRemaining, limit-500000000)
+	}
+	if resp.TotalOctets != (inOct + outOct) {
+		t.Fatalf("total_octets = %d, want %d", resp.TotalOctets, inOct+outOct)
+	}
+	if !resp.Online {
+		t.Fatal("expected online to be true")
+	}
+}
+
+func TestSessionStatsConnectedByToken(t *testing.T) {
+	now := time.Now().UTC()
+	sess := &fakeSessions{
+		detailedToken: &DetailedSession{
+			EntitlementID:  uuid.MustParse("550e8400-e29b-41d4-a716-446655440050"),
+			Status:         "active",
+			Source:         "voucher",
+			ServiceType:    "hotspot",
+			PlanName:       "Weekly Pass",
+			RateLimit:      "10M/20M",
+			StartsAt:       now.Add(-time.Hour),
+			ExpiresAt:      now.Add(24 * time.Hour),
+			BytesUsed:      1000000,
+			RadiusUsername: "e_weekly",
+			Online:         false,
+		},
+	}
+
+	h := NewCaptiveHandler(fakeRouters{rt: testRouter()}, fakePkgs{}, sess, "https://gate.example")
+	mux := newCaptiveTestMux(h)
+	rec := doCaptive(mux, "/v1/portal/lab-gate/session/stats?token=secret-restore-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	var resp SessionStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("json decode: %v", err)
+	}
+
+	if !resp.Connected {
+		t.Fatal("expected connected to be true via token")
+	}
+	if resp.PlanName != "Weekly Pass" {
+		t.Fatalf("plan_name = %q", resp.PlanName)
+	}
+	if sess.tokenCalled != 1 {
+		t.Fatalf("tokenCalled = %d, want 1", sess.tokenCalled)
+	}
+}
+
+func TestSessionStatsNotConnected(t *testing.T) {
+	sess := &fakeSessions{}
+	pkgs := fakePkgs{items: []packages.Package{{ID: uuid.New(), Name: "Daily Plan"}}}
+	h := NewCaptiveHandler(fakeRouters{rt: testRouter()}, pkgs, sess, "https://gate.example")
+	mux := newCaptiveTestMux(h)
+	rec := doCaptive(mux, "/v1/portal/lab-gate/session/stats?mac=aa:bb:cc:dd:ee:ff")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	var resp SessionStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("json decode: %v", err)
+	}
+
+	if resp.Connected {
+		t.Fatal("expected connected to be false")
+	}
+	if !resp.CanExtendSession {
+		t.Fatal("expected can_extend_session to be true")
+	}
+}
+
+func TestSessionStatsExpiredSessionReturnsDisconnected(t *testing.T) {
+	now := time.Now().UTC()
+	sess := &fakeSessions{
+		detailedMac: &DetailedSession{
+			EntitlementID: uuid.MustParse("550e8400-e29b-41d4-a716-446655440050"),
+			Status:        "active",
+			ExpiresAt:     now.Add(-10 * time.Minute), // expired!
+			BytesUsed:     100,
+		},
+	}
+	h := NewCaptiveHandler(fakeRouters{rt: testRouter()}, fakePkgs{}, sess, "https://gate.example")
+	mux := newCaptiveTestMux(h)
+	rec := doCaptive(mux, "/v1/portal/lab-gate/session/stats?mac=aa:bb:cc:dd:ee:ff")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+
+	var resp SessionStatsResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp.Connected {
+		t.Fatal("expired session must return connected = false")
 	}
 }
