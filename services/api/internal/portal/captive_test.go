@@ -35,16 +35,25 @@ func (f fakePkgs) ListActiveForOrg(_ context.Context, _ uuid.UUID) ([]packages.P
 }
 
 type fakeSessions struct {
-	cands  []CaptiveSession
-	err    error
-	gotMac string
-	called int
+	cands    []CaptiveSession
+	ipCands  []CaptiveSession
+	err      error
+	gotMac   string
+	gotIP    string
+	called   int
+	ipCalled int
 }
 
 func (f *fakeSessions) ByMAC(_ context.Context, _, _ uuid.UUID, mac string) ([]CaptiveSession, error) {
 	f.called++
 	f.gotMac = mac
 	return f.cands, f.err
+}
+
+func (f *fakeSessions) ByIP(_ context.Context, _, _ uuid.UUID, ip string) ([]CaptiveSession, error) {
+	f.ipCalled++
+	f.gotIP = ip
+	return f.ipCands, f.err
 }
 
 func testRouter() fleet.Router {
@@ -340,5 +349,31 @@ func TestCaptiveUserPortalURLFallbackFromLoginBaseURL(t *testing.T) {
 	rt := testRouter()
 	if got := h.userPortalURL(rt); got != "http://10.10.0.1/p/lab-gate" {
 		t.Fatalf("fallback user-portal-url = %q", got)
+	}
+}
+
+func TestCaptiveStateIPFallbackWhenMACAbsent(t *testing.T) {
+	now := time.Now().UTC()
+	sess := &fakeSessions{ipCands: []CaptiveSession{{
+		Status:    "active",
+		ExpiresAt: now.Add(time.Hour),
+		BytesUsed: 0,
+	}}}
+	h := NewCaptiveHandler(fakeRouters{rt: testRouter()}, fakePkgs{}, sess, "https://gate.example")
+	mux := newCaptiveTestMux(h)
+	// Request WITHOUT ?mac= — should fall back to IP-based lookup.
+	rec := doCaptive(mux, "/v1/captive/lab-gate")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := decodeBody(t, rec)
+	if body["captive"] != false {
+		t.Fatalf("captive = %v, want false via IP fallback", body["captive"])
+	}
+	if sess.called != 0 {
+		t.Fatal("ByMAC must not be called when mac is absent")
+	}
+	if sess.ipCalled != 1 {
+		t.Fatalf("ByIP called %d times, want 1", sess.ipCalled)
 	}
 }

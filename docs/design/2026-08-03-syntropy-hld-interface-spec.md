@@ -889,7 +889,7 @@ Under CGNAT public Auth/Acct, **packet-auth secret is org-scoped** (§9.4.1.1), 
 | Rule | Spec |
 | :--- | :--- |
 | `nas_identifier` | Required unique per router: `nf-` + first 12 hex chars of router UUID (or full UUID). Stored on `routers.nas_identifier` |
-| Bootstrap | RouterOS RADIUS client: `nas-id=<nas_identifier>` so Access-Request/Acct carry `NAS-Identifier` |
+| Bootstrap | RouterOS `/system identity set name=<nas_identifier>` so Access-Request/Acct carry `NAS-Identifier` (`/radius` has no `nas-id` property) |
 | Limitation | IP-only FreeRADIUS client matching is **unsupported** for SaaS multi-router CGNAT |
 
 #### 9.4.1.1 FreeRADIUS client-match recipe (normative Phase 1 SaaS)
@@ -1777,10 +1777,10 @@ Rollback: previous API binary; RADIUS attr fix + DM; webhook disable switch.
 **`.rsc` must include blocks:**
 
 1. WireGuard interface + peer (hub endpoint, keepalive 25, AllowedIPs)  
-2. RADIUS client: address `radius.syntropy.io`, secret, **nas-id**, auth/acct ports  
+2. RADIUS client: address `radius.syntropy.io`, secret, auth/acct ports; **system identity = NAS-Identifier** (RouterOS `/radius` has no `nas-id`)  
 3. `/radius incoming` enabled; accept from hub WG IP  
-4. Hotspot profile: RADIUS login; walled-garden domains (wifi, api, paystack, rails, captive detect)  
-5. Hotspot redirect to portal URL with identity query params  
+4. Hotspot profile: RADIUS login; walled-garden domains (gate, api, paystack/PSPs — not OS captive probes)  
+5. HTTP splash (`login.html`) + same-origin PAP (`connect.html`) + redirect to Gate with identity query params  
 6. Optional: API user for socket mode  
 7. Firewall: allow WG; allow RADIUS outbound; allow CoA from hub WG; block public 8728  
 8. DHCP Option 114 captive-portal API URL (RFC 8910) when PortalHost is public; legacy login.html hijack retained for non-RFC 8910 clients  

@@ -785,11 +785,13 @@ export function RouterBootstrapDialog({
                     <p className="text-[11px] text-muted-foreground">
                       On the MikroTik: open{" "}
                       <strong className="text-foreground">New Terminal</strong>,
-                      paste this line, press Enter. Wait for import to finish.
+                      paste this script, press Enter. It brings up WAN DHCP and DNS
+                      on a clean router, downloads the bootstrap, then imports it.
+                      Watch the <code className="text-foreground">SYNTROPY:</code> lines.
                       If you see <em>not allowed by device-mode</em>, use the full .rsc
                       copy below instead.
                     </p>
-                    <pre className="max-h-28 overflow-auto border border-border bg-[#070A0F] p-3 font-mono text-[10px] leading-relaxed text-cyan-300/95 whitespace-pre-wrap break-all select-all">
+                    <pre className="max-h-48 overflow-auto border border-border bg-[#070A0F] p-3 font-mono text-[10px] leading-relaxed text-cyan-300/95 whitespace-pre-wrap break-all select-all">
                       {data.zero_touch.command}
                     </pre>
                     <Button

@@ -22,6 +22,8 @@ func TestWriteSingleDeviceEnforcement(t *testing.T) {
 		"in-interface=bridge-syntropy-hs",
 		"syntropy-tether6-hl1",
 		"shared-users=unlimited",
+		"keepalive-timeout=none",
+		"status-autorefresh=none",
 		"addresses-per-mac=1",
 	} {
 		if !strings.Contains(rsc, want) {

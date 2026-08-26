@@ -51,7 +51,8 @@ func opsToRSC(ops []ConfigOp) string {
 			fmt.Fprintf(&b, ":do { %s } on-error={}\n", line)
 			continue
 		}
-		b.WriteString(line + "\n")
+		b.WriteString(line)
+		b.WriteByte('\n')
 	}
 	return b.String()
 }
@@ -174,7 +175,7 @@ func singleDeviceOps(bridge string) []ConfigOp {
 		rmWhere("/ip/hotspot/user-profile", map[string]string{"name": "syntropy-1dev"}),
 		addOp("/ip/hotspot/user-profile", map[string]string{
 			"name": "syntropy-1dev", "shared-users": "unlimited", "transparent-proxy": "no",
-			"keepalive-timeout": "2m", "status-autorefresh": "1m",
+			"keepalive-timeout": "none", "status-autorefresh": "none",
 		}),
 		setOp("/ip/hotspot/user-profile", map[string]string{"name": "default"}, map[string]string{"shared-users": "unlimited"}),
 		setOp("/ip/hotspot", map[string]string{"name": "hs-syntropy"}, map[string]string{"addresses-per-mac": "1"}),

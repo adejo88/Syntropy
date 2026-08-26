@@ -425,7 +425,7 @@ function JobFallbackBlock({
                 Fallback: paste this zero-touch command into MikroTik New Terminal to converge
                 the configuration.
               </p>
-              <pre className="max-h-40 overflow-auto border bg-muted/40 p-2 font-mono text-[11px] leading-relaxed">
+              <pre className="max-h-56 overflow-auto border bg-muted/40 p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
                 {job.zero_touch.command}
               </pre>
               <Button

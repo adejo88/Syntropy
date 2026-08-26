@@ -88,8 +88,6 @@ export default function IntentStatusPage() {
   const search = useSearchParams();
   const linkLogin = search.get("link-login") || "";
   const dst = search.get("dst") || search.get("link-orig") || "";
-  const chapId = search.get("chap-id") || "";
-  const chapChallenge = search.get("chap-challenge") || "";
   const [loginHosts, setLoginHosts] = useState<string[]>([]);
   const [fallbackLogin, setFallbackLogin] = useState<string | null>(null);
   const [intent, setIntent] = useState<Intent | null>(null);
@@ -102,6 +100,7 @@ export default function IntentStatusPage() {
   const [restore, setRestore] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const confirmed = useRef(false);
+  const [pollingStopped, setPollingStopped] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -192,7 +191,8 @@ export default function IntentStatusPage() {
     };
     void tick();
     const id = setInterval(() => void tick(), 2000);
-    const stop = setTimeout(() => clearInterval(id), 120_000);
+    // Bug #9: increased from 120s to 300s so slow webhook/provisioner don't strand users.
+    const stop = setTimeout(() => { clearInterval(id); setPollingStopped(true); }, 300_000);
     return () => {
       cancelled = true;
       clearInterval(id);
@@ -379,6 +379,23 @@ export default function IntentStatusPage() {
             </div>
           )}
 
+          {/* Bug #9: manual refresh after polling stops */}
+          {pollingStopped && !done && !failed && (
+            <div className="mt-2 pt-1">
+              <button
+                type="button"
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-50 transition-all"
+                onClick={() => {
+                  setPollingStopped(false);
+                  void getIntent(params.intentId).then((data) => setIntent(data)).catch(() => {});
+                }}
+              >
+                <RefreshCw className="size-3.5" />
+                <span>Still waiting? Tap to check again</span>
+              </button>
+            </div>
+          )}
+
           {/* Retry Button on failure */}
           {failed && (
             <div className="pt-2">
@@ -424,8 +441,6 @@ export default function IntentStatusPage() {
             accent={ACCENT}
             linkLogin={linkLogin || null}
             dst={dst || null}
-            chapId={chapId || null}
-            chapChallenge={chapChallenge || null}
             loginHosts={loginHosts}
             fallbackLogin={fallbackLogin}
             autoConnect={login.kind !== "pppoe"}

@@ -90,25 +90,6 @@ func LoginUsername(svcType, phone, voucherCode string, entitlementID uuid.UUID) 
 	return "e_" + compactUUID(entitlementID)
 }
 
-func digitsPhone(raw string) string {
-	var b strings.Builder
-	for _, r := range raw {
-		if r >= '0' && r <= '9' {
-			b.WriteRune(r)
-		}
-	}
-	d := b.String()
-	switch {
-	case len(d) == 11 && d[0] == '0':
-		return d
-	case len(d) == 13 && strings.HasPrefix(d, "234"):
-		return "0" + d[3:]
-	case len(d) == 10 && d[0] != '0':
-		return "0" + d
-	default:
-		return ""
-	}
-}
 
 func compactUUID(id uuid.UUID) string {
 	return strings.ReplaceAll(id.String(), "-", "")

@@ -22,8 +22,10 @@ sql {
 	read_groups = yes
 	read_profiles = yes
 
-	# Load NAS clients from `nas` (written by Core fleet bootstrap)
-	read_clients = yes
+	# Packet clients come from clients.conf (0.0.0.0/0 catch-all). Loading
+	# the same shortname from SQL duplicates syntropy-cgnat and fights
+	# BlastRADIUS flags. Auth still uses radcheck via this module.
+	read_clients = no
 	client_table = "nas"
 
 	delete_stale_sessions = yes

@@ -120,6 +120,10 @@ func main() {
 		WithBootstrapEnvFallback(cfg.BootstrapAllowEnvFallback).
 		WithWGSubnet(cfg.WGSubnet).
 		WithRadiusSecret(cfg.RadiusSecret)
+	if err := fleetSvc.EnsurePlatformNAS(ctx); err != nil {
+		slog.Error("seed platform NAS catch-all", "error", err)
+		os.Exit(1)
+	}
 	pkgSvc := packages.NewService(pool)
 	psClient := paystack.NewClient(cfg.PaystackMock)
 	// Multi-gateway registry (BYOK Paystack / Monnify / OPay)
@@ -146,7 +150,6 @@ func main() {
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
 	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc)
-	captiveH := portal.NewCaptiveHandler(fleetSvc, pkgSvc, portal.NewPGSessions(pool), cfg.PublicPortalBase)
 	whH := webhooks.NewHandler(pool, paySvc, credSvc).WithGateways(gwReg)
 	payAdminH := payments.NewAdminHandler(paySvc)
 	auditH := audit.NewHandler(pool)
@@ -177,8 +180,6 @@ func main() {
 	r.Get("/healthz", healthH.Live)
 	r.Get("/readyz", healthH.Ready)
 	r.Get("/metrics", healthH.Metrics)
-	// MikroTik captive portal login.html (fetched by bootstrap .rsc onto the router)
-	r.Get("/hotspot/{slug}/login.html", fleet.ServeHotspotLogin(cfg.PublicPortalBase))
 	if cfg.DocsPublic || !config.ProductionLocked(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase) {
 		r.Get("/openapi.yaml", docsH.OpenAPI)
 		r.Get("/openapi.json", docsH.OpenAPI)
@@ -195,8 +196,6 @@ func main() {
 		r.Get("/public/sites/{siteId}/media/{kind}", fleetH.GetPublicSiteMedia)
 		r.Get("/portal/{routerSlug}/packages", portalH.ListPackages)
 		r.Get("/portal/{routerSlug}/payment-methods", portalH.ListPaymentMethods)
-		// RFC 8908 captive portal state (RFC 8910 DHCPv4 Option 114 discovery target)
-		r.Get("/captive/{routerSlug}", captiveH.State)
 		r.Post("/portal/intents", portalH.CreateIntent)
 		r.Get("/portal/intents/{intentId}", portalH.GetIntent)
 		r.Post("/portal/intents/{intentId}/confirm", portalH.ConfirmIntent)

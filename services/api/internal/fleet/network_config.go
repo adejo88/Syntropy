@@ -173,7 +173,7 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 			addOp("/ip/hotspot/profile", map[string]string{
 				"name": "syntropy-profile", "use-radius": "yes", "nas-port-type": "wireless-802.11",
 				"radius-accounting": "yes", "radius-interim-update": "2m",
-				"login-by": "http-pap,http-chap,cookie,mac-cookie", "http-cookie-lifetime": "1d",
+				"login-by": "http-pap,cookie,mac-cookie", "http-cookie-lifetime": "1d",
 				"html-directory": "hotspot", "hotspot-address": hsGWIP, "dns-name": profileDNS,
 			}),
 			setOp("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}, map[string]string{"open-status-page": "http-status"}),
@@ -315,7 +315,7 @@ func RenderNetworkConfigRSC(p NetworkConfigRequest, nasID string) (rsc string, r
 	var b strings.Builder
 	fmt.Fprintf(&b, "# =============================================================================\n")
 	fmt.Fprintf(&b, "# Syntropy Phase-B network config — RouterOS 7+\n")
-	fmt.Fprintf(&b, "# nas-id=%s  generated-at=%s\n", nasID, time.Now().UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "# identity=%s  generated-at=%s\n", nasID, time.Now().UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "# bridge=%s  wan=%s  hotspot=%v  pppoe=%v\n", bridge, wan, enableHS, enablePPPoE)
 	fmt.Fprintf(&b, "# =============================================================================\n\n")
 

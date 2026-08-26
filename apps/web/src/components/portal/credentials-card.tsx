@@ -14,19 +14,12 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   allowedHotspotLogin,
-  buildHotspotLogin,
+  buildHotspotConnectHref,
   resolveHotspotLogin,
 } from "@/lib/hotspot-login";
 import { cn } from "@/lib/utils";
 
 const NO_HOSTS: readonly string[] = [];
-
-function appendField(form: HTMLFormElement, name: string, value: string) {
-  const input = document.createElement("input");
-  input.name = name;
-  input.value = value;
-  form.append(input);
-}
 
 function autoLoginKey(): string {
   if (typeof window === "undefined") return "";
@@ -54,68 +47,31 @@ function markAutoLoginAttempted() {
 }
 
 /**
- * Log the device in on the MikroTik hotspot.
+ * Hand the phone to the router-hosted connect page.
  *
- * HTTPS portals cannot form-POST to the router's plain-HTTP /login endpoint:
- * browsers block that as mixed content with no JS-visible error, which used
- * to leave users stuck on the portal despite "Active" credentials. Navigating
- * the top-level frame to the same HTTP URL is permitted, so in that context we
- * submit PAP/CHAP credentials as GET query parameters (RouterOS http-pap
- * accepts both verbs). Same-scheme contexts keep the POST form so credentials
- * stay out of URLs and router logs.
- *
- * Never send popup=true: CNA mini-browsers block MikroTik's alogin window.open
- * and bounce the user back to Gate with no internet.
+ * HTTPS Gate cannot POST to the NAS HTTP /login (mixed content, silent
+ * failure → "session restored", no internet). Top-level navigation to
+ * http://{nas}/connect.html is allowed; that page same-origin POSTs PAP.
  */
 export function submitHotspotLogin(
   target: string,
   username: string,
   password: string,
   dstOverride?: string | null,
-  chap?: { chapId?: string | null; chapChallenge?: string | null },
 ) {
-  const origin =
-    typeof window !== "undefined" ? window.location.origin : undefined;
-  const req = buildHotspotLogin({
+  if (typeof window === "undefined") return;
+  const href = buildHotspotConnectHref({
     target,
     username,
     password,
     dst: dstOverride,
-    chapId: chap?.chapId,
-    chapChallenge: chap?.chapChallenge,
-    portalOrigin: origin,
+    portalOrigin: window.location.origin,
   });
-  const insecureHop =
-    typeof window !== "undefined" &&
-    window.location.protocol === "https:" &&
-    new URL(req.action, origin).protocol === "http:";
-
-  if (!insecureHop && typeof window !== "undefined") {
-    const form = document.createElement("form");
-    form.method = "POST";
-    form.action = req.action;
-    form.style.display = "none";
-    appendField(form, "username", req.fields.username);
-    appendField(form, "password", req.fields.password);
-    if (req.fields.dst) appendField(form, "dst", req.fields.dst);
-    if (req.fields["chap-id"]) appendField(form, "chap-id", req.fields["chap-id"]);
-    if (req.fields["chap-challenge"]) {
-      appendField(form, "chap-challenge", req.fields["chap-challenge"]);
-    }
-    document.body.appendChild(form);
-    form.submit();
-    return;
+  try {
+    window.location.replace(href);
+  } catch {
+    window.location.href = href;
   }
-
-  const q = new URLSearchParams();
-  q.set("username", req.fields.username);
-  q.set("password", req.fields.password);
-  if (req.fields.dst) q.set("dst", req.fields.dst);
-  if (req.fields["chap-id"]) q.set("chap-id", req.fields["chap-id"]);
-  if (req.fields["chap-challenge"]) {
-    q.set("chap-challenge", req.fields["chap-challenge"]);
-  }
-  window.location.href = `${req.action}?${q.toString()}`;
 }
 
 type CredentialsCardProps = {
@@ -134,9 +90,6 @@ type CredentialsCardProps = {
   fallbackLogin?: string | null;
   /** Post-login landing page carried from the captive redirect (?dst=). */
   dst?: string | null;
-  /** MikroTik CHAP challenge from login.html (?chap-id= / ?chap-challenge=). */
-  chapId?: string | null;
-  chapChallenge?: string | null;
   autoConnect?: boolean;
 };
 
@@ -152,8 +105,6 @@ export function CredentialsCard({
   loginHosts,
   fallbackLogin,
   dst,
-  chapId,
-  chapChallenge,
   autoConnect = true,
 }: CredentialsCardProps) {
   const extraHosts = loginHosts ?? NO_HOSTS;
@@ -179,11 +130,11 @@ export function CredentialsCard({
       toast.error("Hotspot login URL is not available");
       return;
     }
+    // Clear the guard so subsequent page loads can auto-connect again
+    // if this manual attempt also fails (Bug #6).
+    try { sessionStorage.removeItem(autoLoginKey()); } catch { /* private mode */ }
     markAutoLoginAttempted();
-    submitHotspotLogin(loginURL, username, password, dst, {
-      chapId,
-      chapChallenge,
-    });
+    submitHotspotLogin(loginURL, username, password, dst);
   }
 
   useEffect(() => {
@@ -202,19 +153,16 @@ export function CredentialsCard({
           if (!autoOnce.current) {
             autoOnce.current = true;
             markAutoLoginAttempted();
-            submitHotspotLogin(loginURL, username, password, dst, {
-              chapId,
-              chapChallenge,
-            });
+            submitHotspotLogin(loginURL, username, password, dst);
           }
           return 0;
         }
         return prev - 1;
       });
-    }, 800);
+    }, 1000);
 
     return () => clearInterval(interval);
-  }, [autoConnect, loginURL, username, password, dst, chapId, chapChallenge]);
+  }, [autoConnect, loginURL, username, password, dst]);
 
   return (
     <div className="overflow-hidden rounded-2xl border border-emerald-200/80 bg-white p-4 sm:p-5 shadow-sm">
@@ -255,7 +203,7 @@ export function CredentialsCard({
             style={{ backgroundColor: accent }}
             onClick={onConnectClick}
           >
-            <span>Finish Connection on Router</span>
+            <span>Connect to Wi-Fi</span>
             <ArrowRight className="size-4" />
           </Button>
           {autoConnect && countdown > 0 && (
@@ -307,8 +255,8 @@ export function CredentialsCard({
       </div>
 
       <p className="mt-3 text-center text-[11px] text-slate-500">
-        💡 Save these credentials. If this page stays open, browse to any site
-        and sign in there with them.
+        If Wi-Fi does not start, tap Connect again. Keep this page until the
+        router confirms you are online.
       </p>
     </div>
   );

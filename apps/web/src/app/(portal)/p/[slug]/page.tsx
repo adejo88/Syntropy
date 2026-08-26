@@ -66,8 +66,6 @@ export default function PortalPackagesPage() {
   const linkLogin = search.get("link-login") || "";
   const dst =
     search.get("dst") || search.get("link-orig") || "";
-  const chapId = search.get("chap-id") || "";
-  const chapChallenge = search.get("chap-challenge") || "";
 
   const [site, setSite] = useState("");
   const [branding, setBranding] = useState<PortalBranding | null>(null);
@@ -376,8 +374,8 @@ export default function PortalPackagesPage() {
               title={access.restored ? "Session restored" : "You’re ready to go"}
               description={
                 access.restored
-                  ? "Tap Connect to finish on the router with your remaining time."
-                  : "Tap Connect below to finish on the router, or use these credentials."
+                  ? "Connecting you on the router with your remaining time."
+                  : "Connecting you on the router. Keep this page open until Wi-Fi starts."
               }
               username={access.username}
               password={access.password}
@@ -385,8 +383,6 @@ export default function PortalPackagesPage() {
               accent={accent}
               linkLogin={linkLogin || null}
               dst={dst || null}
-              chapId={chapId || null}
-              chapChallenge={chapChallenge || null}
               loginHosts={loginHosts}
               fallbackLogin={hotspotLoginFallback(hotspotDns, loginBaseURL)}
               autoConnect

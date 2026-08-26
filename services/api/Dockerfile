@@ -2,6 +2,9 @@
 # syntax=docker/dockerfile:1
 
 FROM golang:1.25-alpine AS builder
+LABEL org.opencontainers.image.title="Syntropy Core" \
+	org.opencontainers.image.vendor="Salanium Technologies" \
+	org.opencontainers.image.source="https://github.com/salanium/syntropy"
 WORKDIR /src
 ENV GOTOOLCHAIN=auto
 RUN apk add --no-cache git ca-certificates
@@ -12,6 +15,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/api ./c
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker
 
 FROM alpine:3.21 AS runtime
+LABEL org.opencontainers.image.title="Syntropy Core" \
+	org.opencontainers.image.vendor="Salanium Technologies" \
+	org.opencontainers.image.source="https://github.com/salanium/syntropy"
 RUN apk add --no-cache ca-certificates tzdata wget \
  && adduser -D -u 10001 syntropy
 WORKDIR /app

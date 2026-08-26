@@ -332,10 +332,11 @@ func (s *Service) ListInterfaces(ctx context.Context, orgID, routerID uuid.UUID,
 			msg := fmt.Sprintf("Found %d interfaces from router", len(items))
 			for i := range items {
 				items[i].IsWANCandidate = items[i].Name == wan
-				if items[i].Source == "lab_template" {
+				switch items[i].Source {
+				case "lab_template":
 					src = "lab_template"
 					msg = "Lab inventory template (not read from the router). Enable live ROS or use cached ports."
-				} else if items[i].Source == "" {
+				case "":
 					items[i].Source = "hub"
 				}
 			}
@@ -440,16 +441,8 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 	base := trimSlash(s.apiBase)
 	downloadURL := fmt.Sprintf("%s/v1/network-config/%s/rsc", base, pathToken)
 
-	zeroTouch := fmt.Sprintf(
-		`:do { /file remove [find name=syntropy-network.rsc] } on-error={}; /tool fetch url="%s" mode=https dst-path=syntropy-network.rsc check-certificate=no; :delay 2s; /import file-name=syntropy-network.rsc`,
-		downloadURL,
-	)
-	if strings.HasPrefix(base, "http://") {
-		zeroTouch = fmt.Sprintf(
-			`:do { /file remove [find name=syntropy-network.rsc] } on-error={}; /tool fetch url="%s" mode=http dst-path=syntropy-network.rsc; :delay 2s; /import file-name=syntropy-network.rsc`,
-			downloadURL,
-		)
-	}
+	https := strings.HasPrefix(downloadURL, "https://")
+	zeroTouch := FetchImportCommand(downloadURL, "syntropy-network.rsc", req.WANInterface, https)
 
 	status := ConfigJobPendingZeroTouch
 	var errMsg *string
@@ -555,7 +548,7 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 		ResultReport: report, ErrorMessage: errMsg, ApplyRSC: rsc,
 		ZeroTouch: &ZeroTouchBundle{
 			Command:   zeroTouch,
-			FetchOnly: fmt.Sprintf(`/tool fetch url="%s" dst-path=syntropy-network.rsc`, downloadURL),
+			FetchOnly: FetchOnlyCommand(downloadURL, "syntropy-network.rsc", req.WANInterface, https),
 			URL:       downloadURL, ExpiresAt: expires,
 		},
 		CreatedAt: now, FinishedAt: fin,

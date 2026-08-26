@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
 // CanFulfillStatus is true when MarkPaid may create a new grant.
@@ -276,4 +277,23 @@ func parseHTTPURL(raw string) string {
 		return ""
 	}
 	return raw
+}
+
+func optionalMAC(raw string) any {
+	m := radiuswriter.NormalizeMAC(raw)
+	if m == "" {
+		return nil
+	}
+	return m
+}
+
+func optionalInet(raw string) any {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	if ip := net.ParseIP(s); ip == nil {
+		return nil
+	}
+	return s
 }

@@ -41,13 +41,13 @@ x-api-env: &api-env
   SYNTROPY_JWT_ISSUER: ${SYNTROPY_JWT_ISSUER:-syntropy}
   SYNTROPY_JWT_AUDIENCE: ${SYNTROPY_JWT_AUDIENCE:-syntropy-api}
   SYNTROPY_WORKER_HEALTH_ADDR: ${SYNTROPY_WORKER_HEALTH_ADDR:-0.0.0.0:8081}
-  SYNTROPY_RADIUS_HOST: ${SYNTROPY_RADIUS_HOST:-169.58.144.247}
+  SYNTROPY_RADIUS_HOST: ${SYNTROPY_RADIUS_HOST:?SYNTROPY_RADIUS_HOST is required}
   SYNTROPY_RADIUS_AUTH_PORT: ${SYNTROPY_RADIUS_AUTH_PORT:-1812}
   SYNTROPY_RADIUS_ACCT_PORT: ${SYNTROPY_RADIUS_ACCT_PORT:-1813}
   SYNTROPY_RADIUS_SECRET: ${SYNTROPY_RADIUS_SECRET:-}
-  SYNTROPY_WG_HUB_ENDPOINT: ${SYNTROPY_WG_HUB_ENDPOINT:-169.58.144.247:51820}
+  SYNTROPY_WG_HUB_ENDPOINT: ${SYNTROPY_WG_HUB_ENDPOINT:?SYNTROPY_WG_HUB_ENDPOINT is required}
   # MUST match live: `wg show wg-syntropy public-key` (deploy auto-syncs)
-  SYNTROPY_WG_HUB_PUBLIC_KEY: ${SYNTROPY_WG_HUB_PUBLIC_KEY:-UU9L7kzmWmhqN0NWJv0XlLXQTu2iDanXQ9FzB3RZ41c=}
+  SYNTROPY_WG_HUB_PUBLIC_KEY: ${SYNTROPY_WG_HUB_PUBLIC_KEY:?SYNTROPY_WG_HUB_PUBLIC_KEY is required}
   SYNTROPY_WG_SUBNET: ${SYNTROPY_WG_SUBNET:-10.0.0.0/24}
   # hub-agent host network; must listen on 0.0.0.0 (not 127.0.0.1) so host-gateway works
   SYNTROPY_HUB_AGENT_BASE_URL: ${SYNTROPY_HUB_AGENT_BASE_URL:-http://host.docker.internal:8090}
@@ -162,7 +162,7 @@ services:
     build:
       context: ../../services/api
       dockerfile: Dockerfile
-    image: ${SYNTROPY_API_IMAGE:-syntropy-core:local}
+    image: ${SYNTROPY_API_IMAGE:-syntropy/core:${SYNTROPY_IMAGE_TAG:-production}}
     container_name: syntropy-core
     hostname: api
     restart: unless-stopped
@@ -192,7 +192,7 @@ services:
     build:
       context: ../../services/api
       dockerfile: Dockerfile
-    image: ${SYNTROPY_API_IMAGE:-syntropy-core:local}
+    image: ${SYNTROPY_API_IMAGE:-syntropy/core:${SYNTROPY_IMAGE_TAG:-production}}
     container_name: syntropy-worker
     hostname: worker
     restart: unless-stopped
@@ -227,7 +227,7 @@ services:
         # Browser same-origin via Caddy; server rewrites hit api on compose network
         NEXT_PUBLIC_SYNTROPY_API_BASE: same-origin
         SYNTROPY_API_PROXY_TARGET: http://api:8080
-    image: ${SYNTROPY_WEB_IMAGE:-syntropy-web:local}
+    image: ${SYNTROPY_WEB_IMAGE:-syntropy/web:${SYNTROPY_IMAGE_TAG:-production}}
     container_name: syntropy-web
     hostname: web
     restart: unless-stopped
@@ -256,7 +256,7 @@ services:
     build:
       context: ../../services/hub-agent
       dockerfile: Dockerfile
-    image: ${SYNTROPY_HUB_IMAGE:-syntropy-edge:local}
+    image: ${SYNTROPY_HUB_IMAGE:-syntropy/edge:${SYNTROPY_IMAGE_TAG:-production}}
     container_name: syntropy-edge
     restart: unless-stopped
     network_mode: host
@@ -287,7 +287,7 @@ services:
     build:
       context: ../radius
       dockerfile: Dockerfile
-    image: ${SYNTROPY_RADIUS_IMAGE:-syntropy-radius:local}
+    image: ${SYNTROPY_RADIUS_IMAGE:-syntropy/radius:${SYNTROPY_IMAGE_TAG:-production}}
     container_name: syntropy-radius
     hostname: radius
     restart: unless-stopped
@@ -308,6 +308,12 @@ services:
         condition: service_completed_successfully
       api:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/syntropy-radius-healthcheck.sh"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
     logging: *default-logging
     networks: [syntropy]
 

@@ -1,3 +1,7 @@
-bin/
-*.md
+.git
+bin
 **/*_test.go
+**/testdata
+*.md
+.dockerignore
+Dockerfile

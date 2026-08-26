@@ -81,13 +81,10 @@ func TestRenderRSCCompleteSiteKitPorts(t *testing.T) {
 		WifiEnabled:    true,
 		WifiSSID:       "Shop Free",
 	})
-	if !strings.Contains(rsc, "dns-name=shop.wifi") {
-		t.Fatal("hotspot dns-name missing")
+	if !strings.Contains(rsc, "interface=ether2 comment=syntropy-lan-port") {
+		t.Fatal("complete kit should attach ether2 to LAN bridge")
 	}
-	if !strings.Contains(rsc, "interface=ether2 comment=syntropy-hs-port") {
-		t.Fatal("complete kit should attach ether2")
-	}
-	if strings.Contains(rsc, "interface=ether1 comment=syntropy-hs-port") {
+	if strings.Contains(rsc, "interface=ether1 comment=syntropy-lan-port") {
 		t.Fatal("must not bridge WAN")
 	}
 	if !strings.Contains(rsc, `Shop Free`) {

@@ -1,28 +1,47 @@
-# Syntropy Radius — FreeRADIUS SQL (PostgreSQL)
-# VPS / Compose: publish UDP 1812/1813 to the host (MikroTik AAA).
-FROM freeradius/freeradius-server:latest
+# Syntropy Radius — FreeRADIUS 3.2 + PostgreSQL (MikroTik AAA)
+# syntax=docker/dockerfile:1
+#
+# Pin 3.2.x. `:latest` tracks v4 and changes raddb layout; a one-line sed
+# against documentation comments then crash-loops the container
+# (NAS: "RADIUS server is not responding").
+
+FROM freeradius/freeradius-server:3.2.8
+
+LABEL org.opencontainers.image.title="Syntropy Radius" \
+	org.opencontainers.image.description="FreeRADIUS 3.2 SQL (PostgreSQL) for Syntropy hotspot AAA" \
+	org.opencontainers.image.vendor="Salanium Technologies" \
+	org.opencontainers.image.source="https://github.com/salanium/syntropy"
 
 USER root
 
+# gosu: drop to freerad after rewriting raddb (official image has no gosu).
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends netcat-openbsd \
-	&& rm -rf /var/lib/apt/lists/* \
-	|| (apk add --no-cache netcat-openbsd 2>/dev/null || true)
+	&& apt-get install -y --no-install-recommends gosu \
+	&& rm -rf /var/lib/apt/lists/*
 
 COPY raddb/clients.conf /etc/raddb/clients.conf
 COPY raddb/mods-available/sql /etc/raddb/mods-available/sql
 COPY docker-entrypoint.sh /usr/local/bin/syntropy-radius-entrypoint.sh
+COPY patch-sql-queries.sh /usr/local/bin/patch-sql-queries.sh
+COPY healthcheck.sh /usr/local/bin/syntropy-radius-healthcheck.sh
 
-RUN chmod +x /usr/local/bin/syntropy-radius-entrypoint.sh \
+RUN chmod 0755 \
+		/usr/local/bin/syntropy-radius-entrypoint.sh \
+		/usr/local/bin/patch-sql-queries.sh \
+		/usr/local/bin/syntropy-radius-healthcheck.sh \
 	&& ln -sfr /etc/raddb/mods-available/sql /etc/raddb/mods-enabled/sql \
 	&& ln -sfr /etc/raddb/mods-available/expiration /etc/raddb/mods-enabled/expiration \
 	&& ln -sfr /etc/raddb/mods-available/session /etc/raddb/mods-enabled/session \
-	&& rm -f /etc/raddb/sites-enabled/inner-tunnel
-# sites-enabled/default surgery (sql/expiration/session) happens in the
-# entrypoint at start-up so upstream image layout changes cannot silently
-# disable SQL authorization — the entrypoint verifies and fails loud instead.
+	&& rm -f /etc/raddb/sites-enabled/inner-tunnel \
+	&& chown -R freerad:freerad /etc/freeradius
+
+# sites-enabled/default surgery (sql/expiration/session) happens at start so a
+# future 3.2 patch cannot silently drop SQL from authorize.
 
 EXPOSE 1812/udp 1813/udp
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+	CMD ["/usr/local/bin/syntropy-radius-healthcheck.sh"]
 
 ENTRYPOINT ["/usr/local/bin/syntropy-radius-entrypoint.sh"]
 CMD ["freeradius", "-f", "-l", "stdout"]

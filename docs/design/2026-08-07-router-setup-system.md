@@ -442,7 +442,7 @@ A router is **fully set up** when:
 7. **Mgmt ≠ data plane** — user internet does not hairpin through Syntropy cloud.
 8. **Secrets once** — private keys and RADIUS secrets delivered once; rotate regenerates.
 9. **Walled garden hostnames only** — no `host:port` in `dst-host`.
-10. **CNA-aware** — allow DNS + captive ports on HS bridge; walled garden CNA hosts.
+10. **CNA-aware** — allow DNS + TCP 80/443 on the HS bridge; do **not** walled-garden OS probe hosts (that hides the splash).
 
 ### 6.2 Phase A — Bootstrap script modules (always)
 

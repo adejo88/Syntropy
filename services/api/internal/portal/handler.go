@@ -455,6 +455,10 @@ func (r *rateLimiter) allow(key string) bool {
 			kept = append(kept, t)
 		}
 	}
+	// Bug #8: evict empty keys to prevent unbounded map growth.
+	if len(kept) == 0 {
+		delete(r.buckets, key)
+	}
 	if len(kept) >= r.limit {
 		r.buckets[key] = kept
 		return false

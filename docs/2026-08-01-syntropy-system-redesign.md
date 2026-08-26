@@ -205,12 +205,11 @@ js.paystack.co
 *.interswitchng.com
 *.flutterwave.com
 *.remita.net
-
-# OS Captive Portal Check Endpoints
-captive.apple.com
-connectivitycheck.gstatic.com
-www.msftconnecttest.com
 ```
+
+OS captive-probe hosts (`captive.apple.com`, `connectivitycheck.gstatic.com`,
+`www.msftconnecttest.com`, …) must **not** be walled-garden. Allowing them
+makes the phone skip the splash. HTTP intercept of those probes **is** discovery.
 
 ---
 

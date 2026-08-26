@@ -128,12 +128,22 @@ has_module_call() {
   authorize_section | grep -Eq "^[[:space:]]*-?${1}[[:space:]]*(#.*)?$"
 }
 
+# Write through a path that may be a symlink. mv would replace the link and
+# leave FreeRADIUS reading the untouched target (seen as /etc/freeradius/...).
+write_in_place() {
+  src=$1
+  dest=$2
+  cat "$src" > "$dest"
+  rm -f "$src"
+}
+
 insert_into_authorize() {
   tmp="$(mktemp)"
   awk -v line="$1" '
     { print }
     !done && /^[[:space:]]*authorize[[:space:]]*\{$/ { print line; done=1 }
-  ' "$DEFAULT_SITE" > "$tmp" && mv "$tmp" "$DEFAULT_SITE"
+  ' "$DEFAULT_SITE" > "$tmp"
+  write_in_place "$tmp" "$DEFAULT_SITE"
 }
 
 if [ -f "$DEFAULT_SITE" ] && [ -w "$DEFAULT_SITE" ]; then
@@ -156,7 +166,8 @@ if [ -f "$DEFAULT_SITE" ] && [ -w "$DEFAULT_SITE" ]; then
       }
       in_s && $0 ~ /^[ \t]*sql/ { saw=1 }
       { print }
-    ' "$DEFAULT_SITE" > "${DEFAULT_SITE}.syn" && mv "${DEFAULT_SITE}.syn" "$DEFAULT_SITE"
+    ' "$DEFAULT_SITE" > "${DEFAULT_SITE}.syn"
+    write_in_place "${DEFAULT_SITE}.syn" "$DEFAULT_SITE"
   else
     printf '\nsession {\n\tsql\n}\n' >> "$DEFAULT_SITE"
   fi
@@ -188,39 +199,42 @@ if [ -f "$CLIENTS_CONF" ] && [ -w "$CLIENTS_CONF" ]; then
   fi
 fi
 
-# Never persist User-Password in radpostauth. Replace the whole xlat,
-# not %{User-Password} alone — that would leave %{***:-%{Chap-Password}}.
-for q in \
-  /etc/raddb/mods-config/sql/main/postgresql/queries.conf \
-  /etc/freeradius/3.0/mods-config/sql/main/postgresql/queries.conf
-do
-  if [ -f "$q" ] && [ -w "$q" ]; then
-    sed -i \
-      -e "s/'%{User-Password:-%{Chap-Password}}'/'***'/g" \
-      -e "s/'%{User-Password}'/'***'/g" \
-      "$q" || true
-    echo "syntropy-radius: redacted User-Password in $q" >&2
-  fi
-done
+# Patch each queries.conf once (raddb and /etc/freeradius may be the same inode).
+QUERIES_SEEN=" "
+patch_queries() {
+  q=$1
+  [ -f "$q" ] && [ -w "$q" ] || return 0
+  id=$(ls -i "$q" 2>/dev/null | awk '{print $1}')
+  [ -n "$id" ] || id=$q
+  case "$QUERIES_SEEN" in
+    *" $id "*) return 0 ;;
+  esac
+  QUERIES_SEEN="$QUERIES_SEEN$id "
 
-# Simultaneous-Use needs an active-session COUNT against radacct.
-# Stock queries.conf leaves simul_count_query commented. Enable idempotently.
-for q in \
-  /etc/raddb/mods-config/sql/main/postgresql/queries.conf \
-  /etc/freeradius/3.0/mods-config/sql/main/postgresql/queries.conf
-do
-  if [ -f "$q" ] && [ -w "$q" ]; then
-    sed -i -E 's/^[[:space:]]*#[[:space:]]*(simul_count_query)/\1/' "$q" || true
-    if ! grep -q '^[[:space:]]*simul_count_query' "$q"; then
-      printf '\nsimul_count_query = "SELECT COUNT(*) FROM ${acct_table1} WHERE username = '"'"'%%{SQL-User-Name}'"'"' AND acctstoptime IS NULL"\n' >> "$q"
-    fi
-    if grep -q 'Acct-Input-Gigawords' "$q" && grep -q 'Acct-Output-Gigawords' "$q"; then
-      echo "syntropy-radius: accounting folds Acct-*-Gigawords into 64-bit octets ($q)" >&2
-    else
-      echo "syntropy-radius: WARNING $q missing Acct-*-Gigawords fold — 4GiB wrap risk" >&2
-    fi
-    echo "syntropy-radius: simul_count_query enabled in $q" >&2
-  fi
-done
+  tmp="$(mktemp)"
+  sed \
+    -e "s/'%{User-Password:-%{Chap-Password}}'/'***'/g" \
+    -e "s/'%{User-Password}'/'***'/g" \
+    "$q" > "$tmp" || { rm -f "$tmp"; return 0; }
+  write_in_place "$tmp" "$q"
+  echo "syntropy-radius: redacted User-Password in $q" >&2
 
+  /usr/local/bin/patch-sql-queries.sh "$q"
+  if grep -q 'Acct-Input-Gigawords' "$q" && grep -q 'Acct-Output-Gigawords' "$q"; then
+    echo "syntropy-radius: accounting folds Acct-*-Gigawords into 64-bit octets ($q)" >&2
+  else
+    echo "syntropy-radius: WARNING $q missing Acct-*-Gigawords fold — 4GiB wrap risk" >&2
+  fi
+  echo "syntropy-radius: simul_count_query enabled in $q" >&2
+}
+
+patch_queries /etc/raddb/mods-config/sql/main/postgresql/queries.conf
+patch_queries /etc/freeradius/3.0/mods-config/sql/main/postgresql/queries.conf
+patch_queries /etc/freeradius/mods-config/sql/main/postgresql/queries.conf
+
+# Official 3.2 image user is freerad; /etc/raddb → /etc/freeradius.
+if [ "$(id -u)" = "0" ] && command -v gosu >/dev/null 2>&1 && id freerad >/dev/null 2>&1; then
+  chown -R freerad:freerad /etc/freeradius
+  exec gosu freerad "$@"
+fi
 exec "$@"

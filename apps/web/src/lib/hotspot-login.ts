@@ -118,6 +118,7 @@ export function decodeDestination(
           /* ignore bad portal origin */
         }
       }
+      if (isNasServletPath(u.pathname)) return "";
       return s;
     } catch {
       try {
@@ -161,8 +162,19 @@ export function mikrotikChapPassword(
   );
 }
 
-function isChapPlaceholder(raw: string): boolean {
-  return raw.length === 0 || /\$\([^)]+\)/.test(raw);
+/** Android CNA closes only after this URL returns 204 (empty). Not /status. */
+export const CNA_SUCCESS_URL = "http://connectivitycheck.gstatic.com/generate_204";
+
+function isNasServletPath(pathname: string): boolean {
+  const p = pathname.replace(/\/+$/, "") || "/";
+  return (
+    p === "/login" ||
+    p === "/status" ||
+    p === "/logout" ||
+    p === "/alogin" ||
+    p.endsWith("/connect.html") ||
+    p.endsWith("/login.html")
+  );
 }
 
 /** After Access-Accept, land on the NAS status page when dst is missing or Gate. */
@@ -175,6 +187,22 @@ export function nasStatusURL(loginTarget: string): string {
     return u.toString();
   } catch {
     return "http://login.hotspot/status";
+  }
+}
+
+/**
+ * Router-hosted connect page (same origin as /login). Gate navigates here
+ * after voucher/payment so the PAP POST is not mixed-content.
+ */
+export function hotspotConnectURL(loginTarget: string): string {
+  try {
+    const u = new URL(loginTarget.split("?")[0], DEFAULT_HOTSPOT_LOGIN_URL);
+    u.pathname = "/connect.html";
+    u.search = "";
+    u.hash = "";
+    return u.toString();
+  } catch {
+    return "http://login.hotspot/connect.html";
   }
 }
 
@@ -201,30 +229,35 @@ export type HotspotLoginRequest = {
 };
 
 /**
- * Fields posted (or put on a GET query) to MikroTik /login.
+ * Fields posted to MikroTik /login by the router-hosted connect.html.
  * popup is omitted — CNA mini-browsers block the alogin window.open path
  * and bounce the user back to Gate.
  */
 export function buildHotspotLogin(input: HotspotLoginInput): HotspotLoginRequest {
   const action = input.target.split("?")[0];
   const dst =
-    decodeDestination(input.dst, input.portalOrigin) || nasStatusURL(input.target);
-  const chapId = input.chapId ?? "";
-  const chapChallenge = (input.chapChallenge ?? "").trim();
-  const useChap = !isChapPlaceholder(chapId) && !isChapPlaceholder(chapChallenge);
-  const password = useChap
-    ? mikrotikChapPassword(chapId, input.password, chapChallenge)
-    : input.password;
-  const fields: HotspotLoginRequest["fields"] = {
-    username: input.username,
-    password,
-    dst,
+    decodeDestination(input.dst, input.portalOrigin) || CNA_SUCCESS_URL;
+  // Always PAP plaintext. CHAP-hashing the voucher/payment password while
+  // login-by includes http-pap makes FreeRADIUS compare an MD5 hex to
+  // Cleartext-Password → Access-Reject → login.html bounce to Gate.
+  return {
+    action,
+    fields: {
+      username: input.username,
+      password: input.password,
+      dst,
+    },
   };
-  if (useChap) {
-    fields["chap-id"] = chapId;
-    fields["chap-challenge"] = chapChallenge;
-  }
-  return { action, fields };
+}
+
+/** Top-level HTTP URL Gate uses to hand the phone to the NAS connect page. */
+export function buildHotspotConnectHref(input: HotspotLoginInput): string {
+  const req = buildHotspotLogin(input);
+  const q = new URLSearchParams();
+  q.set("username", req.fields.username);
+  q.set("password", req.fields.password);
+  if (req.fields.dst) q.set("dst", req.fields.dst);
+  return `${hotspotConnectURL(req.action)}?${q.toString()}`;
 }
 
 /* Compact MD5 (RFC 1321). Browser SubtleCrypto has no MD5. */

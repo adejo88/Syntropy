@@ -475,7 +475,7 @@ created → checkout_opened → awaiting_customer_payment
 
 | ID | Requirement |
 | :--- | :--- |
-| FR-NET-01 | Walled garden includes portal, API, Paystack, major Nigerian rails, OS captive detection hosts (see redesign §8.2). |
+| FR-NET-01 | Walled garden includes portal, API, Paystack, major Nigerian rails (see redesign §8.2). OS captive-probe hosts must **not** be walled-garden so HTTP intercept still opens the splash. |
 | FR-NET-02 | Hotspot maps duration → Session-Timeout (remaining); rate → Mikrotik-Rate-Limit; data → Recv/Xmit limits. |
 | FR-NET-03 | PPPoE maps Framed-Protocol/PPP, Service-Type, Framed-IP or pool. |
 | FR-NET-04 | Acct-Interim-Interval default 120 seconds. |

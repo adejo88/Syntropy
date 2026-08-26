@@ -1047,7 +1047,7 @@ type BootstrapResult struct {
 	Ports               []string      `json:"ports,omitempty"`
 	Checklist           []string      `json:"checklist,omitempty"`
 	Warnings            []string      `json:"warnings"`
-	// Zero-touch: paste one line into RouterOS terminal
+	// Zero-touch: paste into RouterOS New Terminal (WAN/DNS + fetch + import)
 	ZeroTouch    *ZeroTouchBundle `json:"zero_touch,omitempty"`
 	ArtifactID   *uuid.UUID       `json:"artifact_id,omitempty"`
 	DownloadURL  string           `json:"download_url,omitempty"`
@@ -1055,9 +1055,9 @@ type BootstrapResult struct {
 	MaxDownloads int              `json:"max_downloads,omitempty"`
 }
 
-// ZeroTouchBundle is the RouterOS one-liner + short fetch script.
+// ZeroTouchBundle is the RouterOS paste script + short fetch script.
 type ZeroTouchBundle struct {
-	// Command is a single line for New Terminal (fetch + import).
+	// Command is the New Terminal script (WAN DHCP + DNS, fetch, /import verbose).
 	Command string `json:"command"`
 	// FetchOnly downloads the .rsc without importing (safe preview on router).
 	FetchOnly string `json:"fetch_only"`
@@ -1523,7 +1523,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	}
 
 	// Persist artifact + zero-touch URL (path token)
-	zt, artifactID, err := s.storeBootstrapArtifact(ctx, orgID, routerID, actor, opts.Mode, rsc)
+	zt, artifactID, err := s.storeBootstrapArtifact(ctx, orgID, routerID, actor, opts.Mode, rsc, wan)
 	if err != nil {
 		// Non-fatal for lab if migration missing — still return script body
 		warnings = append(warnings, "Zero-touch link unavailable: "+err.Error())
@@ -1545,7 +1545,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	}
 
 	checklist = append([]string{
-		"ZERO-TOUCH: copy the one-line command into RouterOS New Terminal (router needs internet/DNS)",
+		"ZERO-TOUCH: paste the command into RouterOS New Terminal (it brings up WAN DHCP + DNS, then imports)",
 	}, checklist...)
 
 	warnings = append(warnings,
@@ -1584,6 +1584,7 @@ func (s *Service) storeBootstrapArtifact(
 	orgID, routerID, actor uuid.UUID,
 	mode BootstrapMode,
 	rsc string,
+	wan string,
 ) (*ZeroTouchBundle, uuid.UUID, error) {
 	tokenBytes := make([]byte, 24)
 	if _, err := rand.Read(tokenBytes); err != nil {
@@ -1594,23 +1595,9 @@ func (s *Service) storeBootstrapArtifact(
 	base := trimSlash(s.apiBase)
 	downloadURL := fmt.Sprintf("%s/v1/bootstrap/%s/rsc", base, pathToken)
 
-	// RouterOS zero-touch: configure DNS resolvers first, fetch over http(s), then import
-	// Use as-value / file for ROS7 compatibility
-	zeroTouch := fmt.Sprintf(
-		`:do { /ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes } on-error={}; :do { /file remove [find name=syntropy-bootstrap.rsc] } on-error={}; /tool fetch url="%s" mode=https dst-path=syntropy-bootstrap.rsc check-certificate=no; :delay 2s; /import file-name=syntropy-bootstrap.rsc`,
-		downloadURL,
-	)
-	// Lab may be http — also provide auto scheme based on api base
-	if strings.HasPrefix(base, "http://") {
-		zeroTouch = fmt.Sprintf(
-			`:do { /ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes } on-error={}; :do { /file remove [find name=syntropy-bootstrap.rsc] } on-error={}; /tool fetch url="%s" mode=http dst-path=syntropy-bootstrap.rsc; :delay 2s; /import file-name=syntropy-bootstrap.rsc`,
-			downloadURL,
-		)
-	}
-	fetchOnly := fmt.Sprintf(
-		`:do { /ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes } on-error={}; /tool fetch url="%s" dst-path=syntropy-bootstrap.rsc`,
-		downloadURL,
-	)
+	https := strings.HasPrefix(downloadURL, "https://")
+	zeroTouch := FetchImportCommand(downloadURL, "syntropy-bootstrap.rsc", wan, https)
+	fetchOnly := FetchOnlyCommand(downloadURL, "syntropy-bootstrap.rsc", wan, https)
 
 	// Revoke prior active tokens for this router on new generate/rotate
 	_, _ = s.pool.Exec(ctx, `
@@ -1737,7 +1724,7 @@ func (s *Service) upsertPlatformNAS(ctx context.Context, tx pgx.Tx, secret strin
 	if strings.TrimSpace(secret) == "" {
 		return fmt.Errorf("%w: radius secret empty", ErrInvalidInput)
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM nas WHERE nasname = $1`, platformNASName); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM nas WHERE nasname = $1 OR shortname = $2`, platformNASName, platformNASShort); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `
@@ -1745,6 +1732,27 @@ func (s *Service) upsertPlatformNAS(ctx context.Context, tx pgx.Tx, secret strin
 		VALUES ($1, $2, 'other', $3, 'platform CGNAT catch-all (NAS-Identifier isolates tenants)')
 	`, platformNASName, platformNASShort, secret)
 	return err
+}
+
+// EnsurePlatformNAS writes the CGNAT catch-all into SQL nas so a FreeRADIUS
+// restart with read_clients=yes is not empty. The live packet path is
+// clients.conf ipaddr=0.0.0.0/0; this keeps SQL in sync for ops/outbox.
+func (s *Service) EnsurePlatformNAS(ctx context.Context) error {
+	if s == nil || strings.TrimSpace(s.radiusSecret) == "" {
+		return nil
+	}
+	if s.pool == nil {
+		return nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.upsertPlatformNAS(ctx, tx, s.radiusSecret); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // allocatePeerIPTx takes the next unused host from the hub /24 (global, not per-org).

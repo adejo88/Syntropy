@@ -11,6 +11,9 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/hub-agent ./cmd/hub-agent
 
 FROM alpine:3.21
+LABEL org.opencontainers.image.title="Syntropy Edge" \
+	org.opencontainers.image.vendor="Salanium Technologies" \
+	org.opencontainers.image.source="https://github.com/salanium/syntropy"
 # wireguard-tools: `wg set` against host interface when network_mode=host
 RUN apk add --no-cache ca-certificates wget wireguard-tools \
  && adduser -D -u 10001 syntropy

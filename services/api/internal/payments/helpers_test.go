@@ -85,6 +85,19 @@ func TestHandoffTokenRoundTrip(t *testing.T) {
 }
 
 func TestSafeDestinationDecodesLinkOrigEsc(t *testing.T) {
+	if optionalMAC("aa-bb-cc-dd-ee-ff") != "AA:BB:CC:DD:EE:FF" {
+		t.Fatal("intent MAC must persist in canonical form")
+	}
+	if optionalMAC("not-a-mac") != nil {
+		t.Fatal("invalid MAC must be SQL NULL")
+	}
+	if optionalInet("10.10.0.50") != "10.10.0.50" {
+		t.Fatal("client IP must persist")
+	}
+	if optionalInet("not-an-ip") != nil {
+		t.Fatal("invalid IP must be SQL NULL")
+	}
+
 	got := safeDestination("http%3A%2F%2Fcaptive.apple.com%2Fhotspot-detect.html")
 	if got != "http://captive.apple.com/hotspot-detect.html" {
 		t.Fatalf("got %q", got)

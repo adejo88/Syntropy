@@ -68,10 +68,11 @@ If the AP runs its own captive portal or DHCP, clients never hit MikroTik Hotspo
 | Gateway | `10.10.0.1/24` (or custom) |
 | DHCP | authoritative, pool, **dns-server=gateway**, domain=dns-name |
 | Hotspot DNS | `/ip dns static` **dns-name → 10.10.0.1** |
-| Profile | `login-by=http-chap,http-pap,cookie,mac-cookie` |
+| Profile | `login-by=http-pap,cookie,mac-cookie` |
 | Server | `hs-syntropy` on bridge, idle-timeout 5m |
-| login.html | Gate redirect (fetch + inline fallback) |
-| Walled garden | Gate IP/host, API, PSPs, CNA, HS self |
+| login.html | HTTP splash → Gate (fetch + no-JS fallback) |
+| connect.html | Same-origin PAP POST after pay/voucher |
+| Walled garden | Gate IP/host, API, PSPs, HS self — not OS probes |
 | RADIUS | public Auth/Acct; CoA on WG |
 | Guest SSID | optional on-board open radio (fallback) |
 

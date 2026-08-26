@@ -283,28 +283,32 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO payment_intents (
 			id, org_id, router_id, package_id, amount_kobo, package_snapshot, phone, email,
+			mac_address, client_ip,
 			paystack_reference, provider, provider_reference, provider_metadata,
 			status, channel_preference, payment_intent_expires_at,
 			idempotency_key, access_code, authorization_url, fulfillment, handoff_token_hash
 		) VALUES (
-			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'{}'::jsonb,
+			$1,$2,$3,$4,$5,$6,$7,$8,$17::macaddr,$18::inet,$9,$10,$11,'{}'::jsonb,
 			'awaiting_customer_payment',$12,$13,$14,'','',$15,$16
 		) RETURNING id
 	`, id, rt.OrgID, rt.ID, pkg.ID, pkg.PriceKobo, snap, nullStr(phone), nullStr(email),
 		ref, provider, ref,
 		nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey), fulfillment, handoffHash,
+		optionalMAC(req.MacAddress), optionalInet(req.ClientIP),
 	).Scan(&id)
 	if err != nil {
 		err = s.pool.QueryRow(ctx, `
 			INSERT INTO payment_intents (
 				id, org_id, router_id, package_id, amount_kobo, package_snapshot, phone, email,
+				mac_address, client_ip,
 				paystack_reference, status, channel_preference, payment_intent_expires_at,
 				idempotency_key, access_code, authorization_url
 			) VALUES (
-				$1,$2,$3,$4,$5,$6,$7,$8,$9,'awaiting_customer_payment',$10,$11,$12,'',''
+				$1,$2,$3,$4,$5,$6,$7,$8,$13::macaddr,$14::inet,$9,'awaiting_customer_payment',$10,$11,$12,'',''
 			) RETURNING id
 		`, id, rt.OrgID, rt.ID, pkg.ID, pkg.PriceKobo, snap, nullStr(phone), nullStr(email),
 			ref, nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey),
+			optionalMAC(req.MacAddress), optionalInet(req.ClientIP),
 		).Scan(&id)
 		if err != nil {
 			return IntentView{}, err
@@ -907,10 +911,13 @@ func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInpu
 	`, entID, intentID)
 
 	// Outbox provision
+	var intentMAC string
+	_ = tx.QueryRow(ctx, `SELECT COALESCE(mac_address::text,'') FROM payment_intents WHERE id = $1`, intentID).Scan(&intentMAC)
 	payload, _ := json.Marshal(map[string]any{
 		"entitlement_id":    entID.String(),
 		"payment_intent_id": intentID.String(),
 		"router_id":         routerID.String(),
+		"mac_address":       intentMAC,
 	})
 	_, err = tx.Exec(ctx, `
 		INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload, status)

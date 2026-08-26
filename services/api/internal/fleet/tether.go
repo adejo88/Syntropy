@@ -46,8 +46,8 @@ func WriteSingleDeviceEnforcement(b *strings.Builder, hotspotBridge string) {
 	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether6 passthrough=no hop-limit=equal:63 comment=syntropy-tether6-hl63\"] } on-error={}\n", hotspotBridge)
 	b.WriteString(":do { [:parse \"/ipv6 firewall filter add chain=forward action=drop packet-mark=syntropy-tether6 comment=syntropy-tether6-drop\"] } on-error={}\n")
 
-	b.WriteString(":do { /ip hotspot user profile add name=syntropy-1dev shared-users=unlimited transparent-proxy=no keepalive-timeout=2m status-autorefresh=1m } on-error={\n")
-	b.WriteString("  :do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=unlimited } on-error={}\n")
+	b.WriteString(":do { /ip hotspot user profile add name=syntropy-1dev shared-users=unlimited transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={\n")
+	b.WriteString("  :do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=unlimited keepalive-timeout=none status-autorefresh=none } on-error={}\n")
 	b.WriteString("}\n")
 	b.WriteString(":do { /ip hotspot user profile set [find name=default] shared-users=unlimited } on-error={}\n")
 	b.WriteString(":do { /ip hotspot set [find name=hs-syntropy] addresses-per-mac=1 } on-error={}\n")

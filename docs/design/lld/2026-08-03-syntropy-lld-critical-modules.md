@@ -1483,10 +1483,11 @@ type BootstrapService interface {
 5. Optional: generate API user/pass for socket mode; encrypt pass in app
 6. Render .rsc:
      - /interface wireguard + peer hub endpoint:51820 PersistentKeepalive=25
-     - /radius add address=radius.syntropy.io secret=... nas-id=nas_identifier
+     - /radius add address=radius.syntropy.io secret=... comment=syntropy; /system identity set name=nas_identifier
      - /radius incoming enable; accept hub WG IP
-     - hotspot profile RADIUS; walled-garden (wifi/api/paystack/rails/captive)
-     - hotspot login redirect → https://gate.syntropy.io/?router=slug&mac=$(mac)&ip=$(ip)&link-login=...
+     - hotspot profile RADIUS; walled-garden (gate/api/paystack/PSPs — not OS captive probes)
+     - hotspot login.html (HTTP splash, WISPr, no-JS Continue) → Gate
+     - hotspot connect.html same-origin PAP POST after voucher/payment
      - firewall: block public 8728; allow WG
 7. Set bootstrap_secrets_delivered_at; return JSON
 8. Never re-return private key; re-bootstrap rotates
@@ -1494,13 +1495,17 @@ type BootstrapService interface {
 
 ### Walled garden domains (must include)
 
+Pre-auth allowlist is Gate + API + PSPs only. OS captive-probe hosts
+(`captive.apple.com`, `connectivitycheck.gstatic.com`,
+`www.msftconnecttest.com`, …) must **not** be walled-garden — allowing them
+makes the phone think it already has internet, so the splash never opens.
+
 ```
 gate.syntropy.io
 api.syntropy.io
 paystack.com / *.paystack.com / *.paystack.co
 checkout.paystack.com, api.paystack.co, js.paystack.co
 *.interswitchng.com, *.flutterwave.com, *.remita.net
-captive.apple.com, connectivitycheck.gstatic.com, www.msftconnecttest.com
 ```
 
 ## 11.5 Concurrency

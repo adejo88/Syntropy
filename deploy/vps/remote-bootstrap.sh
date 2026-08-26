@@ -434,12 +434,28 @@ else
   fi
 fi
 
-log "Checking radius container"
-if docker ps --format '{{.Names}}' | grep -qx syntropy-radius; then
-  log "radius container running"
+log "Waiting for FreeRADIUS (UDP 1812)"
+RADIUS_OK=0
+for i in $(seq 1 30); do
+  if docker logs syntropy-radius 2>&1 | grep -q "Ready to process requests"; then
+    RADIUS_OK=1
+    break
+  fi
+  if docker logs syntropy-radius 2>&1 | grep -q "Errors reading or parsing"; then
+    dump_fail
+    die "FreeRADIUS config failed to parse — NAS logins will time out"
+  fi
+  if ! docker ps --format '{{.Names}}' | grep -qx syntropy-radius; then
+    dump_fail
+    die "syntropy-radius container is not running"
+  fi
+  sleep 2
+done
+if [[ "$RADIUS_OK" -eq 1 ]]; then
+  log "FreeRADIUS ready"
 else
-  log "WARN: syntropy-radius not running"
-  "${COMPOSE[@]}" logs --tail=40 radius 2>&1 || true
+  dump_fail
+  die "FreeRADIUS did not become ready (UDP 1812). Check docker logs syntropy-radius"
 fi
 
 log "Deploy complete"

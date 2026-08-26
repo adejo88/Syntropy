@@ -3,8 +3,11 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import {
   allowedHotspotLogin,
+  buildHotspotConnectHref,
   buildHotspotLogin,
+  CNA_SUCCESS_URL,
   decodeDestination,
+  hotspotConnectURL,
   hotspotLoginFallback,
   mikrotikChapPassword,
   nasStatusURL,
@@ -149,7 +152,7 @@ test("buildHotspotLogin omits popup and uses PAP when chap is absent", () => {
   assert.equal(r.fields.popup, undefined);
 });
 
-test("buildHotspotLogin hashes password when chap-id and challenge are present", () => {
+test("buildHotspotLogin always uses PAP plaintext even if chap params are present", () => {
   const r = buildHotspotLogin({
     target: "http://10.10.0.1/login",
     username: "e_abc",
@@ -157,13 +160,10 @@ test("buildHotspotLogin hashes password when chap-id and challenge are present",
     chapId: "\x01",
     chapChallenge: "xyz",
   });
-  assert.equal(
-    r.fields.password,
-    mikrotikChapPassword("\x01", "Z629N-5KQUM", "xyz"),
-  );
+  assert.equal(r.fields.password, "Z629N-5KQUM");
   assert.equal(r.fields.username, "e_abc");
-  assert.equal(r.fields["chap-id"], "\x01");
-  assert.equal(r.fields["chap-challenge"], "xyz");
+  assert.equal(r.fields["chap-id"], undefined);
+  assert.equal(r.fields["chap-challenge"], undefined);
 });
 
 test("buildHotspotLogin ignores leftover MikroTik placeholders for chap", () => {
@@ -175,6 +175,7 @@ test("buildHotspotLogin ignores leftover MikroTik placeholders for chap", () => 
     chapChallenge: "$(chap-challenge)",
   });
   assert.equal(r.fields.password, "plain");
+  assert.equal(r.fields["chap-id"], undefined);
 });
 
 test("buildHotspotLogin drops double-encoded dst and Gate origin", () => {
@@ -192,7 +193,26 @@ test("buildHotspotLogin drops double-encoded dst and Gate origin", () => {
     dst: "https://gate.example/p/shop",
     portalOrigin: "https://gate.example",
   });
-  assert.equal(gate.fields.dst, "http://login.hotspot/status");
+  assert.equal(gate.fields.dst, CNA_SUCCESS_URL);
+});
+
+test("decodeDestination drops NAS login/status/connect so CNA is not parked on them", () => {
+  assert.equal(decodeDestination("http://main.wifi/connect.html"), "");
+  assert.equal(decodeDestination("http://main.wifi/login"), "");
+  assert.equal(decodeDestination("http://main.wifi/status"), "");
+  assert.equal(
+    decodeDestination("http://connectivitycheck.gstatic.com/generate_204"),
+    "http://connectivitycheck.gstatic.com/generate_204",
+  );
+});
+
+test("buildHotspotLogin defaults dst to the Android CNA success URL", () => {
+  const r = buildHotspotLogin({
+    target: "http://main.wifi/login",
+    username: "e_abc",
+    password: "x",
+  });
+  assert.equal(r.fields.dst, CNA_SUCCESS_URL);
 });
 
 test("nasStatusURL is the hotspot status page on the same NAS", () => {
@@ -203,7 +223,35 @@ test("nasStatusURL is the hotspot status page on the same NAS", () => {
   );
 });
 
-test("buildHotspotLogin keeps a space chap-id (RouterOS binary octet)", () => {
+test("hotspotConnectURL is the NAS html-directory connect page", () => {
+  assert.equal(
+    hotspotConnectURL("http://10.10.0.1/login"),
+    "http://10.10.0.1/connect.html",
+  );
+  assert.equal(
+    hotspotConnectURL("http://login.hotspot/login?dst=1"),
+    "http://login.hotspot/connect.html",
+  );
+});
+
+test("buildHotspotConnectHref navigates to connect.html with PAP query", () => {
+  const href = buildHotspotConnectHref({
+    target: "http://login.hotspot/login",
+    username: "e_abc",
+    password: "Z629N-5KQUM",
+    dst: "http://captive.apple.com/hotspot-detect.html",
+  });
+  const u = new URL(href);
+  assert.equal(u.pathname, "/connect.html");
+  assert.equal(u.searchParams.get("username"), "e_abc");
+  assert.equal(u.searchParams.get("password"), "Z629N-5KQUM");
+  assert.equal(
+    u.searchParams.get("dst"),
+    "http://captive.apple.com/hotspot-detect.html",
+  );
+});
+
+test("buildHotspotLogin never sends a space chap-id as CHAP", () => {
   const r = buildHotspotLogin({
     target: "http://10.10.0.1/login",
     username: "e_abc",
@@ -211,9 +259,6 @@ test("buildHotspotLogin keeps a space chap-id (RouterOS binary octet)", () => {
     chapId: " ",
     chapChallenge: "xyz",
   });
-  assert.equal(r.fields["chap-id"], " ");
-  assert.equal(
-    r.fields.password,
-    mikrotikChapPassword(" ", "Z629N-5KQUM", "xyz"),
-  );
+  assert.equal(r.fields.password, "Z629N-5KQUM");
+  assert.equal(r.fields["chap-id"], undefined);
 });

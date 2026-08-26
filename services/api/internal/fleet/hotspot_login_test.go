@@ -1,6 +1,8 @@
 package fleet
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -42,5 +44,110 @@ func TestHotspotLoginHTMLEncodesLinkOrigOnce(t *testing.T) {
 	}
 	if strings.Contains(html, `encodeURIComponent("$(link-orig-esc)")`) {
 		t.Fatal("JS must not encode $(link-orig-esc) — that double-encodes dst and Gate drops it")
+	}
+}
+
+func TestHotspotLoginHTMLNoJSUsesEscapedVars(t *testing.T) {
+	html := HotspotLoginHTML("https://gate.example", "shop")
+	if !strings.Contains(html, "mac=$(mac-esc)") {
+		t.Fatal("no-JS href/meta must use $(mac-esc) so old CNAs can follow Continue")
+	}
+	if !strings.Contains(html, "link-login=$(link-login-only-esc)") {
+		t.Fatal("no-JS href must use $(link-login-only-esc) — raw http:// in the query breaks the URL")
+	}
+	if !strings.Contains(html, `content="1;url=`) {
+		t.Fatal("unauthenticated splash meta refresh must send the CNA to Gate")
+	}
+	if strings.Contains(html, "$(if ") {
+		t.Fatal("login.html must not use $(if) — nested hotspot conditionals break CNA splash")
+	}
+}
+
+func TestHotspotLoginHTMLWISPr(t *testing.T) {
+	html := HotspotLoginHTML("https://gate.example", "shop")
+	if !strings.Contains(html, "WISPAccessGatewayParam") {
+		t.Fatal("login.html must include WISPr so older clients discover the NAS login URL")
+	}
+	if !strings.Contains(html, "<LoginURL>$(link-login-only)</LoginURL>") {
+		t.Fatal("WISPr LoginURL must be the NAS PAP endpoint")
+	}
+}
+
+func TestHotspotLoginHTMLOmitsChap(t *testing.T) {
+	html := HotspotLoginHTML("https://gate.example", "shop")
+	if strings.Contains(html, "chap-id") || strings.Contains(html, "chap-challenge") {
+		t.Fatal("Gate must not receive chap-id/challenge — that makes it hash PAP passwords")
+	}
+}
+
+func TestHotspotConnectHTMLSameOriginPAP(t *testing.T) {
+	html := HotspotConnectHTML()
+	for _, want := range []string{
+		`method="post"`,
+		`action="$(link-login-only)"`,
+		`name="username"`,
+		`name="password"`,
+		`name="dst"`,
+		`synParam("username")`,
+		`f.submit()`,
+		`connectivitycheck.gstatic.com/generate_204`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("connect.html missing %q", want)
+		}
+	}
+	if strings.Contains(html, "chap-id") {
+		t.Fatal("connect.html must be PAP only")
+	}
+	if strings.Contains(html, "popup") {
+		t.Fatal("connect.html must not set popup")
+	}
+}
+
+func TestHotspotALoginHTMLNoPopup(t *testing.T) {
+	html := HotspotALoginHTML()
+	if strings.Contains(html, "window.open") || strings.Contains(html, "popup") {
+		t.Fatal("alogin must not open a popup — CNA blocks it")
+	}
+	if !strings.Contains(html, "$(link-redirect)") {
+		t.Fatal("alogin must follow dst/link-redirect")
+	}
+	if !strings.Contains(html, `content="3;url=$(link-redirect)"`) {
+		t.Fatal("alogin must delay the CNA probe so the hotspot host is authorized first")
+	}
+}
+
+func TestHotspotErrorHTMLDoesNotBounceToGate(t *testing.T) {
+	html := HotspotErrorHTML()
+	if strings.Contains(html, "http-equiv=\"refresh\"") {
+		t.Fatal("error.html must not auto-redirect (that loops session-restored with no internet)")
+	}
+	if !strings.Contains(html, "$(link-login-only)") {
+		t.Fatal("error.html should offer a retry on the NAS")
+	}
+}
+
+func TestServeHotspotFile(t *testing.T) {
+	h := ServeHotspotFile("https://gate.example")
+	for _, file := range []string{"login.html", "connect.html", "alogin.html", "error.html"} {
+		req := httptest.NewRequest(http.MethodGet, "/hotspot/shop/"+file, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("%s: status %d", file, rec.Code)
+		}
+		body := rec.Body.String()
+		if file == "login.html" && !strings.Contains(body, "/p/shop") {
+			t.Fatal("login.html must point at this slug's Gate")
+		}
+		if file == "connect.html" && !strings.Contains(body, "$(link-login-only)") {
+			t.Fatal("connect.html must post to NAS login")
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/hotspot/shop/evil.html", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 404 {
+		t.Fatalf("unknown file should 404, got %d", rec.Code)
 	}
 }

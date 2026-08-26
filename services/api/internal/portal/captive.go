@@ -47,6 +47,9 @@ type CaptiveSession struct {
 // SessionLookup finds entitlement candidates for a normalized device MAC.
 type SessionLookup interface {
 	ByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac string) ([]CaptiveSession, error)
+	// ByIP finds candidates by the client's hotspot-side IP (radacct framedipaddress).
+	// Used as fallback when RFC 8910 Option 114 probes arrive without ?mac=.
+	ByIP(ctx context.Context, orgID, routerID uuid.UUID, ip string) ([]CaptiveSession, error)
 }
 
 // CaptiveHandler serves GET /v1/captive/{routerSlug} (RFC 8908 state document).
@@ -104,6 +107,38 @@ func (s *PGSessions) ByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac s
 	return out, rows.Err()
 }
 
+// ByIP returns candidates matched via the radacct framedipaddress (hotspot-side
+// DHCP IP). Used when the RFC 8910 Option 114 probe arrives without ?mac=.
+func (s *PGSessions) ByIP(ctx context.Context, orgID, routerID uuid.UUID, ip string) ([]CaptiveSession, error) {
+	if ip == "" {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT e.id, e.status, e.expires_at, e.bytes_used, e.bytes_limit
+		FROM session_bindings sb
+		JOIN entitlements e ON e.id = sb.entitlement_id
+		JOIN radacct ra ON ra.username = sb.radius_username
+		     AND ra.acctstoptime IS NULL
+		     AND ra.framedipaddress = $1::inet
+		WHERE e.org_id = $2 AND e.router_id = $3
+		ORDER BY e.expires_at DESC
+		LIMIT 4
+	`, ip, orgID, routerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CaptiveSession
+	for rows.Next() {
+		var cs CaptiveSession
+		if err := rows.Scan(&cs.EntitlementID, &cs.Status, &cs.ExpiresAt, &cs.BytesUsed, &cs.BytesLimit); err != nil {
+			return nil, err
+		}
+		out = append(out, cs)
+	}
+	return out, rows.Err()
+}
+
 // captiveResponse uses exact RFC 8908 field names.
 type captiveResponse struct {
 	Captive          bool   `json:"captive"`
@@ -140,16 +175,39 @@ func (h *CaptiveHandler) State(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid mac parameter")
 			return
 		}
-		cands, err := h.sessions.ByMAC(r.Context(), rt.OrgID, rt.ID, mac)
-		if err != nil {
-			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "session lookup failed")
-			return
+		if h.sessions != nil {
+			cands, err := h.sessions.ByMAC(r.Context(), rt.OrgID, rt.ID, mac)
+			if err != nil {
+				httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "session lookup failed")
+				return
+			}
+			now := time.Now().UTC()
+			for _, cs := range cands {
+				if captiveSessionValid(cs, now) {
+					fillAuthenticatedState(&resp, cs, now)
+					break
+				}
+			}
 		}
-		now := time.Now().UTC()
-		for _, cs := range cands {
-			if captiveSessionValid(cs, now) {
-				fillAuthenticatedState(&resp, cs, now)
-				break
+	} else if h.sessions != nil {
+		// RFC 8910 Option 114 probes arrive without ?mac=. Fall back to IP-based
+		// lookup using the client's observed address (which is the hotspot-side
+		// DHCP IP before NAT) matched against radacct.framedipaddress.
+		clientIP := strings.TrimSpace(r.RemoteAddr)
+		if i := strings.LastIndex(clientIP, ":"); i > 0 {
+			clientIP = clientIP[:i]
+		}
+		clientIP = strings.Trim(clientIP, "[]")
+		if clientIP != "" {
+			cands, err := h.sessions.ByIP(r.Context(), rt.OrgID, rt.ID, clientIP)
+			if err == nil {
+				now := time.Now().UTC()
+				for _, cs := range cands {
+					if captiveSessionValid(cs, now) {
+						fillAuthenticatedState(&resp, cs, now)
+						break
+					}
+				}
 			}
 		}
 	}

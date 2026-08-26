@@ -94,8 +94,23 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 		svcType = "hotspot"
 	}
 	if status == "active" {
-		_, _ = tx.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW() WHERE id = $1`, outboxID)
-		return tx.Commit(ctx)
+		// Bug #7: verify radcheck credentials exist before short-circuiting.
+		// If radcheck was wiped (e.g., by data-exhaust cleanup or router reboot),
+		// an "active" entitlement with no RADIUS rows yields Access-Reject on login.
+		checkUser := LoginUsername(svcType, "", "", entitlementID)
+		if presetUser != nil {
+			p := strings.TrimSpace(*presetUser)
+			if strings.HasPrefix(p, "e_") || strings.HasPrefix(p, "p_") {
+				checkUser = p
+			}
+		}
+		var radcheckExists bool
+		_ = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM radcheck WHERE username = $1 AND attribute = 'Cleartext-Password')`, checkUser).Scan(&radcheckExists)
+		if radcheckExists {
+			_, _ = tx.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW() WHERE id = $1`, outboxID)
+			return tx.Commit(ctx)
+		}
+		// Fall through to full re-provision when radcheck is missing.
 	}
 	if status == "expired" || status == "revoked" {
 		_, _ = tx.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'entitlement not provisionable' WHERE id = $1`, outboxID)
@@ -216,16 +231,27 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 	if wgIP != nil && *wgIP != "" {
 		coaIP = strings.Split(*wgIP, "/")[0]
 	}
+	var mac any
+	if intentID != nil {
+		var macRaw *string
+		_ = tx.QueryRow(ctx, `SELECT mac_address::text FROM payment_intents WHERE id = $1`, *intentID).Scan(&macRaw)
+		if macRaw != nil {
+			if n := NormalizeMAC(*macRaw); n != "" {
+				mac = n
+			}
+		}
+	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO session_bindings (entitlement_id, nas_id, nas_identifier, radius_username, wg_coa_target_ip, updated_at)
-		VALUES ($1,$2,$3,$4,$5::inet,NOW())
+		INSERT INTO session_bindings (entitlement_id, nas_id, nas_identifier, radius_username, wg_coa_target_ip, mac_address, updated_at)
+		VALUES ($1,$2,$3,$4,$5::inet,$6::macaddr,NOW())
 		ON CONFLICT (entitlement_id) DO UPDATE SET
 			radius_username = EXCLUDED.radius_username,
 			nas_identifier = EXCLUDED.nas_identifier,
 			nas_id = COALESCE(EXCLUDED.nas_id, session_bindings.nas_id),
 			wg_coa_target_ip = COALESCE(EXCLUDED.wg_coa_target_ip, session_bindings.wg_coa_target_ip),
+			mac_address = COALESCE(EXCLUDED.mac_address, session_bindings.mac_address),
 			updated_at = NOW()
-	`, entitlementID, nasID, nasIdent, username, coaIP)
+	`, entitlementID, nasID, nasIdent, username, coaIP, mac)
 	if err != nil {
 		return err
 	}

@@ -49,7 +49,7 @@ func TestNetworkConfigOps(t *testing.T) {
 		if op.Menu == "/ip/hotspot/profile" && op.Action == OpActionAdd {
 			foundProfile = true
 			if op.Params["dns-name"] != "myhotspot.wifi" || op.Params["use-radius"] != "yes" ||
-				op.Params["login-by"] != "http-pap,http-chap,cookie,mac-cookie" {
+				op.Params["login-by"] != "http-pap,cookie,mac-cookie" {
 				t.Fatalf("profile params wrong: %v", op.Params)
 			}
 		}

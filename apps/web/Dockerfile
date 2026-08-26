@@ -20,6 +20,9 @@ ENV SYNTROPY_API_PROXY_TARGET=$SYNTROPY_API_PROXY_TARGET
 RUN npm run build
 
 FROM node:22-alpine AS runner
+LABEL org.opencontainers.image.title="Syntropy Web" \
+	org.opencontainers.image.vendor="Salanium Technologies" \
+	org.opencontainers.image.source="https://github.com/salanium/syntropy"
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1

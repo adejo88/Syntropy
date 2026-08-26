@@ -1,5 +1,5 @@
 # Syntropy monorepo — Phase 0
-.PHONY: bootstrap up down migrate api web worker hub test test-api test-web lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke
+.PHONY: bootstrap up down migrate api web worker hub test test-api test-web test-radius lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke
 
 ROOT := $(abspath .)
 API  := $(ROOT)/services/api
@@ -98,7 +98,15 @@ hub:
 web:
 	cd $(WEB) && npm run dev
 
-test: test-api test-web
+test: test-api test-web test-radius
+
+test-radius:
+	sh $(ROOT)/deploy/radius/patch-sql-queries.test.sh
+	sh $(ROOT)/deploy/radius/clients.conf.test.sh
+	grep -q 'read_clients = no' $(ROOT)/deploy/radius/raddb/mods-available/sql
+	grep -q 'FROM freeradius/freeradius-server:3.2' $(ROOT)/deploy/radius/Dockerfile
+	! grep -q 'freeradius-server:latest' $(ROOT)/deploy/radius/Dockerfile
+	! grep -q 'syntropy-.*:local' $(ROOT)/deploy/compose/docker-compose.yml
 
 test-api:
 	cd $(API) && go test ./...
@@ -130,7 +138,7 @@ build-hub:
 build-web:
 	cd $(WEB) && npm run build
 
-ci: lint-api test-api typecheck-web lint-web build-api build-hub
+ci: lint-api test-api test-radius typecheck-web lint-web build-api build-hub
 
 ## demo: Phase 0 exit criteria — org create, login, encrypted paystack store
 demo:
