@@ -1196,6 +1196,62 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
 
+  /v1/portal/voucher/redeem:
+    post:
+      tags: [Portal]
+      operationId: portalRedeemVoucherAlias
+      summary: Redeem voucher code (canonical path)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, router_slug]
+              properties:
+                code:
+                  type: string
+                  example: JSTF-AB12-CD34-EF56
+                router_slug:
+                  type: string
+                  example: lab-gate
+                mac_address:
+                  type: string
+            example:
+              code: JSTF-AB12-CD34-EF56
+              router_slug: lab-gate
+      responses:
+        "200":
+          description: Session created or queued for provision
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entitlement_id:
+                    type: string
+                    format: uuid
+                  service_type:
+                    $ref: "#/components/schemas/ServiceType"
+                  provision_status:
+                    $ref: "#/components/schemas/ProvisionStatus"
+                  hotspot_login:
+                    oneOf:
+                      - $ref: "#/components/schemas/HotspotLogin"
+                      - type: "null"
+                example:
+                  entitlement_id: 550e8400-e29b-41d4-a716-446655440062
+                  service_type: hotspot
+                  provision_status: pending
+                  hotspot_login: null
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
   /v1/portal/entitlements/{entitlementId}/hotspot_login:
     get:
       tags: [Portal]

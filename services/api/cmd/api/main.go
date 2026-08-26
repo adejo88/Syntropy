@@ -207,6 +207,7 @@ func main() {
 		r.Post("/portal/restore", portalH.Restore)
 		r.Post("/portal/restore/rotate", portalH.RestoreRotate)
 		r.Post("/portal/redeem", agentH.Redeem)
+		r.Post("/portal/voucher/redeem", agentH.Redeem)
 		revealRL := ratelimit.New(20, time.Minute)
 		r.Get("/portal/entitlements/{entitlementId}/hotspot_login", func(w http.ResponseWriter, req *http.Request) {
 			if !revealRL.Allow("hs:" + req.RemoteAddr) {

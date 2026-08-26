@@ -51,7 +51,7 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		t.Fatal("must not restrict Winbox/SSH listen-address during bootstrap (drops Ethernet install)")
 	}
 
-	// Zero-touch network pieces for Open Gateway
+	// Zero-touch network pieces for Captive Hotspot
 	for _, want := range []string{
 		"persistent-keepalive=25s",
 		"syn-abc123",
@@ -59,6 +59,21 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		"on-error={}",
 		"private-key=\"PRIV\"",
 		"Syntropy bootstrap v9.0",
+		"Full Captive Hotspot Mode",
+		"/radius add service=hotspot,ppp address=radius.syntropy.io",
+		"secret=\"secret\"",
+		"/radius incoming set accept=yes port=3799",
+		"/ip hotspot profile add name=syntropy-profile use-radius=yes",
+		"login-by=http-pap,cookie,mac-cookie",
+		"/ip hotspot add name=hs-syntropy interface=bridge-syntropy-hs profile=syntropy-profile",
+		"code=114 value=\"'https://gate.syntropy.io/v1/captive/lab-gate'\"",
+		"comment=syntropy-capport",
+		"dst-host=gate.syntropy.io",
+		"dst-host=api.syntropy.io",
+		"dst-host=paystack.com",
+		"dst-host=*.monnify.com",
+		"dst-host=*.opaycheckout.com",
+		"syntropy-tether-ttl1",
 		"syntropy-coa-in",
 		"syntropy-drop-wan-new",
 		"syntropy-drop-invalid",
@@ -69,7 +84,6 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		"name=hs-pool",
 		"name=hs-dhcp",
 		"action=masquerade",
-		"syntropy-fwd-lan-wan",
 		"/interface list member add list=WAN",
 		"/system ntp client servers remove [find]",
 		"comment=syntropy-drop-invalid",
@@ -92,16 +106,11 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		t.Fatal("must wait for WAN DHCP bound before WireGuard peer add")
 	}
 
-	// Forward LAN to WAN directly (Open Gateway)
-	if !strings.Contains(rsc, "comment=syntropy-fwd-lan-wan") {
-		t.Fatal("must forward LAN traffic to WAN directly")
-	}
-
-	// Hotspot / Captive portal must NOT be installed
-	if strings.Contains(rsc, "/ip hotspot profile add") ||
-		strings.Contains(rsc, "profile=syntropy-profile") ||
-		strings.Contains(rsc, "hotspot=auth") {
-		t.Fatal("captive portal / hotspot must not be created in open gateway mode")
+	// Captive probe hosts must NOT be in walled garden (must be intercepted)
+	for _, probeHost := range []string{"captive.apple.com", "connectivitycheck.gstatic.com", "www.msftconnecttest.com"} {
+		if strings.Contains(rsc, "dst-host="+probeHost) {
+			t.Fatalf("captive probe host %s must NOT be in walled garden", probeHost)
+		}
 	}
 }
 
@@ -198,5 +207,73 @@ func TestDeriveMgmtSubnet(t *testing.T) {
 	}
 	if got := deriveMgmtSubnet("10.0.0.2/32"); got != "10.0.0.0/24" {
 		t.Fatalf("got %s want 10.0.0.0/24", got)
+	}
+}
+
+func TestRenderRSCStructureAndBraceMatching(t *testing.T) {
+	rsc := RenderRSC(BootstrapParams{
+		NasIdentifier:  "syn-test-nas",
+		PortalSlug:     "my-site",
+		Mode:           BootstrapModeFull,
+		RadiusHost:     "radius.example.com",
+		RadiusSecret:   "mysecret123",
+		WGPrivateKey:   "KEY==",
+		WGPublicKey:    "PUB==",
+		WGEndpoint:     "hub.example.com:51820",
+		WGAllowedIP:    "10.66.0.12/32",
+		WGHubPublicKey: "HUBPUB==",
+		PortalHost:     "gate.example.com",
+		APIHost:        "api.example.com",
+		IncludeSecrets: true,
+		TelemetryURL:   "http://gate.example.com/v1/edge/telemetry/tok",
+		ROSAPIUser:     "syntropy-edge",
+		ROSAPIPass:     "pass@123",
+	})
+
+	// Check balanced braces {}
+	openCount := 0
+	for _, ch := range rsc {
+		if ch == '{' {
+			openCount++
+		} else if ch == '}' {
+			openCount--
+		}
+		if openCount < 0 {
+			t.Fatal("found closing brace '}' before matching opening brace '{'")
+		}
+	}
+	if openCount != 0 {
+		t.Fatalf("unbalanced braces in rendered RSC script (unmatched opens: %d)", openCount)
+	}
+}
+
+func TestCanonicalWalledGarden(t *testing.T) {
+	wg := CanonicalWalledGarden("portal.example.com", "api.example.com")
+	foundPortal := false
+	foundAPI := false
+	foundPaystack := false
+	foundMonnify := false
+
+	for _, entry := range wg {
+		if entry.Host == "portal.example.com" {
+			foundPortal = true
+		}
+		if entry.Host == "api.example.com" {
+			foundAPI = true
+		}
+		if strings.Contains(entry.Host, "paystack") {
+			foundPaystack = true
+		}
+		if strings.Contains(entry.Host, "monnify") {
+			foundMonnify = true
+		}
+		if strings.Contains(entry.Host, "apple.com") || strings.Contains(entry.Host, "gstatic.com") {
+			t.Fatalf("captive probe host %s must NOT be in walled garden", entry.Host)
+		}
+	}
+
+	if !foundPortal || !foundAPI || !foundPaystack || !foundMonnify {
+		t.Fatalf("canonical walled garden missing essential hosts: portal=%v api=%v paystack=%v monnify=%v",
+			foundPortal, foundAPI, foundPaystack, foundMonnify)
 	}
 }

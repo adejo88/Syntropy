@@ -151,3 +151,45 @@ func TestServeHotspotFile(t *testing.T) {
 		t.Fatalf("unknown file should 404, got %d", rec.Code)
 	}
 }
+
+func TestHotspotConnectHTMLBug2MissingCredentialsVisibleError(t *testing.T) {
+	html := HotspotConnectHTML()
+	if !strings.Contains(html, "Missing credentials") {
+		t.Fatal("connect.html must show visible 'Missing credentials' header on missing parameters (Bug #2)")
+	}
+	if !strings.Contains(html, "Go back to the portal and tap Connect again") {
+		t.Fatal("connect.html must instruct user to go back to portal on missing credentials (Bug #2)")
+	}
+}
+
+func TestHotspotALoginHTMLBug4WalledGardenPathFilter(t *testing.T) {
+	html := HotspotALoginHTML()
+	if !strings.Contains(html, `bad = p.indexOf("/p/") === 0`) {
+		t.Fatal("alogin.html must filter out /p/ portal paths to avoid parking CNA on walled garden (Bug #4)")
+	}
+	if !strings.Contains(html, `p === "/login"`) || !strings.Contains(html, `p === "/status"`) {
+		t.Fatal("alogin.html must filter servlet paths (Bug #4)")
+	}
+}
+
+func TestNormalizePortalBase(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"", "http://localhost"},
+		{"localhost", "http://localhost"},
+		{"192.168.88.1", "http://192.168.88.1"},
+		{"https://192.168.88.1", "http://192.168.88.1"},
+		{"gate.syntropy.io", "https://gate.syntropy.io"},
+		{"https://gate.syntropy.io", "https://gate.syntropy.io"},
+		{"http://gate.syntropy.io", "http://gate.syntropy.io"},
+	}
+	for _, tc := range tests {
+		got := NormalizePortalBase(tc.input)
+		if got != tc.want {
+			t.Errorf("NormalizePortalBase(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
