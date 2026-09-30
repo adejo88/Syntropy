@@ -3,11 +3,24 @@
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { AlertCircle, CheckCircle2, ClipboardPaste, Loader2, Ticket } from "lucide-react";
+import {
+  AlertCircle,
+  ClipboardPaste,
+  KeyRound,
+  Loader2,
+  Wifi,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { redeemVoucher } from "@/lib/api";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { redeemRestoreToken, redeemVoucher } from "@/lib/api";
 import { sessionErrorMessage } from "@/lib/session-restore";
 import {
   redeemVoucherSchema,
@@ -22,7 +35,7 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 
-type VoucherRedeemProps = {
+export type VoucherRedeemProps = {
   slug: string;
   mac?: string;
   accent?: string;
@@ -35,15 +48,29 @@ type VoucherRedeemProps = {
     restoreToken?: string,
     code?: string,
   ) => void;
+  onRestored?: (
+    username: string,
+    password: string,
+    entitlementId: string,
+    restoreToken: string,
+  ) => void;
 };
 
 export function VoucherRedeem({
   slug,
   mac,
-  accent = "#00B8A9",
+  accent = "#18181b",
   onSuccess,
+  onRestored,
 }: VoucherRedeemProps) {
   const [apiError, setApiError] = useState<string | null>(null);
+
+  // Progressive disclosure for returning users with restore tokens
+  const [showRestore, setShowRestore] = useState(false);
+  const [restoreCode, setRestoreCode] = useState("");
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+
   const form = useForm<RedeemVoucherValues>({
     resolver: zodResolver(redeemVoucherSchema),
     defaultValues: { code: "" },
@@ -93,61 +120,95 @@ export function VoucherRedeem({
     }
   }
 
+  async function handleRestoreSubmit(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!restoreCode.trim()) return;
+    setRestoreError(null);
+    setRestoreBusy(true);
+    try {
+      const res = await redeemRestoreToken({
+        token: restoreCode.trim(),
+        mac_address: mac || undefined,
+      });
+      const user = res.hotspot_login?.username;
+      const pass = res.hotspot_login?.password;
+      if (!user || !pass) {
+        setRestoreError(
+          "Session found but credentials are not available. Enter your voucher code instead.",
+        );
+        return;
+      }
+      if (onRestored) {
+        onRestored(user, pass, res.entitlement_id, restoreCode.trim());
+      } else {
+        onSuccess(
+          res.entitlement_id,
+          user,
+          pass,
+          true,
+          true,
+          restoreCode.trim(),
+        );
+      }
+    } catch (e) {
+      const code = (e as Error & { code?: string }).code;
+      setRestoreError(
+        sessionErrorMessage(code, e instanceof Error ? e.message : undefined),
+      );
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
+
   return (
-    <div className="space-y-4">
-      {/* Header Info */}
-      <div className="flex items-start gap-3">
-        <span
-          className="flex size-10 shrink-0 items-center justify-center rounded-xl text-white shadow-xs"
-          style={{ backgroundColor: accent }}
-        >
-          <Ticket className="size-5" />
-        </span>
-        <div>
-          <h3 className="text-base font-extrabold text-slate-900">
-            Redeem Wi‑Fi Voucher
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Enter the 10-character code printed on your paper ticket or receipt.
-          </p>
-        </div>
+    <Card className="rounded-none border border-border bg-card p-6 shadow-xs space-y-6">
+      {/* Title Header */}
+      <div className="space-y-1">
+        <h2 className="text-base sm:text-lg font-bold tracking-wider uppercase text-foreground">
+          Voucher Access
+        </h2>
+        <p className="text-xs text-muted-foreground">
+          Enter your credentials or voucher code to connect.
+        </p>
       </div>
 
+      {/* Voucher Form */}
       <Form {...form}>
-        <form onSubmit={form.handleSubmit(onValid)} className="space-y-4 pt-1">
+        <form onSubmit={form.handleSubmit(onValid)} className="space-y-6">
           <FormField
             control={form.control}
             name="code"
             render={({ field }) => (
-              <FormItem>
+              <FormItem className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <FormLabel className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  <FormLabel className="text-[11px] font-bold tracking-widest uppercase text-foreground">
                     Voucher Code
                   </FormLabel>
                   <button
                     type="button"
                     onClick={handlePaste}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 transition-colors"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider uppercase text-muted-foreground hover:text-foreground transition-colors"
                   >
                     <ClipboardPaste className="size-3" />
-                    <span>Paste code</span>
+                    <span>Paste</span>
                   </button>
                 </div>
                 <FormControl>
-                  <div className="relative">
-                    <Input
-                      autoComplete="off"
-                      autoCapitalize="characters"
-                      spellCheck={false}
-                      placeholder="e.g. AB12-CD34"
-                      className="h-13 rounded-2xl border-slate-300 bg-slate-50/70 text-center font-mono text-lg font-black tracking-widest text-slate-900 placeholder:text-slate-300 focus-visible:ring-2 focus-visible:bg-white transition-all shadow-xs"
-                      disabled={form.formState.isSubmitting}
-                      {...field}
-                      onChange={(e) => field.onChange(e.target.value.toUpperCase())}
-                    />
-                  </div>
+                  <input
+                    type="text"
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    placeholder="ENTER VOUCHER CODE"
+                    className="h-11 w-full border-0 border-b border-border bg-transparent px-0 py-2.5 text-base md:text-lg font-mono tracking-widest uppercase text-foreground placeholder:text-muted-foreground/60 rounded-none shadow-none focus:border-foreground focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 transition-colors"
+                    disabled={form.formState.isSubmitting}
+                    {...field}
+                    onChange={(e) =>
+                      field.onChange(e.target.value.toUpperCase())
+                    }
+                  />
                 </FormControl>
-                <FormMessage />
+                <FormMessage className="text-[11px] text-destructive" />
               </FormItem>
             )}
           />
@@ -155,40 +216,91 @@ export function VoucherRedeem({
           {apiError && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800"
+              className="flex items-start gap-2.5 rounded-none border border-destructive/30 bg-destructive/5 p-3.5 text-xs font-medium text-destructive"
             >
-              <AlertCircle className="size-4 shrink-0 text-red-600 mt-0.5" />
+              <AlertCircle className="size-4 shrink-0 mt-0.5" />
               <span>{apiError}</span>
             </div>
           )}
 
+          {/* Primary Action Button (Default Shadcn Black Theme) */}
           <Button
             type="submit"
-            size="lg"
-            className="h-12 w-full rounded-xl text-sm font-bold text-white shadow-xs transition-all active:scale-[0.98]"
-            style={{ backgroundColor: accent }}
+            className="h-11 w-full rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold tracking-widest uppercase flex items-center justify-center gap-2 shadow-xs transition-colors active:translate-y-px"
             disabled={form.formState.isSubmitting}
           >
             {form.formState.isSubmitting ? (
               <>
-                <Loader2 className="size-4 animate-spin mr-1.5" aria-hidden />
-                Activating Internet…
+                <Loader2 className="size-4 animate-spin" aria-hidden />
+                <span>Connecting…</span>
               </>
             ) : (
               <>
-                <Ticket className="size-4 mr-1.5" aria-hidden />
-                Connect with Voucher
+                <Wifi className="size-4" aria-hidden />
+                <span>Connect to Wi‑Fi</span>
               </>
             )}
           </Button>
         </form>
       </Form>
 
-      {/* Helpful Hint Card */}
-      <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-[11px] leading-relaxed text-slate-500">
-        <p className="font-semibold text-slate-700 mb-0.5">Don’t have a voucher?</p>
-        Switch to the <strong>“Buy Plan”</strong> tab to pay with Card, Transfer, USSD, or OPay, or ask the attendant at the venue.
+      {/* Progressive Disclosure: Restore Session */}
+      <div className="border-t border-border pt-4">
+        {!showRestore ? (
+          <button
+            type="button"
+            onClick={() => setShowRestore(true)}
+            className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wider uppercase text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <KeyRound className="size-3" />
+            <span>Have an active session? Restore session</span>
+          </button>
+        ) : (
+          <form onSubmit={handleRestoreSubmit} className="space-y-4 pt-1">
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-bold tracking-widest uppercase text-foreground">
+                Restore Token or Code
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowRestore(false)}
+                className="text-[11px] font-semibold tracking-wider uppercase text-muted-foreground hover:text-foreground"
+              >
+                Cancel
+              </button>
+            </div>
+
+            <input
+              type="text"
+              value={restoreCode}
+              onChange={(e) => setRestoreCode(e.target.value.toUpperCase())}
+              placeholder="PASTE RESTORE TOKEN"
+              className="h-10 w-full border-0 border-b border-border bg-transparent px-0 py-2 text-sm font-mono tracking-wider uppercase text-foreground placeholder:text-muted-foreground/60 rounded-none shadow-none focus:border-foreground focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 transition-colors"
+              disabled={restoreBusy}
+            />
+
+            {restoreError && (
+              <p className="text-[11px] text-destructive">{restoreError}</p>
+            )}
+
+            <Button
+              type="submit"
+              variant="outline"
+              disabled={restoreBusy || !restoreCode.trim()}
+              className="h-10 w-full rounded-none text-xs font-bold tracking-widest uppercase border-border bg-card text-foreground hover:bg-muted/60"
+            >
+              {restoreBusy ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin mr-1.5" />
+                  <span>Restoring…</span>
+                </>
+              ) : (
+                <span>Restore Session</span>
+              )}
+            </Button>
+          </form>
+        )}
       </div>
-    </div>
+    </Card>
   );
 }

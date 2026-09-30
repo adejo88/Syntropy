@@ -21,6 +21,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
+	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
 // CaptiveMediaType is the exact RFC 8908 media type (NOT application/captive+json).
@@ -83,6 +84,7 @@ type SessionLookup interface {
 	DetailedByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac string) (*DetailedSession, error)
 	DetailedByIP(ctx context.Context, orgID, routerID uuid.UUID, ip string) (*DetailedSession, error)
 	DetailedByToken(ctx context.Context, orgID, routerID uuid.UUID, token string) (*DetailedSession, error)
+	DetailedByCode(ctx context.Context, orgID, routerID uuid.UUID, code string) (*DetailedSession, error)
 }
 
 // CaptiveHandler serves GET /v1/captive/{routerSlug} (RFC 8908 state document)
@@ -272,12 +274,35 @@ func scanDetailedSession(row pgx.Row) (*DetailedSession, error) {
 func (s *PGSessions) DetailedByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac string) (*DetailedSession, error) {
 	query := detailedSessionSelect + `
 		WHERE e.org_id = $1
-		  AND (sb.mac_address = $2::macaddr OR ra.callingstationid = $2)
+		  AND (sb.mac_address = $2::macaddr OR replace(lower(ra.callingstationid), '-', ':') = $2)
 		  AND e.status IN ('active', 'grace')
 		ORDER BY e.expires_at DESC
 		LIMIT 1
 	`
 	row := s.pool.QueryRow(ctx, query, orgID, mac)
+	ds, err := scanDetailedSession(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return ds, err
+}
+
+// DetailedByCode returns detailed session matched by voucher code.
+func (s *PGSessions) DetailedByCode(ctx context.Context, orgID, routerID uuid.UUID, code string) (*DetailedSession, error) {
+	norm := radiuswriter.NormalizeVoucherCode(code)
+	if norm == "" {
+		return nil, nil
+	}
+	sum := sha256.Sum256([]byte(norm))
+	query := detailedSessionSelect + `
+		JOIN vouchers v ON v.redeemed_entitlement_id = e.id
+		WHERE e.org_id = $1
+		  AND v.code_hash = $2
+		  AND e.status IN ('active', 'grace')
+		ORDER BY e.expires_at DESC
+		LIMIT 1
+	`
+	row := s.pool.QueryRow(ctx, query, orgID, sum[:])
 	ds, err := scanDetailedSession(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -380,11 +405,10 @@ func (h *CaptiveHandler) State(w http.ResponseWriter, r *http.Request) {
 		// RFC 8910 Option 114 probes arrive without ?mac=. Fall back to IP-based
 		// lookup using the client's observed address (which is the hotspot-side
 		// DHCP IP before NAT) matched against radacct.framedipaddress.
-		clientIP := strings.TrimSpace(r.RemoteAddr)
-		if i := strings.LastIndex(clientIP, ":"); i > 0 {
-			clientIP = clientIP[:i]
+		clientIP := strings.TrimSpace(r.URL.Query().Get("ip"))
+		if clientIP == "" {
+			clientIP = clientIPFromRequest(r)
 		}
-		clientIP = strings.Trim(clientIP, "[]")
 		if clientIP != "" {
 			cands, err := h.sessions.ByIP(r.Context(), rt.OrgID, rt.ID, clientIP)
 			if err == nil {
@@ -597,7 +621,17 @@ func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. Fall back to ?mac=
+	// 2. Check ?code= if provided (voucher code)
+	rawCode := strings.TrimSpace(r.URL.Query().Get("code"))
+	if ds == nil && rawCode != "" && h.sessions != nil {
+		ds, err = h.sessions.DetailedByCode(r.Context(), rt.OrgID, rt.ID, rawCode)
+		if err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "code session lookup failed")
+			return
+		}
+	}
+
+	// 3. Fall back to ?mac=
 	macRaw := strings.TrimSpace(r.URL.Query().Get("mac"))
 	if ds == nil && macRaw != "" && h.sessions != nil {
 		mac, err := normalizeMAC(macRaw)
@@ -610,13 +644,12 @@ func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. Fall back to client IP (RemoteAddr / X-Forwarded-For if available)
+	// 4. Fall back to ?ip= or client IP (X-Forwarded-For, X-Real-IP, RemoteAddr)
 	if ds == nil && h.sessions != nil {
-		clientIP := strings.TrimSpace(r.RemoteAddr)
-		if i := strings.LastIndex(clientIP, ":"); i > 0 {
-			clientIP = clientIP[:i]
+		clientIP := strings.TrimSpace(r.URL.Query().Get("ip"))
+		if clientIP == "" {
+			clientIP = clientIPFromRequest(r)
 		}
-		clientIP = strings.Trim(clientIP, "[]")
 		if clientIP != "" {
 			ds, _ = h.sessions.DetailedByIP(r.Context(), rt.OrgID, rt.ID, clientIP)
 		}
@@ -716,4 +749,27 @@ func detailedSessionValid(ds *DetailedSession, now time.Time) bool {
 	}
 	return !acctsync.QuotaExhausted(ds.BytesUsed, ds.BytesLimit)
 }
+
+func clientIPFromRequest(r *http.Request) string {
+	xf := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+	if xf != "" {
+		parts := strings.Split(xf, ",")
+		if len(parts) > 0 {
+			ip := strings.TrimSpace(parts[0])
+			if ip != "" {
+				return ip
+			}
+		}
+	}
+	xr := strings.TrimSpace(r.Header.Get("X-Real-IP"))
+	if xr != "" {
+		return xr
+	}
+	host := r.RemoteAddr
+	if i := strings.LastIndex(host, ":"); i > 0 {
+		host = host[:i]
+	}
+	return strings.Trim(host, "[]")
+}
+
 

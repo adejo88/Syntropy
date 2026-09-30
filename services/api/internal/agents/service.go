@@ -619,6 +619,7 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 		m = map[string]any{}
 	}
 	m["voucher_code"] = grouped
+	m["price_kobo"] = price // HP-23: renewal sweep prices from the snapshot
 	if encoded, e := json.Marshal(m); e == nil {
 		snap = encoded
 	}

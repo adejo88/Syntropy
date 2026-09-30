@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -45,6 +46,7 @@ type Service struct {
 	wgSubnetBase              string // e.g. 10.66.0
 	bootstrapAllowEnvFallback bool
 	radiusSecret              string // platform RADIUS packet secret (R1)
+	fetchInsecure             bool   // HP-01 lab override: keep check-certificate=no on /tool fetch
 }
 
 // NewService constructs fleet Service.
@@ -55,6 +57,7 @@ func NewService(pool *pgxpool.Pool, provider kms.Provider, hub *HubClient, radiu
 		wgEndpoint: wgEndpoint, wgHubPublicKey: wgHubPub,
 		portalHost: portalHost, apiBase: apiBase, wgSubnetBase: "10.0.0",
 		bootstrapAllowEnvFallback: true,
+		fetchInsecure:             os.Getenv("SYNTROPY_FETCH_INSECURE") == "1",
 	}
 }
 
@@ -810,8 +813,23 @@ func (s *Service) TetherEnableRSC(ctx context.Context, orgID, routerID uuid.UUID
 	var b strings.Builder
 	b.WriteString("# Syntropy single-device — paste in New Terminal\n")
 	b.WriteString("# Does not recreate Hotspot. Existing logins stay up.\n")
-	WriteSingleDeviceEnforcement(&b, "bridge-syntropy-hs")
+	WriteSingleDeviceEnforcement(&b, "bridge-syntropy-hs", true)
 	b.WriteString(":log info \"SYNTROPY: single-device / anti-tether rules applied\"\n")
+	return b.String(), nil
+}
+
+// HardeningPackRSC returns the paste-once script closing audit findings F2/F3
+// on routers bootstrapped before v10 (HP-05); the same ops push over WG.
+func (s *Service) HardeningPackRSC(ctx context.Context, orgID, routerID uuid.UUID) (string, error) {
+	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("# Syntropy security hardening pack — paste in New Terminal (bootstrap pre-v10 routers)\n")
+	b.WriteString("# Adds terminal input drop, guest→WG forward block, OOB mgmt accepts, and\n")
+	b.WriteString("# side-channel hardening. Idempotent; current sessions stay online.\n")
+	b.WriteString(opsToRSC(HardeningPackOps()))
+	b.WriteString(":log info \"SYNTROPY: security hardening pack applied\"\n")
 	return b.String(), nil
 }
 
@@ -1340,10 +1358,6 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		}
 	}
 
-	hotspot := ""
-	if r.HotspotLoginBaseURL != nil {
-		hotspot = *r.HotspotLoginBaseURL
-	}
 	wgIP := strings.Split(allowedIP, "/")[0]
 	portalHost := hostFromURL(s.portalHost)
 	apiHost := hostFromURL(s.apiBase)
@@ -1400,7 +1414,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	telTok, _ := s.EnsureTelemetryToken(ctx, routerID)
 	telemetryURL := ""
 	if telTok != "" {
-		// Prefer HTTP to public host — MikroTik /tool fetch fails on self-signed HTTPS.
+		// HP-09: HTTPS for public FQDNs (valid CA); HTTP only for raw-IP/lab hosts.
 		host := portalHost
 		if host == "" || host == "localhost" {
 			host = hostOnly(s.wgEndpoint)
@@ -1408,9 +1422,24 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		if host == "" {
 			host = hostFromURL(s.apiBase)
 		}
-		telemetryURL = "http://" + host + "/v1/edge/telemetry/" + telTok
+		scheme := "https"
+		if host == "" || host == "localhost" || net.ParseIP(host) != nil {
+			scheme = "http"
+		}
+		telemetryURL = scheme + "://" + host + "/v1/edge/telemetry/" + telTok
 	}
 	rosUser, rosPass, _ := s.EnsureROSAPICredentials(ctx, routerID)
+	// HP-16: per-router MAC-auth password enables hotspot login-by=mac for
+	// registered devices; empty (KMS failure) keeps MAC auth off (portal only).
+	macAuthPass, _ := s.EnsureMACAuthPassword(ctx, orgID, routerID)
+
+	if err := ValidateBootstrapParams(BootstrapParams{
+		NasIdentifier: r.NasIdentifier, PortalHost: portalHost, APIHost: apiHost,
+		RadiusHost: radiusHost, HSGatewayCIDR: opts.HSGatewayCIDR, HSPoolRanges: opts.HSPoolRanges,
+		HotspotDNSName: hsDNS, WANInterface: wan, BridgePorts: bridgePorts, ExtraWalledGarden: nil,
+	}); err != nil {
+		return BootstrapResult{}, err
+	}
 
 	rsc := RenderRSC(BootstrapParams{
 		NasIdentifier:    r.NasIdentifier,
@@ -1431,11 +1460,13 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		WGAllowedIP:         allowedIP,
 		WGPeerAllowed:       mgmtSubnet,
 		WGHubPublicKey:      hubPub,
-		HotspotLoginBase:    hotspot,
 		PortalHost:          portalHost,
 		APIHost:             apiHost,
 		PersistentKeepalive: 25,
 		IncludeSecrets:      includeSecrets, // WG private key only once
+		InsecureFetch:       s.fetchInsecure,
+		AntiSharing:         AntiSharingEnabled(r.DesiredNetworkConfig),
+		MacAuthPassword:     macAuthPass,
 		WANInterface:        wan,
 		HSGatewayCIDR:       opts.HSGatewayCIDR,
 		HSPoolRanges:        opts.HSPoolRanges,

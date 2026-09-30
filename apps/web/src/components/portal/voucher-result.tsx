@@ -20,7 +20,7 @@ export function VoucherResult({
   code,
   hint,
   planName,
-  accent = "#00B8A9",
+  accent = "#18181b",
 }: VoucherResultProps) {
   const [copied, setCopied] = useState(false);
   const [kept, setKept] = useState("");
@@ -85,41 +85,38 @@ export function VoucherResult({
     : "";
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-5 shadow-sm">
+    <div className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-4">
       {/* Top Banner */}
       <div className="flex items-start gap-3">
-        <span
-          className="flex size-10 shrink-0 items-center justify-center rounded-xl text-white shadow-xs"
-          style={{ backgroundColor: accent }}
-        >
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-none border border-border bg-muted/60 text-foreground shadow-2xs">
           <Ticket className="size-5" />
         </span>
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <h2 className="text-base font-extrabold text-slate-900">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm sm:text-base font-bold uppercase tracking-wider text-foreground">
               Digital Wi‑Fi Voucher
             </h2>
-            <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+            <span className="inline-flex items-center gap-1 rounded-none border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest text-emerald-400">
               <Check className="size-2.5" />
               Ready
             </span>
           </div>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-muted-foreground mt-0.5">
             {planName ? `${planName} · ` : ""}
-            Share this code or redeem it on your other device.
+            Share this code or redeem it on your device.
           </p>
         </div>
       </div>
 
-      {/* Ticket Pass Cutout Display */}
-      <div className="relative mt-4 overflow-hidden rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center">
-        <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+      {/* Ticket Pass Cutout Display (Sera Style) */}
+      <div className="relative overflow-hidden rounded-none border border-dashed border-border bg-muted/40 p-5 text-center space-y-1">
+        <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
           Voucher Code
         </p>
         <p
           className={cn(
-            "mt-1 select-all break-all font-mono font-black tracking-widest text-slate-900",
-            display ? "text-2xl sm:text-3xl" : "text-lg text-slate-400",
+            "select-all break-all font-mono font-bold tracking-widest text-foreground",
+            display ? "text-2xl sm:text-3xl" : "text-lg text-muted-foreground",
           )}
         >
           {visible || "Code issued"}
@@ -128,25 +125,25 @@ export function VoucherResult({
 
       {/* Share / Copy Action Bar */}
       {display ? (
-        <div className="mt-4 grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-2 pt-1">
           <button
             type="button"
             onClick={() => void copy()}
             className={cn(
-              "flex h-11 items-center justify-center gap-1.5 rounded-xl border text-xs sm:text-sm font-bold shadow-2xs transition-all",
+              "flex h-11 items-center justify-center gap-1.5 rounded-none border px-3 text-xs font-bold uppercase tracking-wider shadow-2xs transition-colors",
               copied
-                ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50",
+                ? "border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                : "border-border bg-card text-foreground hover:bg-muted/40",
             )}
           >
             {copied ? (
               <>
-                <Check className="size-4 text-emerald-600" />
+                <Check className="size-3.5 text-emerald-700 dark:text-emerald-400" />
                 <span>Copied</span>
               </>
             ) : (
               <>
-                <Copy className="size-4 text-slate-500" />
+                <Copy className="size-3.5 text-muted-foreground" />
                 <span>Copy</span>
               </>
             )}
@@ -155,9 +152,9 @@ export function VoucherResult({
           <button
             type="button"
             onClick={() => void share()}
-            className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold text-slate-700 shadow-2xs transition-all hover:bg-slate-50"
+            className="flex h-11 items-center justify-center gap-1.5 rounded-none border border-border bg-card px-3 text-xs font-bold uppercase tracking-wider text-foreground shadow-2xs transition-colors hover:bg-muted/40"
           >
-            <Share2 className="size-4 text-slate-500" />
+            <Share2 className="size-3.5 text-muted-foreground" />
             <span>Share</span>
           </button>
 
@@ -165,25 +162,25 @@ export function VoucherResult({
             href={wa}
             target="_blank"
             rel="noreferrer"
-            className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-[#25D366] text-xs sm:text-sm font-bold text-white shadow-2xs transition-all hover:bg-[#20bd5a]"
+            className="flex h-11 items-center justify-center gap-1.5 rounded-none bg-[#25D366] px-3 text-xs font-bold uppercase tracking-wider text-white shadow-2xs transition-colors hover:bg-[#20bd5a]"
           >
-            <MessageCircle className="size-4" />
+            <MessageCircle className="size-3.5" />
             <span>WhatsApp</span>
           </a>
         </div>
       ) : (
-        <p className="mt-3 text-xs text-slate-500">
+        <p className="text-xs text-muted-foreground">
           This voucher was already used or is no longer available.
         </p>
       )}
 
       {/* Instructions */}
-      <div className="mt-4 rounded-xl bg-slate-50 border border-slate-100 p-3 text-[11px] leading-relaxed text-slate-600">
-        <p className="font-bold text-slate-800 mb-1">How to connect on another phone / laptop:</p>
+      <div className="rounded-none bg-muted/40 border border-border p-3.5 text-[11px] leading-relaxed text-muted-foreground space-y-1">
+        <p className="font-bold uppercase tracking-wider text-foreground">How to connect on your phone or laptop:</p>
         <ol className="list-decimal pl-4 space-y-0.5">
           <li>Connect to this Wi‑Fi network.</li>
-          <li>When the login page opens, tap the <strong>Voucher</strong> tab.</li>
-          <li>Enter the code above and tap <strong>Connect</strong>.</li>
+          <li>When the login page opens, select the <strong>Voucher</strong> tab.</li>
+          <li>Enter the code above and tap <strong>Connect to Wi-Fi</strong>.</li>
         </ol>
       </div>
     </div>

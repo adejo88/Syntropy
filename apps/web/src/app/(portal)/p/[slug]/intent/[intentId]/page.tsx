@@ -50,7 +50,7 @@ type Intent = {
   package_snapshot?: { service_type?: string; name?: string };
 };
 
-const ACCENT = SYNTHROPY_BRAND.teal;
+const ACCENT = "#18181b";
 
 function providerLabel(id?: string): string {
   switch (id) {
@@ -96,8 +96,23 @@ export default function IntentStatusPage() {
     password: string;
     kind: "hotspot" | "pppoe";
     framed_pool?: string | null;
-  } | null>(null);
-  const [restore, setRestore] = useState<string | null>(null);
+  } | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      const saved = sessionStorage.getItem(`syntropy_login_${params.intentId}`);
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [restore, setRestore] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      return sessionStorage.getItem(`syntropy_restore_${params.intentId}`);
+    } catch {
+      return null;
+    }
+  });
   const [error, setError] = useState<string | null>(null);
   const confirmed = useRef(false);
   const [pollingStopped, setPollingStopped] = useState(false);
@@ -142,12 +157,16 @@ export default function IntentStatusPage() {
           if (res.ok) {
             const body = await res.json();
             if (body.password) {
-              setLogin({
+              const creds = {
                 username: body.username,
                 password: body.password,
-                kind: "pppoe",
+                kind: "pppoe" as const,
                 framed_pool: body.framed_pool,
-              });
+              };
+              setLogin(creds);
+              try {
+                sessionStorage.setItem(`syntropy_login_${params.intentId}`, JSON.stringify(creds));
+              } catch {}
             }
           }
         } else {
@@ -158,13 +177,22 @@ export default function IntentStatusPage() {
           if (res.ok) {
             const body = await res.json();
             if (body.hotspot_login?.password) {
-              setLogin({
+              const creds = {
                 username: body.hotspot_login.username,
                 password: body.hotspot_login.password,
-                kind: "hotspot",
-              });
+                kind: "hotspot" as const,
+              };
+              setLogin(creds);
+              try {
+                sessionStorage.setItem(`syntropy_login_${params.intentId}`, JSON.stringify(creds));
+              } catch {}
             }
-            if (body.restore_token) setRestore(body.restore_token);
+            if (body.restore_token) {
+              setRestore(body.restore_token);
+              try {
+                sessionStorage.setItem(`syntropy_restore_${params.intentId}`, body.restore_token);
+              } catch {}
+            }
           }
         }
       }
@@ -219,30 +247,30 @@ export default function IntentStatusPage() {
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs font-semibold text-red-900 shadow-xs"
+            className="flex items-start gap-2.5 rounded-none border border-destructive/30 bg-destructive/5 p-3.5 text-xs font-medium text-destructive shadow-xs"
           >
-            <AlertCircle className="size-4 shrink-0 text-red-600 mt-0.5" />
+            <AlertCircle className="size-4 shrink-0 text-destructive mt-0.5" />
             <span>{error}</span>
           </div>
         )}
 
         {/* 3-Step Visual Progress Stepper */}
-        <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-sm space-y-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+        <div className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-4">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
             Access Activation
           </h3>
 
-          <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-semibold">
+          <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-bold uppercase tracking-wider">
             {/* Step 1: Payment */}
             <div className="flex flex-col items-center gap-1.5">
               <span
                 className={cn(
-                  "flex size-7 items-center justify-center rounded-full text-xs font-bold transition-all",
+                  "flex size-7 items-center justify-center rounded-none text-xs font-bold transition-all",
                   done || activating
-                    ? "bg-emerald-500 text-white"
+                    ? "bg-emerald-600 text-white"
                     : failed
-                      ? "bg-red-500 text-white"
-                      : "bg-slate-200 text-slate-700 animate-pulse",
+                      ? "bg-destructive text-white"
+                      : "bg-muted text-foreground animate-pulse",
                 )}
               >
                 {done || activating ? (
@@ -251,7 +279,7 @@ export default function IntentStatusPage() {
                   <span>1</span>
                 )}
               </span>
-              <span className={done || activating ? "text-emerald-700" : "text-slate-500"}>
+              <span className={done || activating ? "text-emerald-700" : "text-muted-foreground"}>
                 Payment
               </span>
             </div>
@@ -260,17 +288,17 @@ export default function IntentStatusPage() {
             <div className="flex flex-col items-center gap-1.5">
               <span
                 className={cn(
-                  "flex size-7 items-center justify-center rounded-full text-xs font-bold transition-all",
+                  "flex size-7 items-center justify-center rounded-none text-xs font-bold transition-all",
                   done && (login || intent?.fulfillment === "voucher")
-                    ? "bg-emerald-500 text-white"
-                    : activating || done
+                    ? "bg-emerald-600 text-white"
+                    : activating || (done && !login)
                       ? "bg-amber-500 text-white"
-                      : "bg-slate-100 text-slate-400",
+                      : "bg-muted text-muted-foreground",
                 )}
               >
                 {done && (login || intent?.fulfillment === "voucher") ? (
                   <Check className="size-4" />
-                ) : activating ? (
+                ) : activating || (done && !login) ? (
                   <Loader2 className="size-3.5 animate-spin" />
                 ) : (
                   <span>2</span>
@@ -279,10 +307,10 @@ export default function IntentStatusPage() {
               <span
                 className={
                   done && (login || intent?.fulfillment === "voucher")
-                    ? "text-emerald-700"
-                    : activating
+                    ? "text-emerald-700 font-bold"
+                    : activating || (done && !login)
                       ? "text-amber-700 font-bold"
-                      : "text-slate-400"
+                      : "text-muted-foreground"
                 }
               >
                 RADIUS Auth
@@ -293,10 +321,10 @@ export default function IntentStatusPage() {
             <div className="flex flex-col items-center gap-1.5">
               <span
                 className={cn(
-                  "flex size-7 items-center justify-center rounded-full text-xs font-bold transition-all",
+                  "flex size-7 items-center justify-center rounded-none text-xs font-bold transition-all",
                   done && (login || intent?.fulfillment === "voucher")
-                    ? "bg-emerald-500 text-white shadow-xs"
-                    : "bg-slate-100 text-slate-400",
+                    ? "bg-emerald-600 text-white shadow-2xs"
+                    : "bg-muted text-muted-foreground",
                 )}
               >
                 <Wifi className="size-3.5" />
@@ -305,7 +333,7 @@ export default function IntentStatusPage() {
                 className={
                   done && (login || intent?.fulfillment === "voucher")
                     ? "text-emerald-700 font-bold"
-                    : "text-slate-400"
+                    : "text-muted-foreground"
                 }
               >
                 Connected
@@ -315,29 +343,29 @@ export default function IntentStatusPage() {
         </div>
 
         {/* Order Details Summary Card */}
-        <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-sm space-y-3">
-          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <h3 className="text-sm font-extrabold text-slate-900">Order Summary</h3>
+        <div className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-2 border-b border-border pb-3">
+            <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">Order Summary</h3>
             {intent ? (
               <span
                 className={cn(
-                  "rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-white shadow-2xs",
+                  "rounded-none px-2.5 py-0.5 text-[9px] font-bold uppercase tracking-widest text-white shadow-2xs",
                   done
-                    ? "bg-emerald-500"
+                    ? "bg-emerald-600"
                     : failed
-                      ? "bg-red-600"
-                      : "bg-amber-500",
+                      ? "bg-destructive"
+                      : "bg-foreground text-background",
                 )}
               >
                 {statusLabel(intent.status)}
               </span>
             ) : (
-              <Loader2 className="size-4 animate-spin text-slate-400" />
+              <Loader2 className="size-4 animate-spin text-muted-foreground" />
             )}
           </div>
 
           {intent && (
-            <dl className="space-y-2 text-xs">
+            <dl className="space-y-2.5 text-xs">
               {intent.package_snapshot?.name && (
                 <Row label="Plan Selected" value={intent.package_snapshot.name} />
               )}
@@ -360,8 +388,7 @@ export default function IntentStatusPage() {
                   <div className="pt-2">
                     <a
                       href={intent.checkout_url || intent.authorization_url}
-                      className="flex h-12 w-full items-center justify-center gap-2 rounded-xl text-xs sm:text-sm font-bold text-white shadow-xs transition-all active:scale-[0.98]"
-                      style={{ backgroundColor: ACCENT }}
+                      className="flex h-11 w-full items-center justify-center gap-2 rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest shadow-xs transition-colors"
                     >
                       <span>Complete {providerLabel(intent.provider)} Payment</span>
                       <ExternalLink className="size-3.5" />
@@ -373,18 +400,18 @@ export default function IntentStatusPage() {
 
           {/* Polling feedback */}
           {intent && !done && !login && !failed && (
-            <div className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-slate-50 p-2.5 text-xs text-slate-500">
-              <Loader2 className="size-3.5 animate-spin text-slate-400" />
+            <div className="flex items-center justify-center gap-2 rounded-none bg-muted/60 p-3 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin text-foreground" />
               <span>Verifying transaction with {providerLabel(intent.provider)}…</span>
             </div>
           )}
 
           {/* Bug #9: manual refresh after polling stops */}
           {pollingStopped && !done && !failed && (
-            <div className="mt-2 pt-1">
+            <div className="pt-1">
               <button
                 type="button"
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-50 transition-all"
+                className="flex h-10 w-full items-center justify-center gap-2 rounded-none border border-border bg-card text-xs font-bold uppercase tracking-wider text-foreground shadow-2xs hover:bg-muted/40 transition-colors"
                 onClick={() => {
                   setPollingStopped(false);
                   void getIntent(params.intentId).then((data) => setIntent(data)).catch(() => {});
@@ -401,8 +428,7 @@ export default function IntentStatusPage() {
             <div className="pt-2">
               <Link
                 href={`/p/${params.slug}${typeof window !== "undefined" ? window.location.search : ""}`}
-                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl text-xs sm:text-sm font-bold text-white shadow-xs transition-all"
-                style={{ backgroundColor: ACCENT }}
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest shadow-xs transition-colors"
               >
                 <RefreshCw className="size-4" />
                 <span>Try Again</span>
@@ -464,12 +490,12 @@ function Row({
 }) {
   return (
     <div className="flex items-center justify-between gap-3">
-      <dt className="text-slate-500 font-medium">{label}</dt>
+      <dt className="text-muted-foreground font-medium">{label}</dt>
       <dd
         className={cn(
-          "text-right font-bold text-slate-800",
-          mono && "font-mono text-[11px] text-slate-600 break-all",
-          highlight && "text-sm text-slate-900",
+          "text-right font-bold text-foreground",
+          mono && "font-mono text-[11px] text-muted-foreground break-all",
+          highlight && "text-sm text-foreground font-mono",
         )}
       >
         {value}

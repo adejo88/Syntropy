@@ -172,6 +172,8 @@ Fail closed: no cert → operator falls back to manual download over a trusted c
 
 The lockout-safety concern that motivated omitting `address=` (see the test at `rsc_test.go:49-52`) is valid during bootstrap — apply the restriction as a *second-phase* op pushed over the tunnel, which is inherently lockout-safe (if it cuts you off, the OOB console still works, and the tunnel coming back is the success criterion).
 
+**Status (2026-09-27): closed in bootstrap v10 (HP-02) — terminal input drop added after all input accepts, with new OOB mgmt DHCP/DNS/ICMP accepts so the 192.168.88.x fallback survives. Fleet hardening-pack push (HP-05) still pending.**
+
 ### F3. High — Guest → WireGuard management plane is reachable
 
 **Evidence:** route to hub subnet via `wg-syntropy` (`rsc.go:304`) + masquerade on `wg-syntropy` (`rsc.go:448`) + forward chain that only drops new connections from WAN. A paid customer can reach `10.66.0.0/24` (hub, RADIUS, other routers' tunnel IPs), NAT'd behind the router.
@@ -185,6 +187,8 @@ The lockout-safety concern that motivated omitting `address=` (see the test at `
 ```
 
 Placed after the established/related accept. Router-originated traffic (telemetry, RADIUS, hub pull) is unaffected because it traverses `output`, not `forward`.
+
+**Status (2026-09-27): closed in bootstrap v10 (HP-03). Fleet hardening-pack push (HP-05) still pending.**
 
 ### F4. High — `vpn_only` profile has zero firewall/hardening
 
@@ -238,6 +242,8 @@ Placed after the established/related accept. Router-originated traffic (telemetr
 ```
 
 (or at minimum `/export compact file=pre-syntropy` — non-interactive, no password complexity issues).
+
+**Status (2026-09-27): closed in bootstrap v10 (HP-04) — version guard aborts the import before any change on RouterOS 6.x, and a `pre-syntropy` export runs first.**
 
 ### F10. Medium — Anti-tethering ships disabled while docs claim enforcement
 

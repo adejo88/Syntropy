@@ -74,7 +74,11 @@ func PlanCompensation(p Plan, now time.Time) PlanResult {
 		return PlanResult{ExtendSec: due, Resolve: true, Apply: due >= MinExtendSec}
 	}
 	if p.CompensatedSec == 0 {
-		return PlanResult{ExtendSec: due + BufferSec, Buffered: true, Apply: true}
+		initial := int64(now.Sub(p.StartedAt).Seconds())
+		if initial < 0 {
+			initial = 0
+		}
+		return PlanResult{ExtendSec: initial + BufferSec, Buffered: true, Apply: true}
 	}
 	return PlanResult{ExtendSec: due, Apply: due >= MinExtendSec}
 }
@@ -137,14 +141,14 @@ func (s *Service) Sweep(ctx context.Context) error {
 			continue
 		}
 		if res.Apply {
-			n, err := s.extendRouterVouchers(ctx, o.OrgID, o.RouterID, int(res.ExtendSec))
+			n, err := s.extendRouterEntitlements(ctx, o.OrgID, o.RouterID, o.StartedAt, int(res.ExtendSec))
 			if err != nil {
 				slog.Error("compensation extend", "error", err, "router", o.RouterID, "component", "worker")
 				continue
 			}
 			if n > 0 || res.Buffered {
 				slog.Info("compensation applied",
-					"router", o.RouterID, "vouchers", n,
+					"router", o.RouterID, "entitlements", n,
 					"extend_sec", res.ExtendSec, "buffered", res.Buffered, "component", "worker")
 			}
 		}
@@ -161,8 +165,8 @@ func (s *Service) Sweep(ctx context.Context) error {
 // threshold; started_at is the last heartbeat (when connectivity actually died).
 func (s *Service) openOutages(ctx context.Context) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO router_outages (org_id, router_id, started_at, detected_at)
-		SELECT r.org_id, r.id, GREATEST(r.last_handshake_at, r.telemetry_at), NOW()
+		INSERT INTO router_outages (org_id, router_id, started_at, detected_at, last_compensated_at)
+		SELECT r.org_id, r.id, GREATEST(r.last_handshake_at, r.telemetry_at), NOW(), GREATEST(r.last_handshake_at, r.telemetry_at)
 		FROM routers r
 		WHERE r.status <> 'disabled'
 		  AND GREATEST(r.last_handshake_at, r.telemetry_at) < NOW() - make_interval(secs => $1)
@@ -177,10 +181,10 @@ func (s *Service) openOutages(ctx context.Context) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
-// extendRouterVouchers adds sec to every active voucher entitlement on the
-// router and refreshes the live RADIUS session limits (same mechanics as
-// entitlements.Service.Extend, driven by the worker instead of a member JWT).
-func (s *Service) extendRouterVouchers(ctx context.Context, orgID, routerID uuid.UUID, sec int) (int, error) {
+// extendRouterEntitlements adds sec to every active and downtime-expired customer
+// entitlement on the router and refreshes the live RADIUS session limits (same
+// mechanics as entitlements.Service.Extend, driven by the worker instead of a member JWT).
+func (s *Service) extendRouterEntitlements(ctx context.Context, orgID, routerID uuid.UUID, startedAt time.Time, sec int) (int, error) {
 	if sec < int(MinExtendSec) {
 		sec = int(MinExtendSec)
 	}
@@ -193,23 +197,25 @@ func (s *Service) extendRouterVouchers(ctx context.Context, orgID, routerID uuid
 	type grant struct {
 		id       uuid.UUID
 		expires  time.Time
+		status   string
 		username string
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT e.id, e.expires_at, COALESCE(sb.radius_username, '')
+		SELECT e.id, e.expires_at, e.status, COALESCE(sb.radius_username, '')
 		FROM entitlements e
 		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
 		WHERE e.router_id = $1 AND e.org_id = $2
-		  AND e.source = 'voucher' AND e.status = 'active'
+		  AND e.source IN ('voucher', 'payment', 'admin', 'recharge')
+		  AND (e.status = 'active' OR (e.status = 'expired' AND e.expires_at >= $3))
 		FOR UPDATE OF e
-	`, routerID, orgID)
+	`, routerID, orgID, startedAt)
 	if err != nil {
 		return 0, err
 	}
 	var grants []grant
 	for rows.Next() {
 		var g grant
-		if err := rows.Scan(&g.id, &g.expires, &g.username); err != nil {
+		if err := rows.Scan(&g.id, &g.expires, &g.status, &g.username); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -230,7 +236,7 @@ func (s *Service) extendRouterVouchers(ctx context.Context, orgID, routerID uuid
 		}
 		newExp := base.Add(time.Duration(sec) * time.Second)
 		if _, err := tx.Exec(ctx, `
-			UPDATE entitlements SET expires_at = $2, updated_at = NOW() WHERE id = $1
+			UPDATE entitlements SET expires_at = $2, status = 'active', updated_at = NOW() WHERE id = $1
 		`, g.id, newExp); err != nil {
 			return n, err
 		}
@@ -282,16 +288,14 @@ func (s *Service) extendRouterVouchers(ctx context.Context, orgID, routerID uuid
 		}
 		n++
 	}
-	if n > 0 {
-		if _, err := tx.Exec(ctx, `
-			UPDATE router_outages
-			SET last_compensated_at = NOW(),
-			    compensated_sec = compensated_sec + $2,
-			    updated_at = NOW()
-			WHERE router_id = $1 AND resolved_at IS NULL
-		`, routerID, sec); err != nil {
-			return n, err
-		}
+	if _, err := tx.Exec(ctx, `
+		UPDATE router_outages
+		SET last_compensated_at = NOW(),
+		    compensated_sec = compensated_sec + $2,
+		    updated_at = NOW()
+		WHERE router_id = $1 AND resolved_at IS NULL
+	`, routerID, sec); err != nil {
+		return n, err
 	}
 	return n, tx.Commit(ctx)
 }

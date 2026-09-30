@@ -2,18 +2,30 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckCircle2,
   ChevronRight,
   Copy,
+  Cpu,
   Download,
+  ExternalLink,
   FileCode2,
+  Globe,
+  HardDrive,
+  HelpCircle,
+  Info,
+  Layers,
   Loader2,
+  Lock,
   Network,
   Radio,
   RefreshCw,
+  Server,
   Shield,
+  ShieldCheck,
   Terminal,
   Wifi,
   Zap,
@@ -40,8 +52,10 @@ import {
 } from "@/components/ui/dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { RouterStatusBadge } from "@/components/admin/router-status-badge";
 import { copyToClipboard } from "@/lib/clipboard";
@@ -68,13 +82,15 @@ export function RouterBootstrapDialog({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [status, setStatus] = useState<RouterStatus | null>(null);
+  const [activeCodeTab, setActiveCodeTab] = useState<"zero_touch" | "full_rsc">("zero_touch");
+  const [showDeviceModeHelp, setShowDeviceModeHelp] = useState(false);
 
   // Details form
   const [name, setName] = useState(routerName);
   const [location, setLocation] = useState("");
   const [description, setDescription] = useState("");
   const [hotspotDns, setHotspotDns] = useState(
-    portalSlug ? `${portalSlug}.wifi` : "",
+    portalSlug ? `${portalSlug}.wifi` : "login.hotspot",
   );
   const [wanIface, setWanIface] = useState("ether1");
   const [allowOffline, setAllowOffline] = useState(false);
@@ -89,7 +105,6 @@ export function RouterBootstrapDialog({
   const [ports, setPorts] = useState<string[]>([]);
   const [ifaces, setIfaces] = useState<RouterInterface[]>([]);
   const [ifaceMsg, setIfaceMsg] = useState<string | null>(null);
-  // Open captive SSID on the router radio (same role as Ethernet LAN ports).
   const [wifiEnabled, setWifiEnabled] = useState(true);
   const [wifiSsid, setWifiSsid] = useState("Syntropy WIFI");
   const [customPortName, setCustomPortName] = useState("");
@@ -220,7 +235,7 @@ export function RouterBootstrapDialog({
       await loadSetup();
       toast.success(
         body.zero_touch?.command
-          ? "Script stored — zero-touch ready"
+          ? "Bootstrap script generated & stored"
           : "Script generated",
       );
     } catch {
@@ -242,11 +257,10 @@ export function RouterBootstrapDialog({
       }
       const body = await res.json();
       setIfaces(body.items || []);
-      setIfaceMsg(body.message || `Found ${(body.items || []).length} interfaces`);
-      toast.success(
-        `Ports detected — Found ${(body.items || []).length} interfaces`,
+      setIfaceMsg(
+        body.message ||
+          `Detected ${(body.items || []).length} interfaces from router.`,
       );
-      // Pre-select non-WAN running ports
       const pre = (body.items as RouterInterface[])
         .filter((i) => !i.is_wan_candidate && !i.disabled)
         .map((i) => i.name);
@@ -305,8 +319,8 @@ export function RouterBootstrapDialog({
       setApplyJob(job);
       await loadSetup();
       const lines = (job.result_report || []).map((r) => r.message);
-      toast.success("Router configured!", {
-        description: lines.slice(0, 4).join(" · "),
+      toast.success("Router configured successfully!", {
+        description: lines.slice(0, 3).join(" · "),
         duration: 8000,
       });
     } catch {
@@ -345,22 +359,25 @@ export function RouterBootstrapDialog({
     URL.revokeObjectURL(url);
   };
 
-  const steps: { id: Step; label: string; hint: string }[] = useMemo(
+  const steps: { id: Step; number: number; label: string; hint: string }[] = useMemo(
     () => [
       {
         id: "details",
-        label: "1. Details",
-        hint: "Enter router information — saved automatically when you continue",
+        number: 1,
+        label: "Details",
+        hint: "Identity & uplink interface",
       },
       {
         id: "provisioning",
-        label: "2. Provisioning",
-        hint: "Run this script in your MikroTik terminal",
+        number: 2,
+        label: "Provisioning",
+        hint: "Zero-touch script & tunnel connection",
       },
       {
         id: "network",
-        label: "3. Hotspot & PPPoE",
-        hint: "Configure network services on the router",
+        number: 3,
+        label: "Services & Ports",
+        hint: "Hotspot, PPPoE & bridge ports",
       },
     ],
     [],
@@ -370,13 +387,16 @@ export function RouterBootstrapDialog({
     const ok = await saveDetails();
     if (!ok) return;
     setStep("provisioning");
+    if (!data) {
+      void generate();
+    }
   };
 
   const goNextFromProvisioning = () => {
     if (!canNetwork) {
       toast.message("Wait until the router is Online", {
         description:
-          "Paste the zero-touch command on the MikroTik first. Status refreshes every 5s.",
+          "Paste the zero-touch command into MikroTik New Terminal. The tunnel status updates automatically.",
       });
       return;
     }
@@ -416,65 +436,97 @@ export function RouterBootstrapDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger>
-        <Button type="button" variant="default" size="xs">
+        <Button type="button" variant="default" size="xs" className="gap-1.5 shadow-sm">
           <FileCode2 className="size-3.5" />
-          Setup
+          Router Setup
         </Button>
       </DialogTrigger>
       <DialogContent
         className={cn(
-          "flex max-h-[min(92vh,920px)] w-full flex-col gap-0 overflow-hidden p-0",
-          "sm:max-w-5xl lg:max-w-6xl",
+          "flex max-h-[min(94vh,940px)] w-full flex-col gap-0 overflow-hidden p-0",
+          "sm:max-w-4xl lg:max-w-5xl border-border shadow-2xl",
         )}
       >
-        <DialogHeader className="shrink-0 space-y-2 border-b border-border px-6 py-5 pr-14 text-left">
-          <div className="flex flex-wrap items-center gap-2">
-            <DialogTitle className="normal-case tracking-tight text-lg">
-              Router Setup
-            </DialogTitle>
-            <Badge variant="outline" className="font-mono text-[10px]">
-              {name || routerName}
-            </Badge>
-            {portalSlug ? (
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                /p/{portalSlug}
+        {/* Header with Stepper */}
+        <DialogHeader className="shrink-0 space-y-3 border-b border-border bg-card/60 px-6 py-5 pr-14 text-left">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <Server className="size-4" />
+              </div>
+              <DialogTitle className="text-base font-semibold tracking-tight text-foreground">
+                Router Onboarding Wizard
+              </DialogTitle>
+              <Badge variant="outline" className="font-mono text-[11px] bg-background">
+                {name || routerName}
               </Badge>
-            ) : null}
-            {setup?.setup_state ? (
-              <Badge variant="outline" className="text-[10px]">
-                {setup.setup_state}
-              </Badge>
-            ) : null}
+              {portalSlug ? (
+                <Badge variant="secondary" className="font-mono text-[11px]">
+                  /p/{portalSlug}
+                </Badge>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <RouterStatusBadge status={status} />
+            </div>
           </div>
-          <DialogDescription className="text-xs max-w-3xl">
-            Guided MikroTik onboarding: save details, establish the management
-            tunnel, then apply Hotspot/PPPoE, bridge ports, DHCP, and security.
-          </DialogDescription>
-          <nav className="flex gap-1 pt-2" aria-label="Wizard steps">
+
+          {/* Stepper Navigation */}
+          <nav className="grid grid-cols-3 gap-2 pt-2" aria-label="Wizard steps">
             {steps.map((s) => {
-              const locked =
-                s.id === "network" && !canNetwork && step !== "network";
+              const isActive = step === s.id;
+              const isPassed =
+                (step === "provisioning" && s.id === "details") ||
+                (step === "network" && (s.id === "details" || s.id === "provisioning"));
+              const isLocked = s.id === "network" && !canNetwork && step !== "network";
+
               return (
                 <button
                   key={s.id}
                   type="button"
-                  disabled={locked}
-                  title={locked ? "Router must be online first" : s.hint}
+                  disabled={isLocked}
                   onClick={() => {
                     if (s.id === "network" && !canNetwork) return;
                     setStep(s.id);
                   }}
                   className={cn(
-                    "flex-1 text-[11px] font-medium py-2 border-b-2 transition-colors text-left px-1",
-                    step === s.id
-                      ? "border-primary text-primary"
-                      : "border-transparent text-muted-foreground hover:text-foreground",
-                    locked && "opacity-40 cursor-not-allowed",
+                    "group relative flex items-center gap-3 rounded-lg border p-2.5 text-left transition-all",
+                    isActive
+                      ? "border-primary bg-primary/10 shadow-sm"
+                      : isPassed
+                      ? "border-emerald-500/30 bg-emerald-500/5 hover:border-emerald-500/50"
+                      : "border-border bg-background/50 hover:border-muted-foreground/30",
+                    isLocked && "opacity-40 cursor-not-allowed",
                   )}
                 >
-                  <div>{s.label}</div>
-                  <div className="text-[9px] font-normal opacity-70 line-clamp-1">
-                    {s.hint}
+                  <div
+                    className={cn(
+                      "flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold transition-colors",
+                      isActive
+                        ? "bg-primary text-primary-foreground"
+                        : isPassed
+                        ? "bg-emerald-500 text-white"
+                        : "bg-muted text-muted-foreground",
+                    )}
+                  >
+                    {isPassed ? <Check className="size-3.5" /> : s.number}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={cn(
+                        "text-xs font-semibold leading-none",
+                        isActive
+                          ? "text-primary"
+                          : isPassed
+                          ? "text-foreground"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      {s.label}
+                    </p>
+                    <p className="mt-1 truncate text-[10px] text-muted-foreground">
+                      {s.hint}
+                    </p>
                   </div>
                 </button>
               );
@@ -482,501 +534,468 @@ export function RouterBootstrapDialog({
           </nav>
         </DialogHeader>
 
+        {/* Content Body */}
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
           {error && (
             <Alert variant="destructive" className="mb-4">
+              <AlertCircle className="size-4" />
               <AlertTitle>Error</AlertTitle>
               <AlertDescription className="text-xs">{error}</AlertDescription>
             </Alert>
           )}
 
+          {/* STEP 1: DETAILS */}
           {step === "details" && (
             <div className="grid gap-6 lg:grid-cols-2">
-              <div className="space-y-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Router information
-                </p>
+              {/* Card 1: Identity */}
+              <div className="space-y-4 rounded-xl border border-border bg-card/40 p-5">
+                <div className="flex items-center gap-2 border-b border-border/60 pb-3">
+                  <Server className="size-4 text-primary" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                    Router Identity &amp; Location
+                  </h3>
+                </div>
                 <div className="space-y-2">
-                  <Label htmlFor="rs-name">
+                  <Label htmlFor="rs-name" className="text-xs font-medium">
                     Business / Router Name <span className="text-destructive">*</span>
                   </Label>
                   <Input
                     id="rs-name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="My Router Kampala R1"
+                    placeholder="e.g. Campus Hub MikroTik 1"
+                    className="text-xs"
                   />
+                  <p className="text-[11px] text-muted-foreground">
+                    Identifies this router in the Syntropy fleet and RADIUS logs.
+                  </p>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="rs-loc">Location</Label>
+                  <Label htmlFor="rs-loc" className="text-xs font-medium">Site / Location</Label>
                   <Input
                     id="rs-loc"
                     value={location}
                     onChange={(e) => setLocation(e.target.value)}
-                    placeholder="Optional site label"
+                    placeholder="e.g. Building A - 2nd Floor Server Room"
+                    className="text-xs"
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="rs-dns">
-                    Hotspot DNS / Portal Domain{" "}
-                    <span className="text-destructive">*</span>
+                  <Label htmlFor="rs-desc" className="text-xs font-medium">Notes &amp; Description</Label>
+                  <Input
+                    id="rs-desc"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Optional hardware details or notes"
+                    className="text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* Card 2: Network & Captive Discovery */}
+              <div className="space-y-4 rounded-xl border border-border bg-card/40 p-5">
+                <div className="flex items-center gap-2 border-b border-border/60 pb-3">
+                  <Globe className="size-4 text-primary" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                    Captive Portal &amp; Uplink
+                  </h3>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="rs-dns" className="text-xs font-medium">
+                    Hotspot DNS / Portal Domain <span className="text-destructive">*</span>
                   </Label>
                   <Input
                     id="rs-dns"
                     value={hotspotDns}
                     onChange={(e) => setHotspotDns(e.target.value)}
-                    placeholder="myhotspot.wifi"
+                    placeholder="login.hotspot"
+                    className="font-mono text-xs"
                   />
-                  <p className="text-[11px] text-muted-foreground">
-                    Used as the MikroTik hotspot dns-name. Customers hit this
-                    after connecting to your Wi‑Fi.
-                  </p>
+                  <div className="flex items-center gap-1.5 pt-1 text-[11px] text-muted-foreground">
+                    <span>Redirect URL:</span>
+                    <Badge variant="outline" className="font-mono text-[10px] text-primary">
+                      http://{hotspotDns || "login.hotspot"}/login
+                    </Badge>
+                  </div>
                 </div>
+
                 <div className="space-y-2">
-                  <Label htmlFor="rs-desc">Description</Label>
-                  <Input
-                    id="rs-desc"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Optional notes"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="rs-wan">WAN interface</Label>
+                  <Label htmlFor="rs-wan" className="text-xs font-medium">
+                    Internet WAN Interface <span className="text-destructive">*</span>
+                  </Label>
                   <Input
                     id="rs-wan"
                     value={wanIface}
                     onChange={(e) => setWanIface(e.target.value)}
-                    className="font-mono"
+                    className="font-mono text-xs"
                     placeholder="ether1"
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    Interface that faces the internet. Wrong choice breaks
-                    zero-touch. Never put this on the customer bridge.
+                    Uplink interface facing the ISP modem. Never attached to the customer bridge.
                   </p>
                 </div>
-              </div>
-              <div className="space-y-4">
-                <div className="border border-border bg-card/40 p-4 space-y-3">
-                  <p className="text-xs font-semibold flex items-center gap-2">
-                    <Shield className="size-3.5 text-primary" />
-                    What you will do
-                  </p>
-                  <ol className="text-[11px] text-muted-foreground space-y-2 list-decimal list-inside">
-                    <li>Save identity and portal DNS for this site.</li>
-                    <li>
-                      Generate a secure script and paste it into MikroTik New
-                      Terminal.
-                    </li>
-                    <li>
-                      Wait until status is <strong className="text-foreground">Online</strong>.
-                    </li>
-                    <li>
-                      Detect ports, enable Hotspot/PPPoE, Apply configuration.
-                    </li>
-                  </ol>
-                </div>
-                <label className="flex items-start gap-2 text-xs border border-border p-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={allowOffline}
-                    onChange={(e) => setAllowOffline(e.target.checked)}
-                  />
-                  <span>
-                    <span className="font-medium">Allow offline config (advanced)</span>
-                    <span className="block text-muted-foreground mt-0.5">
-                      Unlocks Hotspot &amp; PPPoE before the tunnel is online.
-                      Prefer waiting for Online in production.
+
+                <div className="pt-2">
+                  <label className="flex items-start gap-2.5 rounded-lg border border-border/80 bg-background/60 p-3 text-xs cursor-pointer hover:border-border transition-colors">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={allowOffline}
+                      onChange={(e) => setAllowOffline(e.target.checked)}
+                    />
+                    <span>
+                      <span className="font-semibold text-foreground">Allow offline configuration</span>
+                      <span className="block text-[11px] text-muted-foreground mt-0.5">
+                        Enables configuring services before the WireGuard tunnel is confirmed online.
+                      </span>
                     </span>
-                  </span>
-                </label>
+                  </label>
+                </div>
               </div>
             </div>
           )}
 
+          {/* STEP 2: PROVISIONING */}
           {step === "provisioning" && (
             <div className="grid gap-6 lg:grid-cols-5">
+              {/* Left Column: Profile & Live Status */}
               <div className="lg:col-span-2 space-y-4">
                 <div className="space-y-2">
                   <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Setup profile
+                    Setup Profile
                   </p>
                   <ProfileCard
                     active={mode === "full"}
-                    title="Full fleet setup"
-                    description="WireGuard, firewall, RADIUS, CoA, hotspot bridge, DNS/NTP, walled garden."
+                    title="Full Fleet Hotspot"
+                    description="WireGuard, FreeRADIUS AAA, MikroTik Hotspot, Walled Garden, Anti-Tethering."
                     recommended
-                    onClick={() => setMode("full")}
+                    onClick={() => {
+                      setMode("full");
+                      if (data) void generate();
+                    }}
                   />
                   <ProfileCard
                     active={mode === "vpn_only"}
-                    title="Management tunnel only"
-                    description="WireGuard + hardening when hotspot is already configured."
-                    onClick={() => setMode("vpn_only")}
+                    title="Management Tunnel Only"
+                    description="WireGuard management tunnel and service hardening only."
+                    onClick={() => {
+                      setMode("vpn_only");
+                      if (data) void generate();
+                    }}
                   />
                 </div>
 
-                <div className="flex items-center justify-between border border-border p-4 bg-card/40">
-                  <div>
-                    <p className="text-xs font-semibold">Tunnel status</p>
-                    <p className="text-[10px] text-muted-foreground font-mono">
-                      Auto-refresh every 5s
-                    </p>
+                {/* Tunnel Connection Hub */}
+                <div className="space-y-3 rounded-xl border border-border bg-card/40 p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-foreground">Tunnel Monitor</span>
+                    <Badge variant="outline" className="text-[10px] font-mono">
+                      Auto-refresh: 5s
+                    </Badge>
                   </div>
-                  <RouterStatusBadge status={status} />
-                </div>
 
-                {online ? (
-                  <div className="flex items-center gap-2 text-sm text-emerald-500 font-medium border border-emerald-500/30 bg-emerald-500/5 p-3">
-                    <CheckCircle2 className="size-4" />
-                    Router online — management tunnel established. Continue to
-                    Hotspot &amp; PPPoE.
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="relative overflow-hidden border border-amber-500/40 bg-amber-500/5 p-4">
-                      <div className="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-transparent via-amber-400 to-transparent animate-pulse" />
+                  {online ? (
+                    <div className="flex items-center gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3.5 text-emerald-500">
+                      <CheckCircle2 className="size-5 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold">Router Online</p>
+                        <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                          WireGuard tunnel is connected and authenticated.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="relative overflow-hidden rounded-lg border border-amber-500/40 bg-amber-500/5 p-3.5">
                       <div className="flex items-start gap-3">
-                        <div className="relative mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full border border-amber-500/40 bg-amber-500/10">
+                        <div className="relative mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-amber-500/10">
                           <Loader2 className="size-4 animate-spin text-amber-500" />
-                          <span className="absolute inset-0 animate-ping rounded-full bg-amber-500/20" />
                         </div>
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <p className="text-xs font-semibold text-amber-200 flex items-center gap-2">
-                            Waiting for router…
-                            <Badge variant="outline" className="text-[9px] font-mono">
-                              polling 5s
-                            </Badge>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="text-xs font-semibold text-amber-500">
+                            Waiting for WireGuard Handshake…
                           </p>
                           <p className="text-[11px] text-muted-foreground leading-relaxed">
-                            Status turns <strong className="text-foreground">Online</strong> when
-                            the WireGuard handshake succeeds (after you import the script).
-                            Keep this dialog open.
+                            Paste the script into MikroTik New Terminal. Status will turn green automatically.
                           </p>
-                          <div className="flex flex-wrap gap-2 pt-1 text-[10px] font-mono text-muted-foreground">
-                            <span className="inline-flex items-center gap-1.5 rounded border border-border px-2 py-0.5">
-                              <span
-                                className={cn(
-                                  "size-1.5 rounded-full",
-                                  status?.online
-                                    ? "bg-emerald-500"
-                                    : "bg-amber-400 animate-pulse",
-                                )}
-                              />
-                              tunnel: {status?.status || "offline"}
-                            </span>
-                            <span className="inline-flex items-center gap-1.5 rounded border border-border px-2 py-0.5">
-                              handshake:{" "}
-                              {status?.last_handshake_at
-                                ? new Date(status.last_handshake_at).toLocaleTimeString()
-                                : "none yet"}
-                            </span>
+                          <div className="pt-1 text-[10px] font-mono text-muted-foreground flex gap-2">
+                            <span>Status: {status?.status || "offline"}</span>
+                            <span>·</span>
+                            <span>Handshake: {status?.last_handshake_at ? new Date(status.last_handshake_at).toLocaleTimeString() : "none"}</span>
                           </div>
                         </div>
                       </div>
                     </div>
+                  )}
+                </div>
 
-                    <Alert className="border-border bg-card/40">
-                      <Terminal className="size-4" />
-                      <AlertTitle className="text-xs">
-                        On the MikroTik (after import)
-                      </AlertTitle>
-                      <AlertDescription className="text-[11px] space-y-2">
-                        <ul className="list-disc list-inside text-muted-foreground space-y-1">
-                          <li>
-                            WAN IP:{" "}
-                            <code className="text-foreground">/ip dhcp-client print</code>
-                          </li>
-                          <li>
-                            Reach hub:{" "}
-                            <code className="text-foreground">/ping 1.1.1.1</code>
-                          </li>
-                          <li>
-                            Tunnel:{" "}
-                            <code className="text-foreground">
-                              /interface wireguard print
-                            </code>{" "}
-                            — look for last-handshake
-                          </li>
-                          <li>
-                            Hub UDP <strong className="text-foreground">51820</strong> must not
-                            be blocked by ISP/firewall
-                          </li>
-                        </ul>
-                      </AlertDescription>
-                    </Alert>
-
-                    <Alert className="border-destructive/40 bg-destructive/5">
-                      <Shield className="size-4 text-destructive" />
-                      <AlertTitle className="text-xs">
-                        &quot;not allowed by device-mode&quot; / fetch blocked
-                      </AlertTitle>
-                      <AlertDescription className="text-[11px] space-y-2 text-muted-foreground">
-                        <p>
-                          RouterOS 7.13+ <strong className="text-foreground">device-mode</strong>{" "}
-                          can block <code className="text-foreground">/tool fetch</code>,{" "}
-                          scheduler, or packages. Fix once on the router:
-                        </p>
-                        <pre className="overflow-auto border border-border bg-[#070A0F] p-2 font-mono text-[10px] text-cyan-300/95 whitespace-pre-wrap">
-{`/system/device-mode/print
-# If restricted, enable router features (requires physical confirmation / reboot):
-/system/device-mode/update routerboard=yes
-# Then reboot. Prefer pasting the full .rsc below if fetch stays blocked.`}
-                        </pre>
-                        <p>
-                          Prefer <strong className="text-foreground">Copy</strong> on the full
-                          .rsc and paste into New Terminal when zero-touch fetch fails.
-                        </p>
-                      </AlertDescription>
-                    </Alert>
-                  </div>
-                )}
-
-                <div className="border border-border bg-card/40 p-4 space-y-2">
-                  <p className="text-xs font-semibold flex items-center gap-2">
-                    <Zap className="size-3.5 text-primary" />
-                    How Syntropy helps
-                  </p>
-                  <ul className="text-[11px] text-muted-foreground space-y-1 list-disc list-inside">
-                    {(
-                      setup?.guidance || [
-                        "We store the script and give a one-time download link.",
-                        "We watch WireGuard handshakes so you know when setup worked.",
-                        "Local Winbox fallback stays available if the tunnel fails.",
-                      ]
-                    ).map((g) => (
-                      <li key={g}>{g}</li>
-                    ))}
-                  </ul>
+                {/* Quick Help Accordion */}
+                <div className="rounded-xl border border-border bg-card/30 p-3.5 space-y-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setShowDeviceModeHelp((prev) => !prev)}
+                    className="flex w-full items-center justify-between font-semibold text-muted-foreground hover:text-foreground"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <HelpCircle className="size-3.5 text-primary" />
+                      RouterOS 7.13+ Device-Mode Troubleshooting
+                    </span>
+                    <ChevronRight className={cn("size-3.5 transition-transform", showDeviceModeHelp && "rotate-90")} />
+                  </button>
+                  {showDeviceModeHelp && (
+                    <div className="pt-2 text-[11px] text-muted-foreground space-y-2">
+                      <p>
+                        If <code className="text-foreground">/tool fetch</code> fails with <em>not allowed by device-mode</em>, run on router:
+                      </p>
+                      <pre className="rounded border border-border bg-[#070A0F] p-2 font-mono text-[10px] text-cyan-300 whitespace-pre-wrap">
+{`/system/device-mode/update routerboard=yes`}
+                      </pre>
+                      <p>Or use the <strong>Full .rsc Script</strong> tab to copy the complete inline script directly.</p>
+                    </div>
+                  )}
                 </div>
               </div>
 
+              {/* Right Column: Script Generator & Terminal Box */}
               <div className="lg:col-span-3 space-y-3">
-                {!data && (
-                  <div className="border border-dashed border-border p-8 text-center space-y-3">
-                    <Terminal className="size-8 mx-auto text-muted-foreground" />
-                    <p className="text-sm text-muted-foreground">
-                      Generate a RouterOS script for this router. Secrets are
-                      shown only once.
-                    </p>
+                {!data ? (
+                  <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border p-12 text-center space-y-4">
+                    <div className="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+                      <Terminal className="size-6" />
+                    </div>
+                    <div className="space-y-1">
+                      <h4 className="text-sm font-semibold text-foreground">Generate Bootstrap Script</h4>
+                      <p className="text-xs text-muted-foreground max-w-sm">
+                        Creates an idempotent RouterOS script with WireGuard credentials, RADIUS secret, and network rules.
+                      </p>
+                    </div>
                     <Button
                       type="button"
                       size="sm"
                       disabled={loading}
                       onClick={() => void generate()}
+                      className="gap-2"
                     >
-                      {loading ? (
-                        <Loader2 className="size-4 animate-spin" />
-                      ) : (
-                        <FileCode2 className="size-4" />
-                      )}
-                      Generate &amp; store script
+                      {loading ? <Loader2 className="size-4 animate-spin" /> : <Zap className="size-4" />}
+                      Generate Script
                     </Button>
                   </div>
-                )}
-
-                {data?.zero_touch && (
-                  <div className="border border-primary/40 bg-primary/5 p-4 space-y-3">
-                    <p className="text-xs font-semibold flex items-center gap-2">
-                      <Zap className="size-3.5 text-primary" />
-                      Zero-touch command (needs /tool fetch)
-                    </p>
-                    <p className="text-[11px] text-muted-foreground">
-                      On the MikroTik: open{" "}
-                      <strong className="text-foreground">New Terminal</strong>,
-                      paste this script, press Enter. It brings up WAN DHCP and DNS
-                      on a clean router, downloads the bootstrap, then imports it.
-                      Watch the <code className="text-foreground">SYNTROPY:</code> lines.
-                      If you see <em>not allowed by device-mode</em>, use the full .rsc
-                      copy below instead.
-                    </p>
-                    <pre className="max-h-48 overflow-auto border border-border bg-[#070A0F] p-3 font-mono text-[10px] leading-relaxed text-cyan-300/95 whitespace-pre-wrap break-all select-all">
-                      {data.zero_touch.command}
-                    </pre>
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() =>
-                        void copyText(data.zero_touch!.command, "zt")
-                      }
+                ) : (
+                  <div className="space-y-3">
+                    <Tabs
+                      value={activeCodeTab}
+                      onValueChange={(v) => setActiveCodeTab(v as "zero_touch" | "full_rsc")}
+                      className="w-full"
                     >
-                      {copied === "zt" ? (
-                        <Check className="size-4 text-emerald-500" />
-                      ) : (
-                        <Copy className="size-4" />
-                      )}
-                      Copy zero-touch command
-                    </Button>
-                  </div>
-                )}
-
-                {data?.rsc && (
-                  <div>
-                    <div className="flex items-center justify-between border border-b-0 border-border bg-muted px-3 py-2">
-                      <span className="font-mono text-[10px] text-muted-foreground flex items-center gap-1.5">
-                        <Terminal className="size-3" />
-                        Full .rsc (fallback)
-                      </span>
-                      <div className="flex gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => void copyText(data.rsc, "rsc")}
-                        >
-                          <Copy className="size-3.5" />
-                          Copy
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={() =>
-                            downloadScript(
-                              data.rsc,
-                              `syntropy-${data.portal_slug}-bootstrap.rsc`,
-                            )
-                          }
-                        >
-                          <Download className="size-3.5" />
-                          .rsc
-                        </Button>
+                      <div className="flex items-center justify-between border-b border-border pb-2">
+                        <TabsList className="h-8">
+                          <TabsTrigger value="zero_touch" className="text-xs gap-1.5">
+                            <Zap className="size-3.5 text-primary" />
+                            Zero-Touch Command
+                          </TabsTrigger>
+                          <TabsTrigger value="full_rsc" className="text-xs gap-1.5">
+                            <FileCode2 className="size-3.5" />
+                            Full .rsc Script
+                          </TabsTrigger>
+                        </TabsList>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              if (
+                                confirm(
+                                  "Rotate will generate new WireGuard keys and invalidate previous scripts. Continue?",
+                                )
+                              ) {
+                                void generate({ rotate: true });
+                              }
+                            }}
+                            className="text-[11px] text-muted-foreground"
+                          >
+                            <RefreshCw className="size-3 mr-1" />
+                            Rotate Keys
+                          </Button>
+                        </div>
                       </div>
-                    </div>
-                    <pre className="max-h-[min(40vh,320px)] overflow-auto border border-border bg-[#070A0F] p-3 font-mono text-[10px] leading-relaxed text-emerald-400/90 select-all">
-                      <code>{data.rsc}</code>
-                    </pre>
-                    <p className="text-[10px] text-muted-foreground mt-1.5">
-                      Recommended if zero-touch fails: Copy → New Terminal → paste entire script → Enter.
-                    </p>
+
+                      {/* Tab 1: Zero-Touch Command */}
+                      <TabsContent value="zero_touch" className="mt-3 space-y-3">
+                        <div className="rounded-xl border border-primary/30 bg-primary/5 p-4 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                              <Terminal className="size-4 text-primary" />
+                              Paste into MikroTik New Terminal
+                            </span>
+                            <Button
+                              type="button"
+                              size="xs"
+                              onClick={() => void copyText(data.zero_touch?.command || "", "zt")}
+                              className="gap-1.5"
+                            >
+                              {copied === "zt" ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
+                              Copy Command
+                            </Button>
+                          </div>
+                          <pre className="max-h-40 overflow-auto rounded-lg border border-border bg-[#070A0F] p-3 font-mono text-[11px] leading-relaxed text-cyan-300 whitespace-pre-wrap break-all select-all">
+                            {data.zero_touch?.command}
+                          </pre>
+                          <div className="text-[11px] text-muted-foreground flex items-center gap-2">
+                            <Info className="size-3.5 text-primary shrink-0" />
+                            <span>This command enables WAN &amp; DNS, fetches the setup script, and executes it automatically.</span>
+                          </div>
+                        </div>
+                      </TabsContent>
+
+                      {/* Tab 2: Full RSC Script */}
+                      <TabsContent value="full_rsc" className="mt-3 space-y-3">
+                        <div className="rounded-xl border border-border bg-card/40 p-4 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                              <FileCode2 className="size-4" />
+                              Complete RouterOS Configuration Script
+                            </span>
+                            <div className="flex gap-1.5">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                onClick={() => void copyText(data.rsc, "rsc")}
+                                className="gap-1.5"
+                              >
+                                {copied === "rsc" ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
+                                Copy
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="xs"
+                                onClick={() => downloadScript(data.rsc, `syntropy-${data.portal_slug}-setup.rsc`)}
+                                className="gap-1.5"
+                              >
+                                <Download className="size-3.5" />
+                                Download .rsc
+                              </Button>
+                            </div>
+                          </div>
+                          <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-[#070A0F] p-3 font-mono text-[10px] leading-relaxed text-emerald-400 select-all">
+                            <code>{data.rsc}</code>
+                          </pre>
+                        </div>
+                      </TabsContent>
+                    </Tabs>
                   </div>
                 )}
               </div>
             </div>
           )}
 
+          {/* STEP 3: NETWORK & SERVICES */}
           {step === "network" && (
-            <div className="space-y-6">
+            <div className="space-y-5">
               {!canNetwork && (
                 <Alert variant="destructive">
-                  <AlertTitle className="text-xs">Router offline</AlertTitle>
+                  <AlertTriangle className="size-4" />
+                  <AlertTitle className="text-xs">Router Offline</AlertTitle>
                   <AlertDescription className="text-[11px]">
-                    Go back to Provisioning and wait for Online, or enable
-                    “Allow offline config” in Details.
+                    Go back to Provisioning and wait for Online status, or enable &ldquo;Allow offline configuration&rdquo; in Details.
                   </AlertDescription>
                 </Alert>
               )}
 
-              <section className="space-y-3 border border-border p-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
-                  <Network className="size-3.5" /> Services
-                </p>
-                <div className="flex flex-wrap gap-4 text-sm">
-                  <label className="flex items-center gap-2 cursor-pointer">
+              {/* Services Selection Card */}
+              <div className="rounded-xl border border-border bg-card/40 p-4 space-y-3">
+                <div className="flex items-center gap-2 border-b border-border/60 pb-2.5">
+                  <Network className="size-4 text-primary" />
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                    Enabled Services
+                  </h4>
+                </div>
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <label
+                    className={cn(
+                      "flex items-start gap-3 rounded-lg border p-3 cursor-pointer transition-all",
+                      enableHotspot
+                        ? "border-primary/60 bg-primary/5"
+                        : "border-border bg-background/50 hover:border-border",
+                    )}
+                  >
                     <input
                       type="checkbox"
+                      className="mt-0.5"
                       checked={enableHotspot}
                       onChange={(e) => setEnableHotspot(e.target.checked)}
                     />
-                    Hotspot (captive portal)
+                    <div className="space-y-0.5">
+                      <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                        <Wifi className="size-3.5 text-primary" />
+                        Hotspot (Captive Portal)
+                      </span>
+                      <p className="text-[11px] text-muted-foreground">
+                        Intercepts unauthenticated guests and prompts voucher/online payment.
+                      </p>
+                    </div>
                   </label>
-                  <label className="flex items-center gap-2 cursor-pointer">
+
+                  <label
+                    className={cn(
+                      "flex items-start gap-3 rounded-lg border p-3 cursor-pointer transition-all",
+                      enablePppoe
+                        ? "border-primary/60 bg-primary/5"
+                        : "border-border bg-background/50 hover:border-border",
+                    )}
+                  >
                     <input
                       type="checkbox"
+                      className="mt-0.5"
                       checked={enablePppoe}
                       onChange={(e) => setEnablePppoe(e.target.checked)}
                     />
-                    PPPoE Server
+                    <div className="space-y-0.5">
+                      <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                        <Layers className="size-3.5 text-primary" />
+                        PPPoE Server
+                      </span>
+                      <p className="text-[11px] text-muted-foreground">
+                        Enables fixed broadband PPPoE authentication over customer bridge.
+                      </p>
+                    </div>
                   </label>
                 </div>
-              </section>
+              </div>
 
-              <section className="space-y-3 border border-border p-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Hotspot settings
-                </p>
-                <label className="flex items-center gap-2 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={antiSharing}
-                    onChange={(e) => setAntiSharing(e.target.checked)}
-                  />
-                  <span>
-                    Block Personal Hotspot / tethering
-                    <span className="block text-[11px] text-muted-foreground">
-                      Sets TTL=1 toward clients and drops tethered hops so a
-                      paid phone cannot share internet with a second device.
-                    </span>
-                  </span>
-                </label>
-                <label className="flex items-center gap-2 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={customSubnet}
-                    onChange={(e) => setCustomSubnet(e.target.checked)}
-                  />
-                  <span>
-                    Use Custom Subnet (campus 10.54.0.0/16)
-                    <span className="block text-[11px] text-muted-foreground">
-                      Default is 10.10.0.0/24 — switch for high concurrent
-                      devices.
-                    </span>
-                  </span>
-                </label>
-                {customSubnet && (
-                  <div className="grid sm:grid-cols-2 gap-3 pt-1">
-                    <div className="space-y-1">
-                      <Label className="text-[11px]">Gateway CIDR</Label>
-                      <Input
-                        className="font-mono text-xs"
-                        value={gatewayCidr}
-                        onChange={(e) => setGatewayCidr(e.target.value)}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-[11px]">DHCP pool</Label>
-                      <Input
-                        className="font-mono text-xs"
-                        value={poolRanges}
-                        onChange={(e) => setPoolRanges(e.target.value)}
-                      />
-                    </div>
+              {/* Bridge Ports Matrix Card */}
+              <div className="rounded-xl border border-border bg-card/40 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <HardDrive className="size-4 text-primary" />
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                      Customer Bridge Ports
+                    </h4>
+                    <Badge variant="outline" className="text-[10px]">
+                      {ports.length} selected
+                    </Badge>
                   </div>
-                )}
-              </section>
-
-              <section className="space-y-3 border border-border p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Bridge ports
-                  </p>
                   <Button
                     type="button"
                     size="xs"
                     variant="outline"
                     disabled={detecting}
                     onClick={() => void detectPorts()}
+                    className="gap-1.5 text-[11px]"
                   >
-                    {detecting ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="size-3.5" />
-                    )}
-                    Detect Ports from Router
+                    {detecting ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                    Detect Interfaces
                   </Button>
                 </div>
+
                 <p className="text-[11px] text-muted-foreground">
-                  Ports to add to bridge.{" "}
-                  <strong className="text-foreground">
-                    Never select WAN ({wanIface})
-                  </strong>
-                  .
+                  Select Ethernet and Wi-Fi ports attached to customer Access Points. WAN port ({wanIface}) is protected.
                 </p>
-                {ifaceMsg && (
-                  <p className="text-[11px] text-emerald-500">{ifaceMsg}</p>
-                )}
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+
+                {ifaceMsg && <p className="text-[11px] text-emerald-500 font-medium">{ifaceMsg}</p>}
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2">
                   {(ifaces.length
                     ? ifaces
                     : [
@@ -1000,37 +1019,44 @@ export function RouterBootstrapDialog({
                       ifc.name === wanIface ||
                       ("is_wan_candidate" in ifc && ifc.is_wan_candidate);
                     const checked = ports.includes(ifc.name);
+
                     return (
                       <label
                         key={ifc.name}
                         className={cn(
-                          "flex items-center gap-2 text-sm border border-border px-3 py-2",
+                          "flex items-center justify-between rounded-lg border px-3 py-2 text-xs transition-all",
                           isWan
-                            ? "opacity-50 cursor-not-allowed"
-                            : "cursor-pointer hover:border-primary/50",
-                          checked && !isWan && "border-primary/60 bg-primary/5",
+                            ? "border-destructive/30 bg-destructive/5 opacity-60 cursor-not-allowed"
+                            : checked
+                            ? "border-primary/60 bg-primary/10 text-foreground cursor-pointer shadow-sm"
+                            : "border-border bg-background/50 hover:border-border cursor-pointer text-muted-foreground",
                         )}
                       >
-                        <input
-                          type="checkbox"
-                          disabled={Boolean(isWan)}
-                          checked={isWan ? true : checked}
-                          onChange={() => togglePort(ifc.name)}
-                        />
-                        <span className="font-mono text-xs">{ifc.name}</span>
-                        {isWan && (
-                          <Badge variant="secondary" className="text-[9px]">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            disabled={Boolean(isWan)}
+                            checked={isWan ? false : checked}
+                            onChange={() => togglePort(ifc.name)}
+                          />
+                          <span className="font-mono text-xs font-medium">{ifc.name}</span>
+                        </div>
+                        {isWan ? (
+                          <Badge variant="destructive" className="text-[9px] px-1 py-0">
                             WAN
                           </Badge>
-                        )}
+                        ) : checked ? (
+                          <Check className="size-3 text-primary" />
+                        ) : null}
                       </label>
                     );
                   })}
                 </div>
+
                 <div className="flex items-center gap-2 pt-1">
                   <Input
                     className="font-mono text-xs max-w-xs h-8"
-                    placeholder="Custom port (e.g. sfp-sfpplus1, ether24)"
+                    placeholder="Custom port (e.g. sfp-sfpplus1)"
                     value={customPortName}
                     onChange={(e) => setCustomPortName(e.target.value)}
                     onKeyDown={(e) => {
@@ -1040,124 +1066,154 @@ export function RouterBootstrapDialog({
                       }
                     }}
                   />
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={addCustomPort}
-                  >
+                  <Button type="button" size="xs" variant="outline" onClick={addCustomPort}>
                     Add Port
                   </Button>
                 </div>
-              </section>
+              </div>
 
-              <section className="space-y-3 border border-border p-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
-                  <Wifi className="size-3.5" /> WiFi
-                </p>
-                <label className="flex items-center gap-2 text-sm cursor-pointer">
+              {/* Security & Subnet Card */}
+              <div className="rounded-xl border border-border bg-card/40 p-4 space-y-3">
+                <div className="flex items-center gap-2 border-b border-border/60 pb-2.5">
+                  <ShieldCheck className="size-4 text-primary" />
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                    Anti-Tethering &amp; Subnet
+                  </h4>
+                </div>
+                <div className="space-y-3">
+                  <label className="flex items-start gap-2.5 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={antiSharing}
+                      onChange={(e) => setAntiSharing(e.target.checked)}
+                    />
+                    <div>
+                      <span className="font-semibold text-foreground">Block Personal Hotspot / Tethering</span>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">
+                        Sets TTL=1 toward clients so a connected smartphone cannot re-share internet to secondary devices.
+                      </p>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={customSubnet}
+                      onChange={(e) => setCustomSubnet(e.target.checked)}
+                    />
+                    <div>
+                      <span className="font-semibold text-foreground">Use Campus Subnet (10.54.0.0/16)</span>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">
+                        Expands DHCP pool for high-concurrency environments (default is 10.10.0.0/24).
+                      </p>
+                    </div>
+                  </label>
+
+                  {customSubnet && (
+                    <div className="grid sm:grid-cols-2 gap-3 pt-2">
+                      <div className="space-y-1">
+                        <Label className="text-[11px]">Gateway CIDR</Label>
+                        <Input
+                          className="font-mono text-xs"
+                          value={gatewayCidr}
+                          onChange={(e) => setGatewayCidr(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[11px]">DHCP Pool</Label>
+                        <Input
+                          className="font-mono text-xs"
+                          value={poolRanges}
+                          onChange={(e) => setPoolRanges(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Wi-Fi Radio Card */}
+              <div className="rounded-xl border border-border bg-card/40 p-4 space-y-3">
+                <div className="flex items-center gap-2 border-b border-border/60 pb-2.5">
+                  <Wifi className="size-4 text-primary" />
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                    On-Board Wi-Fi Radio
+                  </h4>
+                </div>
+                <label className="flex items-start gap-2.5 text-xs cursor-pointer">
                   <input
                     type="checkbox"
+                    className="mt-0.5"
                     checked={wifiEnabled}
                     onChange={(e) => setWifiEnabled(e.target.checked)}
                   />
-                  <span>
-                    This router has a WiFi interface
-                    <span className="block text-[11px] text-muted-foreground">
-                      Enable to configure wlan1 as an open (no-password)
-                      captive network.
-                    </span>
-                  </span>
+                  <div>
+                    <span className="font-semibold text-foreground">Enable Open Wi-Fi on Router Radio</span>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      Configures the on-board wireless interface (wlan1) as an open captive network.
+                    </p>
+                  </div>
                 </label>
                 {wifiEnabled && (
-                  <div className="space-y-1">
-                    <Label htmlFor="rs-ssid">
-                      WiFi Network Name (SSID){" "}
-                      <span className="text-destructive">*</span>
-                    </Label>
+                  <div className="space-y-1 pt-1 max-w-sm">
+                    <Label htmlFor="rs-ssid" className="text-xs">Wi-Fi SSID Name</Label>
                     <Input
                       id="rs-ssid"
                       value={wifiSsid}
                       onChange={(e) => setWifiSsid(e.target.value)}
                       placeholder="Syntropy WIFI"
+                      className="text-xs font-medium"
                     />
                   </div>
                 )}
-              </section>
+              </div>
 
+              {/* Apply Report Result */}
               {applyJob?.result_report && applyJob.result_report.length > 0 && (
-                <div className="border border-emerald-500/40 bg-emerald-500/5 p-4 space-y-2">
+                <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 space-y-2">
                   <p className="text-xs font-semibold text-emerald-500 flex items-center gap-2">
-                    <CheckCircle2 className="size-4" /> Router configured!
+                    <CheckCircle2 className="size-4" /> Configuration Applied Successfully
                   </p>
-                  <ul className="text-[11px] space-y-1">
-                    {applyJob.result_report.map((r) => (
-                      <li key={r.code + r.message} className="flex gap-2">
-                        <span>{r.ok ? "✓" : "·"}</span>
+                  <ul className="text-[11px] space-y-1 text-emerald-600 dark:text-emerald-400">
+                    {applyJob.result_report.map((r, i) => (
+                      <li key={r.code + i} className="flex gap-2 items-center">
+                        <Check className="size-3" />
                         <span>{r.message}</span>
                       </li>
                     ))}
                   </ul>
-                  {applyJob.zero_touch?.command && (
-                    <div className="pt-2 space-y-2">
-                      <p className="text-[11px] text-muted-foreground">
-                        Optional: re-import on the router if hub push was
-                        deferred.
-                      </p>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() =>
-                          void copyText(
-                            applyJob.zero_touch!.command,
-                            "applyzt",
-                          )
-                        }
-                      >
-                        <Copy className="size-3.5" />
-                        Copy Phase-B zero-touch
-                      </Button>
-                    </div>
-                  )}
                 </div>
               )}
 
+              {/* Confirmation Modal */}
               {confirmApply && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-                  <div className="w-full max-w-md border border-border bg-background p-6 space-y-4 shadow-xl">
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+                  <div className="w-full max-w-md rounded-xl border border-border bg-background p-6 space-y-4 shadow-2xl">
                     <div className="flex justify-center">
-                      <div className="rounded-full bg-amber-500/15 p-3 text-amber-500">
-                        <AlertTriangle className="size-6" />
+                      <div className="rounded-full bg-primary/15 p-3 text-primary">
+                        <Zap className="size-6" />
                       </div>
                     </div>
-                    <h3 className="text-center text-base font-semibold">
-                      Apply to MikroTik?
-                    </h3>
-                    <p className="text-center text-xs text-muted-foreground">
-                      This will push the bridge, IP pool, DHCP, and selected
-                      services to the router. Ensure the router is online.
-                    </p>
-                    <div className="flex gap-2 justify-center">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setConfirmApply(false)}
-                      >
+                    <div className="text-center space-y-1">
+                      <h3 className="text-base font-semibold text-foreground">Apply Network Configuration?</h3>
+                      <p className="text-xs text-muted-foreground">
+                        This will push Hotspot, bridge ports ({ports.length} ports), DHCP pool, and security policies to the MikroTik router.
+                      </p>
+                    </div>
+                    <div className="flex gap-2 justify-center pt-2">
+                      <Button type="button" variant="outline" onClick={() => setConfirmApply(false)}>
                         Cancel
                       </Button>
                       <Button
                         type="button"
-                        className="bg-emerald-600 hover:bg-emerald-500"
+                        className="bg-emerald-600 hover:bg-emerald-500 gap-1.5"
                         disabled={loading}
                         onClick={() => void applyConfig()}
                       >
-                        {loading ? (
-                          <Loader2 className="size-4 animate-spin" />
-                        ) : (
-                          <Radio className="size-4" />
-                        )}
-                        Apply Now
+                        {loading ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
+                        Apply to Router
                       </Button>
                     </div>
                   </div>
@@ -1167,7 +1223,8 @@ export function RouterBootstrapDialog({
           )}
         </div>
 
-        <DialogFooter className="shrink-0 border-t border-border px-6 py-4 sm:justify-between gap-2">
+        {/* Footer Navigation */}
+        <DialogFooter className="shrink-0 border-t border-border bg-card/40 px-6 py-4 sm:justify-between gap-2">
           {step === "details" && (
             <>
               <Button
@@ -1177,15 +1234,16 @@ export function RouterBootstrapDialog({
                 disabled={loading}
                 onClick={() => void saveDetails()}
               >
-                Save changes
+                Save Draft
               </Button>
               <Button
                 type="button"
                 size="sm"
                 disabled={loading || !name.trim()}
                 onClick={() => void goNextFromDetails()}
+                className="gap-1.5"
               >
-                Next
+                Next: Provisioning
                 <ChevronRight className="size-4" />
               </Button>
             </>
@@ -1206,44 +1264,20 @@ export function RouterBootstrapDialog({
                   variant="outline"
                   size="sm"
                   disabled={loading}
-                  onClick={() => {
-                    if (
-                      confirm(
-                        "Rotate regenerates WireGuard keys and re-shows secrets. Continue?",
-                      )
-                    ) {
-                      void generate({ rotate: true });
-                    }
-                  }}
+                  onClick={() => void generate()}
                 >
-                  Rotate keys
+                  {loading ? <Loader2 className="size-4 animate-spin mr-1" /> : null}
+                  Regenerate
                 </Button>
-                {!data && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={loading}
-                    onClick={() => void generate()}
-                  >
-                    {loading ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : null}
-                    Generate script
-                  </Button>
-                )}
               </div>
               <Button
                 type="button"
                 size="sm"
                 disabled={!canNetwork}
-                title={
-                  !canNetwork
-                    ? "Wait until Online or allow offline config"
-                    : undefined
-                }
                 onClick={goNextFromProvisioning}
+                className="gap-1.5"
               >
-                Next: Hotspot &amp; PPPoE
+                Next: Services &amp; Ports
                 <ChevronRight className="size-4" />
               </Button>
             </>
@@ -1262,12 +1296,12 @@ export function RouterBootstrapDialog({
                 <Button
                   type="button"
                   size="sm"
-                  className="bg-emerald-600 hover:bg-emerald-500"
+                  className="bg-emerald-600 hover:bg-emerald-500 gap-1.5"
                   disabled={loading || !canNetwork}
                   onClick={() => setConfirmApply(true)}
                 >
                   <Zap className="size-4" />
-                  Apply Configuration to Router
+                  Apply Configuration
                 </Button>
                 <Button type="button" size="sm" variant="secondary" onClick={() => setOpen(false)}>
                   Done
@@ -1299,21 +1333,21 @@ function ProfileCard({
       type="button"
       onClick={onClick}
       className={cn(
-        "w-full text-left border p-3 transition-colors",
+        "w-full text-left rounded-lg border p-3 transition-all",
         active
-          ? "border-primary bg-primary/10"
-          : "border-border hover:border-primary/40",
+          ? "border-primary bg-primary/10 shadow-sm"
+          : "border-border bg-background/50 hover:border-primary/40",
       )}
     >
-      <div className="flex items-center gap-2">
-        <span className="text-sm font-medium">{title}</span>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-foreground">{title}</span>
         {recommended && (
-          <Badge variant="secondary" className="text-[9px]">
+          <Badge variant="secondary" className="text-[9px] font-semibold bg-primary/20 text-primary">
             Recommended
           </Badge>
         )}
       </div>
-      <p className="text-[11px] text-muted-foreground mt-1">{description}</p>
+      <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">{description}</p>
     </button>
   );
 }

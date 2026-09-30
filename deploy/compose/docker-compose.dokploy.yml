@@ -1,0 +1,259 @@
+name: syntropy-production
+
+networks:
+  dokploy-network:
+    external: true
+  syntropy:
+    name: syntropy-prod-net
+    driver: bridge
+
+volumes:
+  syntropy_pg_data:
+  syntropy_wireguard_config:
+  syntropy_hub_agent_data:
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-api-env: &api-env
+  SYNTROPY_DATABASE_URL: postgres://${POSTGRES_APP_USER:-syntropy_app}:${POSTGRES_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-syntropy}?sslmode=disable
+  SYNTROPY_DATABASE_MIGRATE_URL: postgres://${POSTGRES_MIGRATE_USER:-syntropy_migrate}:${POSTGRES_MIGRATE_PASSWORD}@postgres:5432/${POSTGRES_DB:-syntropy}?sslmode=disable
+  SYNTROPY_HTTP_ADDR: ":8080"
+  SYNTROPY_ENV: production
+  SYNTROPY_PUBLIC_APP_BASE: https://${SYNTROPY_DOMAIN_PORTAL}
+  SYNTROPY_PUBLIC_PORTAL_BASE: https://${SYNTROPY_DOMAIN_PORTAL}
+  SYNTROPY_PUBLIC_API_BASE: https://${SYNTROPY_DOMAIN_API}
+  SYNTROPY_PUBLIC_HOST: ${SYNTROPY_PUBLIC_HOST:?SYNTROPY_PUBLIC_HOST is required}
+  SYNTROPY_CORS_ORIGINS: https://${SYNTROPY_DOMAIN_PORTAL},https://${SYNTROPY_DOMAIN_API}
+  SYNTROPY_JWT_ACCESS_SECRET: ${SYNTROPY_JWT_ACCESS_SECRET:?SYNTROPY_JWT_ACCESS_SECRET is required}
+  SYNTROPY_JWT_REFRESH_SECRET: ${SYNTROPY_JWT_REFRESH_SECRET:?SYNTROPY_JWT_REFRESH_SECRET is required}
+  SYNTROPY_JWT_ACCESS_TTL: ${SYNTROPY_JWT_ACCESS_TTL:-15m}
+  SYNTROPY_JWT_REFRESH_TTL: ${SYNTROPY_JWT_REFRESH_TTL:-168h}
+  SYNTROPY_KMS_MASTER_KEY_B64: ${SYNTROPY_KMS_MASTER_KEY_B64:?SYNTROPY_KMS_MASTER_KEY_B64 is required}
+  SYNTROPY_KMS_KEY_ID: ${SYNTROPY_KMS_KEY_ID:-vps/production}
+  SYNTROPY_KMS_KEY_VERSION: ${SYNTROPY_KMS_KEY_VERSION:-1}
+  SYNTROPY_LOG_LEVEL: ${SYNTROPY_LOG_LEVEL:-info}
+  SYNTROPY_PAYSTACK_MOCK: ${SYNTROPY_PAYSTACK_MOCK:-0}
+  SYNTROPY_COMMS_MOCK: ${SYNTROPY_COMMS_MOCK:-0}
+  SYNTROPY_DOCS_PUBLIC: ${SYNTROPY_DOCS_PUBLIC:-0}
+  SYNTROPY_JWT_ISSUER: ${SYNTROPY_JWT_ISSUER:-syntropy}
+  SYNTROPY_JWT_AUDIENCE: ${SYNTROPY_JWT_AUDIENCE:-syntropy-api}
+  SYNTROPY_WORKER_HEALTH_ADDR: ${SYNTROPY_WORKER_HEALTH_ADDR:-0.0.0.0:8081}
+  SYNTROPY_RADIUS_HOST: ${SYNTROPY_PUBLIC_HOST:?SYNTROPY_PUBLIC_HOST is required}
+  SYNTROPY_RADIUS_AUTH_PORT: "1812"
+  SYNTROPY_RADIUS_ACCT_PORT: "1813"
+  SYNTROPY_RADIUS_SECRET: ${SYNTROPY_RADIUS_SECRET:?SYNTROPY_RADIUS_SECRET is required}
+  SYNTROPY_WG_HUB_ENDPOINT: ${SYNTROPY_PUBLIC_HOST}:51820
+  SYNTROPY_WG_HUB_PUBLIC_KEY: ${SYNTROPY_WG_HUB_PUBLIC_KEY:-}
+  SYNTROPY_WG_SUBNET: ${SYNTROPY_WG_SUBNET:-10.0.0.0/24}
+  SYNTROPY_HUB_AGENT_BASE_URL: http://wireguard:8090
+  SYNTROPY_HUB_AGENT_TOKEN: ${SYNTROPY_HUB_AGENT_TOKEN:?SYNTROPY_HUB_AGENT_TOKEN is required}
+  SYNTROPY_SEED_ADMIN_EMAIL: ${SYNTROPY_SEED_ADMIN_EMAIL:-}
+  SYNTROPY_SEED_ADMIN_PASSWORD: ${SYNTROPY_SEED_ADMIN_PASSWORD:-}
+  SYNTROPY_SEED_ADMIN_ORG: ${SYNTROPY_SEED_ADMIN_ORG:-}
+  SYNTROPY_SEED_ADMIN_NAME: ${SYNTROPY_SEED_ADMIN_NAME:-}
+  SYNTROPY_PROVISION_STRICT: "1"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: syntropy-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-syntropy}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD is required}
+    volumes:
+      - syntropy_pg_data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-syntropy}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [syntropy]
+    logging: *default-logging
+
+  postgres-roles:
+    image: postgres:16-alpine
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_SUPERUSER:-postgres}
+      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-syntropy}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-syntropy_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}
+      POSTGRES_MIGRATE_USER: ${POSTGRES_MIGRATE_USER:-syntropy_migrate}
+      POSTGRES_MIGRATE_PASSWORD: ${POSTGRES_MIGRATE_PASSWORD:?POSTGRES_MIGRATE_PASSWORD is required}
+      POSTGRES_RADIUS_USER: ${POSTGRES_RADIUS_USER:-syntropy_radius}
+      POSTGRES_RADIUS_PASSWORD: ${POSTGRES_RADIUS_PASSWORD:?POSTGRES_RADIUS_PASSWORD is required}
+    volumes:
+      - ./pg-sync-roles.sh:/pg-sync-roles.sh:ro
+    entrypoint: ["/bin/sh", "/pg-sync-roles.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [syntropy]
+
+  api:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: syntropy-api
+    restart: unless-stopped
+    command: ["/app/api"]
+    environment:
+      <<: *api-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-roles:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 8
+    networks:
+      - syntropy
+      - dokploy-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.syntropy-api.rule=Host(`${SYNTROPY_DOMAIN_API}`)"
+      - "traefik.http.routers.syntropy-api.entrypoints=websecure"
+      - "traefik.http.routers.syntropy-api.tls.certresolver=letsencrypt"
+      - "traefik.http.services.syntropy-api.loadbalancer.server.port=8080"
+    logging: *default-logging
+
+  worker:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: syntropy-worker
+    restart: unless-stopped
+    command: ["/app/worker"]
+    environment:
+      <<: *api-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks: [syntropy]
+    logging: *default-logging
+
+  web:
+    build:
+      context: ../../apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SYNTROPY_API_BASE: https://${SYNTROPY_DOMAIN_API}
+        SYNTROPY_API_PROXY_TARGET: http://api:8080
+    container_name: syntropy-web
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_SYNTROPY_API_BASE: https://${SYNTROPY_DOMAIN_API}
+      SYNTROPY_API_PROXY_TARGET: http://api:8080
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - syntropy
+      - dokploy-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.syntropy-web.rule=Host(`${SYNTROPY_DOMAIN_PORTAL}`)"
+      - "traefik.http.routers.syntropy-web.entrypoints=websecure"
+      - "traefik.http.routers.syntropy-web.tls.certresolver=letsencrypt"
+      - "traefik.http.services.syntropy-web.loadbalancer.server.port=3000"
+    logging: *default-logging
+
+  wireguard:
+    image: lscr.io/linuxserver/wireguard:latest
+    container_name: syntropy-wireguard
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Africa/Lagos
+      - SERVERURL=${SYNTROPY_PUBLIC_HOST}
+      - SERVERPORT=51820
+      - PEERS=0
+      - PEERDNS=auto
+      - INTERNAL_SUBNET=${SYNTROPY_WG_SUBNET:-10.0.0.0/24}
+      - ALLOWEDIPS=0.0.0.0/0
+      - LOG_CONFS=true
+    volumes:
+      - syntropy_wireguard_config:/config
+      - /lib/modules:/lib/modules:ro
+    ports:
+      - "51820:51820/udp"
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv4.ip_forward=1
+    networks:
+      syntropy:
+        aliases:
+          - wireguard
+          - hub-agent
+    logging: *default-logging
+
+  hub-agent:
+    build:
+      context: ../../services/hub-agent
+      dockerfile: Dockerfile
+    container_name: syntropy-edge
+    restart: unless-stopped
+    network_mode: "service:wireguard"
+    depends_on:
+      wireguard:
+        condition: service_started
+    environment:
+      SYNTROPY_HUB_AGENT_ADDR: "0.0.0.0:8090"
+      SYNTROPY_HUB_AGENT_TOKEN: ${SYNTROPY_HUB_AGENT_TOKEN}
+      SYNTROPY_HUB_AGENT_INSECURE_LAB: "0"
+      SYNTROPY_ENV: production
+      SYNTROPY_WG_APPLY_HOST: "1"
+      SYNTROPY_WG_INTERFACE: "wg0"
+      SYNTROPY_WG_HUB_PUBLIC_KEY_FILE: /config/server/publickey
+      SYNTROPY_WG_HUB_PRIVATE_KEY_FILE: /config/server/privatekey
+      SYNTROPY_PEERS_PERSIST_PATH: /var/lib/syntropy/hub-agent/peers.json
+    volumes:
+      - syntropy_wireguard_config:/config:ro
+      - syntropy_hub_agent_data:/var/lib/syntropy/hub-agent
+    logging: *default-logging
+
+  radius:
+    platform: linux/amd64
+    build:
+      context: ../radius
+      dockerfile: Dockerfile
+    container_name: syntropy-radius
+    restart: unless-stopped
+    environment:
+      SYNTROPY_RADIUS_DB_HOST: postgres
+      SYNTROPY_RADIUS_DB_PORT: "5432"
+      SYNTROPY_RADIUS_DB_NAME: ${POSTGRES_DB:-syntropy}
+      SYNTROPY_RADIUS_DB_USER: ${POSTGRES_RADIUS_USER:-syntropy_radius}
+      SYNTROPY_RADIUS_DB_PASSWORD: ${POSTGRES_RADIUS_PASSWORD}
+      SYNTROPY_RADIUS_SECRET: ${SYNTROPY_RADIUS_SECRET}
+    ports:
+      - "1812:1812/udp"
+      - "1813:1813/udp"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-roles:
+        condition: service_completed_successfully
+      api:
+        condition: service_healthy
+    networks: [syntropy]
+    logging: *default-logging

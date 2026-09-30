@@ -71,7 +71,7 @@ export function PackageCard({
   pkg,
   buying,
   featured,
-  accent = "#00B8A9",
+  accent = "#18181b",
   onBuy,
   disabled,
   payLabel = "Pay & Connect",
@@ -97,44 +97,35 @@ export function PackageCard({
         }
       }}
       className={cn(
-        "group relative flex flex-col justify-between overflow-hidden rounded-2xl border bg-white p-3.5 sm:p-4 text-left transition-all duration-200 cursor-pointer select-none",
-        "hover:shadow-md hover:border-slate-300 active:scale-[0.99]",
-        featured
-          ? "ring-2 shadow-xs border-transparent bg-gradient-to-br from-white via-white to-slate-50"
-          : "border-slate-200/90 shadow-xs",
-        selected && "ring-2 ring-offset-1",
+        "group relative flex flex-col justify-between rounded-none border bg-card p-4 sm:p-5 text-left transition-all duration-150 cursor-pointer select-none shadow-xs",
+        selected
+          ? "border-foreground ring-1 ring-foreground"
+          : "border-border hover:border-foreground/50",
         disabled && "opacity-60 cursor-not-allowed",
       )}
-      style={{
-        borderColor: featured || selected ? accent : undefined,
-        boxShadow: featured ? `0 4px 14px -3px ${accent}25` : undefined,
-      }}
     >
-      {/* Featured / Popular Badge */}
+      {/* Featured / Best Value Badge */}
       {featured && (
-        <span
-          className="absolute -top-px right-4 inline-flex items-center gap-1 rounded-b-lg px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider text-white shadow-xs"
-          style={{ backgroundColor: accent }}
-        >
+        <span className="absolute top-0 right-0 inline-flex items-center gap-1 rounded-none px-2.5 py-0.5 text-[9px] font-bold uppercase tracking-widest bg-foreground text-background shadow-2xs">
           <BadgeCheck className="size-2.5" />
-          Best value
+          Best Value
         </span>
       )}
 
       {/* Top Header: Plan Name & Price */}
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 pr-1">
-          <h3 className="text-base font-extrabold tracking-tight text-slate-900 group-hover:text-slate-950">
+          <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
             {pkg.name}
           </h3>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 font-medium">
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-mono text-muted-foreground">
             <span className="inline-flex items-center gap-1">
-              <Clock className="size-3 text-slate-400" />
+              <Clock className="size-3" />
               {durationLabel}
             </span>
             <span>·</span>
             <span className="inline-flex items-center gap-1">
-              <HardDrive className="size-3 text-slate-400" />
+              <HardDrive className="size-3" />
               {dataLabel}
             </span>
           </div>
@@ -142,43 +133,40 @@ export function PackageCard({
 
         {/* Big Price Display in Naira */}
         <div className="shrink-0 text-right">
-          <div
-            className="text-lg sm:text-xl font-black tabular-nums tracking-tight"
-            style={{ color: accent }}
-          >
+          <div className="text-base sm:text-lg font-bold font-mono tracking-tight text-foreground">
             {formatNaira(pkg.price_kobo)}
           </div>
         </div>
       </div>
 
       {/* Middle Specs Badges Grid */}
-      <div className="mt-3 flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
-        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-          <Zap className="size-3 text-amber-500" />
+      <div className="mt-3.5 flex flex-wrap items-center gap-1.5 pt-3 border-t border-border">
+        <span className="inline-flex items-center gap-1 rounded-none border border-border bg-muted/60 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+          <Zap className="size-3" />
           {speedLabel}
         </span>
 
         {devices > 1 ? (
-          <span className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-700 border border-teal-200/50">
-            <Smartphone className="size-3 text-teal-600" />
+          <span className="inline-flex items-center gap-1 rounded-none border border-border bg-muted/60 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            <Smartphone className="size-3" />
             {devices} Devices
           </span>
         ) : (
-          <span className="inline-flex items-center gap-1 rounded-md bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-500 border border-slate-200/60">
-            <Smartphone className="size-3 text-slate-400" />
+          <span className="inline-flex items-center gap-1 rounded-none border border-border bg-muted/60 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+            <Smartphone className="size-3" />
             1 Device
           </span>
         )}
 
         {isUnlimitedData && (
-          <span className="inline-flex items-center gap-0.5 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200/50">
+          <span className="inline-flex items-center gap-0.5 rounded-none border border-border bg-muted/60 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
             No Data Cap
           </span>
         )}
       </div>
 
-      {/* Bottom CTA Action Button */}
-      <div className="mt-3.5">
+      {/* Bottom CTA Action Button (Default Shadcn Black Theme) */}
+      <div className="mt-4">
         <button
           type="button"
           disabled={buying || disabled}
@@ -187,10 +175,9 @@ export function PackageCard({
             onBuy(pkg);
           }}
           className={cn(
-            "flex h-10 w-full items-center justify-center gap-2 rounded-xl text-xs sm:text-sm font-bold text-white shadow-xs transition-all duration-150",
-            "active:scale-[0.98] disabled:opacity-50",
+            "flex h-11 w-full items-center justify-center gap-2 rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest shadow-xs transition-colors active:translate-y-px",
+            "disabled:opacity-50",
           )}
-          style={{ backgroundColor: accent }}
         >
           {buying ? (
             <>

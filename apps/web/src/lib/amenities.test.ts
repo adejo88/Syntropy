@@ -20,6 +20,10 @@ test("portalTabs hides buy-plan when online payment is off", () => {
   });
   assert.deepEqual(portalTabs({}), {
     showPlans: true,
+    defaultTab: "voucher",
+  });
+  assert.deepEqual(portalTabs({ default_tab: "plans" }), {
+    showPlans: true,
     defaultTab: "plans",
   });
 });

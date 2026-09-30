@@ -25,6 +25,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/config"
 	"github.com/salanium/syntropy/services/api/internal/platform/db"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+	"github.com/salanium/syntropy/services/api/internal/retention"
 	"github.com/salanium/syntropy/services/api/internal/socket"
 )
 
@@ -70,7 +71,8 @@ func main() {
 	}
 	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase).WithGateways(gwReg)
 	runner := outbox.NewRunner(pool, prov, hub, cm, gr).WithFleet(fleetSvc).WithPayments(paySvc).WithRadiusSecret(cfg.RadiusSecret).
-		WithCompensation(compensation.NewService(pool))
+		WithCompensation(compensation.NewService(pool)).
+		WithRetention(retention.NewService(pool, cm))
 	go serveWorkerHealth(cfg.WorkerHealthAddr)
 	slog.Info("syntropy worker started", "component", "worker", "hub", cfg.HubAgentBaseURL != "", "comms_mock", cfg.CommsMock)
 	runner.Run(ctx)

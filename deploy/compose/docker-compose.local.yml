@@ -1,0 +1,249 @@
+name: syntropy-local
+
+networks:
+  syntropy:
+    name: syntropy-local-net
+    driver: bridge
+
+volumes:
+  pg_data:
+  radius_db:
+  wireguard_config:
+  hub_agent_data:
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-api-env: &api-env
+  SYNTROPY_DATABASE_URL: postgres://${POSTGRES_APP_USER:-syntropy_app}:${POSTGRES_APP_PASSWORD:-syntropy_app_dev_secret}@postgres:5432/${POSTGRES_DB:-syntropy}?sslmode=disable
+  SYNTROPY_DATABASE_MIGRATE_URL: postgres://${POSTGRES_MIGRATE_USER:-syntropy_migrate}:${POSTGRES_MIGRATE_PASSWORD:-syntropy_migrate_dev_secret}@postgres:5432/${POSTGRES_DB:-syntropy}?sslmode=disable
+  SYNTROPY_HTTP_ADDR: ":8080"
+  SYNTROPY_ENV: development
+  SYNTROPY_PUBLIC_APP_BASE: http://localhost:3000
+  SYNTROPY_PUBLIC_PORTAL_BASE: http://localhost:3000
+  SYNTROPY_PUBLIC_API_BASE: http://localhost:8088
+  SYNTROPY_PUBLIC_HOST: localhost
+  SYNTROPY_CORS_ORIGINS: http://localhost:3000,http://localhost:8080,http://localhost:8088
+  SYNTROPY_JWT_ACCESS_SECRET: ${SYNTROPY_JWT_ACCESS_SECRET:-dev_jwt_access_secret_must_be_32_chars_long!}
+  SYNTROPY_JWT_REFRESH_SECRET: ${SYNTROPY_JWT_REFRESH_SECRET:-dev_jwt_refresh_secret_must_be_32_chars_long!}
+  SYNTROPY_JWT_ACCESS_TTL: 15m
+  SYNTROPY_JWT_REFRESH_TTL: 168h
+  SYNTROPY_KMS_MASTER_KEY_B64: ${SYNTROPY_KMS_MASTER_KEY_B64:-nsEGetn3Ru/BB043ufmuedeO8zOeJ8QPdWg/9NjXv3g=}
+  SYNTROPY_KMS_KEY_ID: local/dev
+  SYNTROPY_KMS_KEY_VERSION: "1"
+  SYNTROPY_LOG_LEVEL: info
+  SYNTROPY_PAYSTACK_MOCK: "1"
+  SYNTROPY_COMMS_MOCK: "1"
+  SYNTROPY_DOCS_PUBLIC: "1"
+  SYNTROPY_JWT_ISSUER: syntropy
+  SYNTROPY_JWT_AUDIENCE: syntropy-api
+  SYNTROPY_WORKER_HEALTH_ADDR: 0.0.0.0:8081
+  SYNTROPY_RADIUS_HOST: radius
+  SYNTROPY_RADIUS_AUTH_PORT: "1812"
+  SYNTROPY_RADIUS_ACCT_PORT: "1813"
+  SYNTROPY_RADIUS_SECRET: ${SYNTROPY_RADIUS_SECRET:-testing123}
+  SYNTROPY_WG_HUB_ENDPOINT: localhost:51820
+  SYNTROPY_WG_HUB_PUBLIC_KEY: ${SYNTROPY_WG_HUB_PUBLIC_KEY:-DOodFbE1TMnlWGd8oxoDFYM6097IvielhkgVGReDol8=}
+  SYNTROPY_WG_SUBNET: 10.0.0.0/24
+  SYNTROPY_HUB_AGENT_BASE_URL: http://wireguard:8090
+  SYNTROPY_HUB_AGENT_TOKEN: ${SYNTROPY_HUB_AGENT_TOKEN:-b64b07fb25fcb54a446833352f64f8c5eb005d49e4b57e9e066439111bbbf8e1}
+  SYNTROPY_SEED_ADMIN_EMAIL: admin@syntropy.local
+  SYNTROPY_SEED_ADMIN_PASSWORD: AdminPassword123!
+  SYNTROPY_SEED_ADMIN_ORG: Dev Test Hotspot
+  SYNTROPY_SEED_ADMIN_NAME: Dev Admin
+  SYNTROPY_PROVISION_STRICT: "0"
+  SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK: "1"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: syntropy-dev-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-syntropy}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-syntropy_super_dev_secret}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-syntropy}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [syntropy]
+    logging: *default-logging
+
+  postgres-roles:
+    image: postgres:16-alpine
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_SUPERUSER:-postgres}
+      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-syntropy_super_dev_secret}
+      PGDATABASE: ${POSTGRES_DB:-syntropy}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-syntropy_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-syntropy_app_dev_secret}
+      POSTGRES_MIGRATE_USER: ${POSTGRES_MIGRATE_USER:-syntropy_migrate}
+      POSTGRES_MIGRATE_PASSWORD: ${POSTGRES_MIGRATE_PASSWORD:-syntropy_migrate_dev_secret}
+      POSTGRES_RADIUS_USER: ${POSTGRES_RADIUS_USER:-syntropy_radius}
+      POSTGRES_RADIUS_PASSWORD: ${POSTGRES_RADIUS_PASSWORD:-syntropy_radius_dev_secret}
+    volumes:
+      - ./pg-sync-roles.sh:/pg-sync-roles.sh:ro
+    entrypoint: ["/bin/sh", "/pg-sync-roles.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [syntropy]
+
+  api:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: syntropy-dev-api
+    restart: unless-stopped
+    command: ["/app/api"]
+    environment:
+      <<: *api-env
+    ports:
+      - "${SYNTROPY_DEV_API_PORT:-8088}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-roles:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks: [syntropy]
+    logging: *default-logging
+
+  worker:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: syntropy-dev-worker
+    restart: unless-stopped
+    command: ["/app/worker"]
+    environment:
+      <<: *api-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks: [syntropy]
+    logging: *default-logging
+
+  web:
+    build:
+      context: ../../apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SYNTROPY_API_BASE: same-origin
+        SYNTROPY_API_PROXY_TARGET: http://api:8080
+    container_name: syntropy-dev-web
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_SYNTROPY_API_BASE: same-origin
+      SYNTROPY_API_PROXY_TARGET: http://api:8080
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [syntropy]
+    logging: *default-logging
+
+  wireguard:
+    image: lscr.io/linuxserver/wireguard:latest
+    container_name: syntropy-dev-wireguard
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=UTC
+      - SERVERURL=localhost
+      - SERVERPORT=51820
+      - PEERS=0
+      - PEERDNS=auto
+      - INTERNAL_SUBNET=10.0.0.0/24
+      - ALLOWEDIPS=0.0.0.0/0
+      - LOG_CONFS=true
+    volumes:
+      - wireguard_config:/config
+    ports:
+      - "51820:51820/udp"
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv4.ip_forward=1
+    networks:
+      syntropy:
+        aliases:
+          - wireguard
+          - hub-agent
+    logging: *default-logging
+
+  hub-agent:
+    build:
+      context: ../../services/hub-agent
+      dockerfile: Dockerfile
+    container_name: syntropy-dev-hub-agent
+    restart: unless-stopped
+    network_mode: "service:wireguard"
+    depends_on:
+      wireguard:
+        condition: service_started
+    environment:
+      SYNTROPY_HUB_AGENT_ADDR: "0.0.0.0:8090"
+      SYNTROPY_HUB_AGENT_TOKEN: ${SYNTROPY_HUB_AGENT_TOKEN:-dev_hub_secret_token_1234567890}
+      SYNTROPY_HUB_AGENT_INSECURE_LAB: "1"
+      SYNTROPY_ENV: lab
+      SYNTROPY_WG_APPLY_HOST: "1"
+      SYNTROPY_WG_INTERFACE: "wg0"
+      SYNTROPY_WG_HUB_PUBLIC_KEY_FILE: /config/server/publickey
+      SYNTROPY_WG_HUB_PRIVATE_KEY_FILE: /config/server/privatekey
+      SYNTROPY_PEERS_PERSIST_PATH: /var/lib/syntropy/hub-agent/peers.json
+    volumes:
+      - wireguard_config:/config:ro
+      - hub_agent_data:/var/lib/syntropy/hub-agent
+    logging: *default-logging
+
+  radius:
+    platform: linux/amd64
+    build:
+      context: ../radius
+      dockerfile: Dockerfile
+    container_name: syntropy-dev-radius
+    restart: unless-stopped
+    environment:
+      SYNTROPY_RADIUS_DB_HOST: postgres
+      SYNTROPY_RADIUS_DB_PORT: "5432"
+      SYNTROPY_RADIUS_DB_NAME: ${POSTGRES_DB:-syntropy}
+      SYNTROPY_RADIUS_DB_USER: ${POSTGRES_RADIUS_USER:-syntropy_radius}
+      SYNTROPY_RADIUS_DB_PASSWORD: ${POSTGRES_RADIUS_PASSWORD:-syntropy_radius_dev_secret}
+      SYNTROPY_RADIUS_SECRET: ${SYNTROPY_RADIUS_SECRET:-testing123}
+    ports:
+      - "1812:1812/udp"
+      - "1813:1813/udp"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-roles:
+        condition: service_completed_successfully
+      api:
+        condition: service_healthy
+    networks: [syntropy]
+    logging: *default-logging

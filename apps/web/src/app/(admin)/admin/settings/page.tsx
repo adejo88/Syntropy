@@ -1,16 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { History, Loader2, RefreshCw } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAdminSession } from "@/components/admin/use-admin-session";
 import {
-  SettingsTabs,
+  SettingsNav,
   isSettingsTab,
   type SettingsTabId,
-} from "@/components/admin/settings/settings-tabs";
+  type SettingsBadgeStatus,
+} from "@/components/admin/settings/settings-nav";
 import { OrgGeneralPanel } from "@/components/admin/settings/org-general-panel";
 import { PaymentsPanel } from "@/components/admin/settings/payments-panel";
 import { GracePolicyPanel } from "@/components/admin/settings/grace-policy-panel";
@@ -24,9 +23,8 @@ import {
   type OrgProfile,
   type PaymentProviderPublic,
 } from "@/lib/api";
-import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { cn } from "@/lib/utils";
+import { Skeleton } from "@/components/ui/skeleton";
 
 export default function AdminSettingsPage() {
   const { token, logout } = useAdminSession();
@@ -56,6 +54,7 @@ export default function AdminSettingsPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
+
     try {
       const [oRes, mRes, cRes, pRes, sRes] = await Promise.all([
         authFetch("/v1/orgs/me", token),
@@ -98,7 +97,7 @@ export default function AdminSettingsPage() {
         setSiteCount(Array.isArray(items) ? items.length : 0);
       }
     } catch {
-      setError("Could not load organization settings.");
+      setError("Could not load organization settings. Please verify connectivity to Syntropy Core.");
     } finally {
       setLoading(false);
     }
@@ -111,164 +110,99 @@ export default function AdminSettingsPage() {
 
   const paymentsReady = providers.some((p) => p.enabled && p.configured);
 
-  const badges = useMemo(() => {
+  const badges = useMemo<Partial<Record<SettingsTabId, SettingsBadgeStatus>>>(() => {
     return {
-      payments: paymentsReady ? ("ok" as const) : ("off" as const),
+      general: "ok",
+      payments: paymentsReady ? "ok" : "warn",
       notifications:
         comms?.termii_configured ||
         comms?.whatsapp_configured ||
         comms?.telegram_configured
-          ? ("ok" as const)
-          : ("off" as const),
-      portal: siteCount > 0 ? ("ok" as const) : ("warn" as const),
-      team: members.length > 0 ? ("ok" as const) : ("off" as const),
+          ? "ok"
+          : "off",
+      portal: siteCount > 0 ? "ok" : "warn",
+      team: members.length > 0 ? "ok" : "off",
+      grace: org?.grace_policy?.enabled ? "ok" : "off",
     };
-  }, [paymentsReady, comms, siteCount, members.length]);
+  }, [paymentsReady, comms, siteCount, members.length, org?.grace_policy?.enabled]);
 
   return (
     <AdminShell
       title="Settings"
-      subtitle="Organization configuration"
+      subtitle="Organization configuration & network policies"
       onLogout={logout}
     >
       <div className="w-full space-y-6">
-        {/* Header Title + Action Controls */}
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-2xl font-bold tracking-tight">
-                {org?.name || "Organization Settings"}
-              </h2>
-              {org?.status && (
-                <span className="rounded-none border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-500 uppercase">
-                  {org.status}
-                </span>
-              )}
-            </div>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Manage payment gateways, portal branding, operator team access, and RADIUS policies.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Link
-              href="/admin/audit"
-              className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
-            >
-              <History className="size-4" />
-              Audit Log
-            </Link>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void loadData()}
-              disabled={loading}
-            >
-              {loading ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <RefreshCw className="size-4" />
-              )}
-              Refresh
-            </Button>
-          </div>
-        </div>
-
-        {/* Quick Health & Integration Summary Bar */}
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 border border-border bg-card/40 p-3.5">
-          <div className="flex items-center justify-between gap-2 border-r border-border/40 pr-3 last:border-0">
-            <span className="text-xs text-muted-foreground">Payments</span>
-            <span
-              className={cn(
-                "font-mono text-xs font-semibold px-2 py-0.5 border",
-                paymentsReady
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
-                  : "border-amber-500/30 bg-amber-500/10 text-amber-500",
-              )}
-            >
-              {paymentsReady ? "Configured" : "Pending Setup"}
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 border-r border-border/40 pr-3 last:border-0">
-            <span className="text-xs text-muted-foreground">Sites Fleet</span>
-            <span className="font-mono text-xs font-semibold text-foreground">
-              {siteCount} Site{siteCount === 1 ? "" : "s"}
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 border-r border-border/40 pr-3 last:border-0">
-            <span className="text-xs text-muted-foreground">Alerts</span>
-            <span
-              className={cn(
-                "font-mono text-xs font-semibold px-2 py-0.5 border",
-                comms?.termii_configured || comms?.whatsapp_configured || comms?.telegram_configured
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
-                  : "border-muted bg-muted/30 text-muted-foreground",
-              )}
-            >
-              {comms?.termii_configured || comms?.whatsapp_configured || comms?.telegram_configured
-                ? "Active"
-                : "Disabled"}
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-muted-foreground">Team Size</span>
-            <span className="font-mono text-xs font-semibold text-foreground">
-              {members.length} Member{members.length === 1 ? "" : "s"}
-            </span>
-          </div>
-        </div>
-
         {error && (
           <Alert variant="destructive">
-            <AlertTitle>Error</AlertTitle>
+            <AlertTitle>Connection Notice</AlertTitle>
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
 
-        {/* Clean Single Horizontal Tab Navigation Bar (No double sidebar!) */}
-        <SettingsTabs
-          active={activeTab}
-          onChange={setTab}
-          badges={badges}
-        />
+        {/* Responsive Layout: Sidebar Navigation Rail on Desktop, Tab Bar on Mobile */}
+        <div className="flex flex-col lg:grid lg:grid-cols-[260px_1fr] lg:gap-8 items-start">
+          {/* Navigation Component */}
+          <aside className="w-full lg:sticky lg:top-6 mb-6 lg:mb-0">
+            <SettingsNav
+              active={activeTab}
+              onChange={setTab}
+              badges={badges}
+            />
+          </aside>
 
-        {/* Full-Width Focused Content Area */}
-        <section className="w-full pt-2">
-          {activeTab === "general" && (
-            <OrgGeneralPanel
-              org={org}
-              paystackConfigured={paymentsReady}
-              commsConfigured={Boolean(
-                comms?.termii_configured ||
-                  comms?.whatsapp_configured ||
-                  comms?.telegram_configured,
-              )}
-              siteCount={siteCount}
-              onGoTab={setTab}
-            />
-          )}
-          {activeTab === "payments" && <PaymentsPanel token={token} />}
-          {activeTab === "grace" && (
-            <GracePolicyPanel
-              token={token}
-              org={org}
-              onSaved={(o) => setOrg(o)}
-            />
-          )}
-          {activeTab === "portal" && <PortalBrandingPanel token={token} />}
-          {activeTab === "notifications" && <CommsPanel token={token} />}
-          {activeTab === "team" && (
-            <TeamPanel
-              token={token}
-              members={members}
-              loading={loading}
-              onChanged={() => void loadData()}
-            />
-          )}
-        </section>
+          {/* Active Panel Content Surface */}
+          <main className="w-full min-w-0 flex-1">
+            {loading ? (
+              <div className="space-y-4">
+                <Skeleton className="h-28 w-full" />
+                <Skeleton className="h-48 w-full" />
+                <Skeleton className="h-48 w-full" />
+              </div>
+            ) : (
+              <>
+                {activeTab === "general" && (
+                  <OrgGeneralPanel
+                    org={org}
+                    token={token}
+                    paystackConfigured={paymentsReady}
+                    commsConfigured={Boolean(
+                      comms?.termii_configured ||
+                        comms?.whatsapp_configured ||
+                        comms?.telegram_configured,
+                    )}
+                    siteCount={siteCount}
+                    onGoTab={setTab}
+                    onOrgUpdated={(updated) => setOrg(updated)}
+                  />
+                )}
+
+                {activeTab === "payments" && <PaymentsPanel token={token} />}
+
+                {activeTab === "grace" && (
+                  <GracePolicyPanel
+                    token={token}
+                    org={org}
+                    onSaved={(o) => setOrg(o)}
+                  />
+                )}
+
+                {activeTab === "portal" && <PortalBrandingPanel token={token} />}
+
+                {activeTab === "notifications" && <CommsPanel token={token} />}
+
+                {activeTab === "team" && (
+                  <TeamPanel
+                    token={token}
+                    members={members}
+                    loading={loading}
+                    onChanged={() => void loadData()}
+                  />
+                )}
+              </>
+            )}
+          </main>
+        </div>
       </div>
     </AdminShell>
   );

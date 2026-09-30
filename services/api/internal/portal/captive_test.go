@@ -40,13 +40,16 @@ type fakeSessions struct {
 	detailedMac   *DetailedSession
 	detailedIP    *DetailedSession
 	detailedToken *DetailedSession
+	detailedCode  *DetailedSession
 	err           error
 	gotMac        string
 	gotIP         string
 	gotToken      string
+	gotCode       string
 	called        int
 	ipCalled      int
 	tokenCalled   int
+	codeCalled    int
 }
 
 func (f *fakeSessions) ByMAC(_ context.Context, _, _ uuid.UUID, mac string) ([]CaptiveSession, error) {
@@ -77,6 +80,12 @@ func (f *fakeSessions) DetailedByToken(_ context.Context, _, _ uuid.UUID, token 
 	f.tokenCalled++
 	f.gotToken = token
 	return f.detailedToken, f.err
+}
+
+func (f *fakeSessions) DetailedByCode(_ context.Context, _, _ uuid.UUID, code string) (*DetailedSession, error) {
+	f.codeCalled++
+	f.gotCode = code
+	return f.detailedCode, f.err
 }
 
 func testRouter() fleet.Router {
@@ -569,3 +578,89 @@ func TestSessionStatsExpiredSessionReturnsDisconnected(t *testing.T) {
 		t.Fatal("expired session must return connected = false")
 	}
 }
+
+func TestSessionStatsConnectedByCode(t *testing.T) {
+	now := time.Now().UTC()
+	sess := &fakeSessions{
+		detailedCode: &DetailedSession{
+			EntitlementID:  uuid.MustParse("550e8400-e29b-41d4-a716-446655440050"),
+			Status:         "active",
+			Source:         "voucher",
+			ServiceType:    "hotspot",
+			PlanName:       "Daily 2GB Plan",
+			RateLimit:      "5M/10M",
+			StartsAt:       now.Add(-time.Hour),
+			ExpiresAt:      now.Add(12 * time.Hour),
+			BytesUsed:      500000000,
+			RadiusUsername: "e_voucher1",
+			Online:         true,
+		},
+	}
+
+	h := NewCaptiveHandler(fakeRouters{rt: testRouter()}, fakePkgs{}, sess, "https://gate.example")
+	mux := newCaptiveTestMux(h)
+	rec := doCaptive(mux, "/v1/portal/lab-gate/session/stats?code=ABC12-XYZ34")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	var resp SessionStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("json decode error: %v", err)
+	}
+
+	if !resp.Connected {
+		t.Fatal("expected connected to be true via code")
+	}
+	if resp.PlanName != "Daily 2GB Plan" {
+		t.Fatalf("plan_name = %q, want 'Daily 2GB Plan'", resp.PlanName)
+	}
+	if sess.codeCalled != 1 {
+		t.Fatalf("codeCalled = %d, want 1", sess.codeCalled)
+	}
+	if sess.gotCode != "ABC12-XYZ34" {
+		t.Fatalf("gotCode = %q, want ABC12-XYZ34", sess.gotCode)
+	}
+}
+
+func TestSessionStatsConnectedByIP(t *testing.T) {
+	now := time.Now().UTC()
+	sess := &fakeSessions{
+		detailedIP: &DetailedSession{
+			EntitlementID:  uuid.MustParse("550e8400-e29b-41d4-a716-446655440050"),
+			Status:         "active",
+			Source:         "voucher",
+			ServiceType:    "hotspot",
+			PlanName:       "Daily 2GB Plan",
+			RateLimit:      "5M/10M",
+			StartsAt:       now.Add(-time.Hour),
+			ExpiresAt:      now.Add(12 * time.Hour),
+			BytesUsed:      500000000,
+			RadiusUsername: "e_ip1",
+			Online:         true,
+		},
+	}
+
+	h := NewCaptiveHandler(fakeRouters{rt: testRouter()}, fakePkgs{}, sess, "https://gate.example")
+	mux := newCaptiveTestMux(h)
+	rec := doCaptive(mux, "/v1/portal/lab-gate/session/stats?ip=192.168.88.200")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	var resp SessionStatsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("json decode error: %v", err)
+	}
+
+	if !resp.Connected {
+		t.Fatal("expected connected to be true via IP")
+	}
+	if sess.ipCalled != 1 {
+		t.Fatalf("ipCalled = %d, want 1", sess.ipCalled)
+	}
+	if sess.gotIP != "192.168.88.200" {
+		t.Fatalf("gotIP = %q, want 192.168.88.200", sess.gotIP)
+	}
+}
+

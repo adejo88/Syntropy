@@ -42,7 +42,6 @@ import {
   portalAccent,
 } from "@/components/portal/portal-chrome";
 import { PortalTabStrip } from "@/components/portal/portal-tabs";
-import { ResumeSession } from "@/components/portal/resume-session";
 import { portalTabs } from "@/lib/amenities";
 import {
   clearRestoreToken,
@@ -61,7 +60,8 @@ export default function PortalPackagesPage() {
   const params = useParams<{ slug: string }>();
   const search = useSearchParams();
   const router = useRouter();
-  const slug = params.slug;
+  const rawSlug = params?.slug;
+  const slug = typeof rawSlug === "string" ? rawSlug : Array.isArray(rawSlug) ? rawSlug[0] : "";
 
   const mac = search.get("mac") || "";
   const clientIp = search.get("ip") || "";
@@ -80,7 +80,7 @@ export default function PortalPackagesPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [buying, setBuying] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("plans");
+  const [tab, setTab] = useState<Tab>("voucher");
   const [activeCategory, setActiveCategory] = useState<string>("all");
   const [faqOpen, setFaqOpen] = useState<string | null>(null);
   const [access, setAccess] = useState<{
@@ -360,8 +360,7 @@ export default function PortalPackagesPage() {
         {/* RFC 8908 seamless-return banner with link to stats */}
         {!access && captive?.captive === false && (
           <div
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border bg-white/90 p-4 text-xs font-semibold text-slate-900 shadow-xs sm:text-sm"
-            style={{ borderColor: `${accent}66` }}
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-none border border-border bg-card p-4 text-xs font-bold uppercase tracking-wider text-foreground shadow-2xs"
             data-testid="captive-state-banner"
           >
             <div className="flex items-center gap-2.5 min-w-0">
@@ -374,8 +373,7 @@ export default function PortalPackagesPage() {
 
             <Link
               href={`/p/${slug}/stats${typeof window !== "undefined" ? window.location.search : ""}`}
-              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold text-white shadow-2xs transition-all active:scale-95 shrink-0"
-              style={{ backgroundColor: accent }}
+              className="inline-flex h-9 items-center justify-center gap-2 rounded-none bg-primary text-primary-foreground hover:bg-primary/90 px-4 text-xs font-bold uppercase tracking-widest transition-colors shrink-0 shadow-xs"
             >
               <Activity className="size-3.5" />
               <span>View Data Stats</span>
@@ -387,7 +385,7 @@ export default function PortalPackagesPage() {
         {access && (
           <div className="space-y-3">
             <CredentialsCard
-              title={access.restored ? "Session restored" : "You’re ready to go"}
+              title={access.restored ? "Session Restored" : "You’re Ready to Connect"}
               description={
                 access.restored
                   ? "Connecting you on the router with your remaining time."
@@ -402,14 +400,16 @@ export default function PortalPackagesPage() {
               loginHosts={loginHosts}
               fallbackLogin={hotspotLoginFallback(hotspotDns, loginBaseURL)}
               autoConnect
+              slug={slug}
+              mac={mac}
             />
           </div>
         )}
 
         {/* Provisioning Loader */}
         {provisioning && (
-          <div className="flex items-center gap-3 rounded-2xl border border-teal-200/80 bg-teal-50/70 p-4 text-sm font-semibold text-teal-900 shadow-xs">
-            <Loader2 className="size-5 animate-spin text-teal-600" />
+          <div className="flex items-center gap-3 rounded-none border border-border bg-muted/70 p-4 text-xs font-bold uppercase tracking-wider text-foreground shadow-xs">
+            <Loader2 className="size-4 animate-spin text-foreground" />
             <span>Activating your Wi‑Fi session…</span>
           </div>
         )}
@@ -423,48 +423,50 @@ export default function PortalPackagesPage() {
               showPlans={tabs.showPlans}
             />
 
-            {/* Tab 1: Redeem Voucher */}
+            {/* Tab 1: Redeem Voucher (Hick's Law - First and Focused) */}
             {(!tabs.showPlans || tab === "voucher") ? (
-              <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-5 shadow-sm">
-                <VoucherRedeem
-                  slug={slug}
-                  mac={mac}
-                  accent={accent}
-                  onSuccess={(id, user, pass, ready, restored, token, code) =>
-                    void onVoucherSuccess(id, user, pass, ready, restored, token, code)
-                  }
-                />
-                <ResumeSession
-                  mac={mac}
-                  accent={accent}
-                  onRestored={(user, pass, _ent, token) => {
-                    writeRestoreToken(slug, token);
-                    setAccess({
-                      username: user,
-                      password: pass,
-                      restore: token,
-                      restored: true,
-                    });
-                  }}
-                />
-              </div>
+              <VoucherRedeem
+                slug={slug}
+                mac={mac}
+                accent={accent}
+                onSuccess={(id, user, pass, ready, restored, token, code) =>
+                  void onVoucherSuccess(id, user, pass, ready, restored, token, code)
+                }
+                onRestored={(user, pass, _ent, token) => {
+                  writeRestoreToken(slug, token);
+                  setAccess({
+                    username: user,
+                    password: pass,
+                    restore: token,
+                    restored: true,
+                  });
+                }}
+              />
             ) : (
               /* Tab 2: Buy Plans */
               <div className="space-y-4">
-                {/* Step 1: Customer Phone Number Input Card */}
-                <div className="rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-sm space-y-3">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="phone" className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                      Your Phone Number
-                    </Label>
-                    <span className="text-[11px] font-medium text-slate-400">
-                      For receipt & auto-connect
-                    </span>
+                {/* Step 1: Customer Phone Number Input Card (Sera Underline Style) */}
+                <div className="rounded-none border border-border bg-card p-6 shadow-xs space-y-6">
+                  <div className="space-y-1">
+                    <h2 className="text-base sm:text-lg font-bold tracking-wider uppercase text-foreground">
+                      Mobile Number
+                    </h2>
+                    <p className="text-xs text-muted-foreground">
+                      Enter your mobile number to receive your session credentials.
+                    </p>
                   </div>
 
-                  <div className="relative">
-                    <Phone className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
-                    <Input
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="phone" className="text-[11px] font-bold tracking-widest uppercase text-foreground">
+                        Phone Number
+                      </Label>
+                      <span className="text-[11px] font-semibold tracking-wider uppercase text-muted-foreground">
+                        11 Digits (WhatsApp / SMS)
+                      </span>
+                    </div>
+
+                    <input
                       id="phone"
                       type="tel"
                       inputMode="numeric"
@@ -480,52 +482,48 @@ export default function PortalPackagesPage() {
                       aria-invalid={phoneTouched && !phoneOk}
                       aria-describedby="phone-hint"
                       className={cn(
-                        "h-12 rounded-xl bg-slate-50/70 pl-10 font-mono text-base font-bold tracking-wider text-slate-900 transition-all shadow-2xs",
-                        phoneTouched && !phoneOk
-                          ? "border-red-400 bg-red-50/30 focus-visible:ring-red-300"
-                          : phoneOk
-                            ? "border-emerald-400 bg-emerald-50/30 focus-visible:ring-emerald-300"
-                            : "border-slate-300",
+                        "h-11 w-full border-0 border-b border-border bg-transparent px-0 py-2.5 text-base md:text-lg font-mono tracking-widest uppercase text-foreground placeholder:text-muted-foreground/60 rounded-none shadow-none focus:border-foreground focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 transition-colors",
+                        phoneTouched && !phoneOk && "border-destructive text-destructive",
                       )}
                       aria-required
                     />
-                  </div>
 
-                  <p
-                    id="phone-hint"
-                    className={cn(
-                      "text-[11px] font-medium",
-                      phoneHint ? "text-red-600 font-semibold" : "text-slate-500",
-                    )}
-                  >
-                    {phoneHint || "11 digits (e.g. 08012345678). Used to deliver your session credentials."}
-                  </p>
+                    <p
+                      id="phone-hint"
+                      className={cn(
+                        "text-[11px] font-mono",
+                        phoneHint ? "text-destructive font-semibold" : "text-muted-foreground",
+                      )}
+                    >
+                      {phoneHint || "Used for receipt delivery, WhatsApp backup, and session restore."}
+                    </p>
+                  </div>
                 </div>
 
-                {/* Step 2: Fulfillment Mode (This Phone vs Buy as Voucher for Friend) */}
+                {/* Step 2: Fulfillment Mode (This Device vs Voucher for Friend) */}
                 <div className="grid grid-cols-2 gap-2">
                   <FulfillTile
                     active={fulfillment === "session"}
                     accent={accent}
                     icon={Smartphone}
-                    title="For This Device"
-                    hint="Connects phone automatically"
+                    title="This Device"
+                    hint="Connects automatically"
                     onClick={() => setFulfillment("session")}
                   />
                   <FulfillTile
                     active={fulfillment === "voucher"}
                     accent={accent}
                     icon={Ticket}
-                    title="Buy as Voucher"
-                    hint="Get code for another phone"
+                    title="As Voucher"
+                    hint="Get code for any device"
                     onClick={() => setFulfillment("voucher")}
                   />
                 </div>
 
                 {/* Optional Multi-Gateway Selector */}
                 {showChooser && (
-                  <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-sm space-y-2.5">
-                    <Label className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  <div className="rounded-none border border-border bg-card p-5 shadow-xs space-y-3">
+                    <Label className="text-[11px] font-bold tracking-widest uppercase text-foreground">
                       Payment Method
                     </Label>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -537,12 +535,11 @@ export default function PortalPackagesPage() {
                             type="button"
                             onClick={() => setProvider(m.provider)}
                             className={cn(
-                              "flex h-11 items-center justify-center gap-2 rounded-xl border px-3 text-xs font-bold transition-all shadow-2xs",
+                              "flex h-10 items-center justify-center gap-2 rounded-none border px-3 text-xs font-bold uppercase tracking-wider transition-all select-none shadow-2xs",
                               selected
-                                ? "border-transparent text-white shadow-xs"
-                                : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100",
+                                ? "border-foreground bg-primary text-primary-foreground shadow-xs"
+                                : "border-border bg-card text-muted-foreground hover:text-foreground hover:bg-muted/40",
                             )}
-                            style={selected ? { backgroundColor: accent } : undefined}
                           >
                             <CreditCard className="size-3.5" />
                             <span>{m.label}</span>
@@ -557,9 +554,9 @@ export default function PortalPackagesPage() {
                 {error && (
                   <div
                     role="alert"
-                    className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 p-3.5 text-xs font-semibold text-red-900 shadow-xs"
+                    className="flex items-start gap-2.5 rounded-none border border-destructive/30 bg-destructive/5 p-3.5 text-xs font-medium text-destructive shadow-xs"
                   >
-                    <AlertCircle className="size-4 shrink-0 text-red-600 mt-0.5" />
+                    <AlertCircle className="size-4 shrink-0 text-destructive mt-0.5" />
                     <span>{error}</span>
                   </div>
                 )}
@@ -567,24 +564,23 @@ export default function PortalPackagesPage() {
                 {/* Loading Skeleton */}
                 {loading && (
                   <div className="space-y-3">
-                    <div className="h-24 animate-pulse rounded-2xl bg-slate-200" />
-                    <div className="h-24 animate-pulse rounded-2xl bg-slate-200" />
-                    <div className="h-24 animate-pulse rounded-2xl bg-slate-200" />
+                    <div className="h-24 animate-pulse rounded-none border border-border bg-card" />
+                    <div className="h-24 animate-pulse rounded-none border border-border bg-card" />
+                    <div className="h-24 animate-pulse rounded-none border border-border bg-card" />
                   </div>
                 )}
 
                 {/* Empty State */}
                 {!loading && items.length === 0 && (
-                  <div className="rounded-3xl border border-dashed border-slate-300 bg-white px-4 py-12 text-center shadow-sm">
-                    <Wifi className="mx-auto size-8 text-slate-400 mb-2" />
-                    <p className="text-sm font-bold text-slate-800">No active plans available</p>
-                    <p className="mt-1 text-xs text-slate-500">
+                  <div className="rounded-none border border-dashed border-border bg-card px-4 py-12 text-center shadow-2xs space-y-2">
+                    <Wifi className="mx-auto size-8 text-muted-foreground mb-2" />
+                    <p className="text-xs font-bold uppercase tracking-wider text-foreground">No active plans available</p>
+                    <p className="text-xs text-muted-foreground">
                       If you have a voucher ticket, you can redeem it directly.
                     </p>
                     <button
                       type="button"
-                      className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold underline"
-                      style={{ color: accent }}
+                      className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider underline text-foreground"
                       onClick={() => setTab("voucher")}
                     >
                       <Ticket className="size-3.5" />
@@ -593,17 +589,17 @@ export default function PortalPackagesPage() {
                   </div>
                 )}
 
-                {/* Category Filtering Pills */}
+                {/* Category Filtering Tabs */}
                 {!loading && items.length > 0 && categories.length > 1 && (
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
                     <button
                       type="button"
                       onClick={() => setActiveCategory("all")}
                       className={cn(
-                        "rounded-full px-3 py-1 text-xs font-bold transition-all shadow-2xs shrink-0",
+                        "rounded-none px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider transition-all select-none shrink-0 shadow-2xs border",
                         activeCategory === "all"
-                          ? "bg-slate-900 text-white"
-                          : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50",
+                          ? "border-foreground bg-primary text-primary-foreground"
+                          : "border-border bg-card text-muted-foreground hover:text-foreground",
                       )}
                     >
                       All Plans ({items.length})
@@ -614,12 +610,11 @@ export default function PortalPackagesPage() {
                         type="button"
                         onClick={() => setActiveCategory(catId)}
                         className={cn(
-                          "rounded-full px-3 py-1 text-xs font-bold capitalize transition-all shadow-2xs shrink-0",
+                          "rounded-none px-3.5 py-1.5 text-xs font-bold uppercase tracking-wider transition-all select-none shrink-0 shadow-2xs border",
                           activeCategory === catId
-                            ? "text-white shadow-xs"
-                            : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50",
+                            ? "border-foreground bg-primary text-primary-foreground"
+                            : "border-border bg-card text-muted-foreground hover:text-foreground",
                         )}
-                        style={activeCategory === catId ? { backgroundColor: accent } : undefined}
                       >
                         {catId}
                       </button>
@@ -635,7 +630,7 @@ export default function PortalPackagesPage() {
                         <div className="mb-2 flex items-center justify-between px-1">
                           <h3
                             id={`pkg-${group.id}`}
-                            className="text-[11px] font-black uppercase tracking-[0.16em] text-slate-500"
+                            className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground"
                           >
                             {group.label} Plans
                           </h3>
@@ -702,14 +697,14 @@ export default function PortalPackagesPage() {
 
 function FulfillTile({
   active,
-  accent,
+  accent = "#18181b",
   icon: Icon,
   title,
   hint,
   onClick,
 }: {
   active: boolean;
-  accent: string;
+  accent?: string;
   icon: ComponentType<{ className?: string }>;
   title: string;
   hint: string;
@@ -720,18 +715,17 @@ function FulfillTile({
       type="button"
       onClick={onClick}
       className={cn(
-        "flex min-h-[72px] flex-col justify-center rounded-2xl border p-3 text-left transition-all duration-150 shadow-2xs",
+        "flex min-h-[72px] flex-col justify-center rounded-none border p-3.5 text-left transition-all duration-150 select-none shadow-2xs",
         active
-          ? "text-white shadow-xs border-transparent"
-          : "border-slate-200/90 bg-white text-slate-800 hover:bg-slate-50",
+          ? "border-foreground bg-primary text-primary-foreground shadow-xs"
+          : "border-border bg-card text-muted-foreground hover:text-foreground hover:bg-muted/40",
       )}
-      style={active ? { backgroundColor: accent } : undefined}
     >
-      <div className="flex items-center gap-1.5">
-        <Icon className={cn("size-4", active ? "text-white" : "text-slate-500")} />
-        <span className="text-xs sm:text-sm font-bold tracking-tight">{title}</span>
+      <div className="flex items-center gap-2">
+        <Icon className="size-4 shrink-0" />
+        <span className="text-xs font-bold uppercase tracking-wider">{title}</span>
       </div>
-      <p className={cn("mt-1 text-[10px] sm:text-[11px] leading-tight", active ? "text-white/85" : "text-slate-500")}>
+      <p className={cn("mt-1 text-[11px]", active ? "text-primary-foreground/80" : "text-muted-foreground")}>
         {hint}
       </p>
     </button>
@@ -782,42 +776,42 @@ function ContactHelp({
   const display = phone || whatsapp;
   if (!display) {
     return (
-      <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-4 text-center text-xs text-slate-500">
-        <HeadphonesIcon className="mx-auto mb-1 size-4 text-slate-400" />
-        <span>Need a paper voucher or help? Ask the attendant at the counter.</span>
+      <div className="rounded-none border border-dashed border-border bg-card p-4 text-center text-xs text-muted-foreground">
+        <HeadphonesIcon className="mx-auto mb-1 size-4 text-muted-foreground" />
+        <span>Need assistance? Ask the attendant at the counter.</span>
       </div>
     );
   }
   const tel = display.replace(/\s+/g, "");
   return (
-    <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-sm">
+    <div className="border border-border bg-card p-4 shadow-xs">
       <div className="flex items-center justify-between">
-        <p className="text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">
-          Need Help or Voucher?
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          Need Help or Cash Voucher?
         </p>
-        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+        <span className="inline-flex items-center gap-1 bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
           <HeadphonesIcon className="size-2.5" />
           Attendant Desk
         </span>
       </div>
-      <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-slate-600">
-        No bank card? Call or message our venue attendant to purchase a cash voucher.
+      <p className="mt-1 text-xs text-muted-foreground">
+        Need assistance or want to buy a voucher with cash? Call or message the attendant.
       </p>
 
-      <div className="mt-3.5 grid grid-cols-2 gap-2">
+      <div className="mt-3 grid grid-cols-2 gap-2">
         <a
           href={`tel:${tel}`}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold text-slate-800 shadow-2xs hover:bg-slate-50 transition-all"
+          className="inline-flex h-10 items-center justify-center gap-2 border border-border bg-muted/30 text-xs font-bold uppercase tracking-wider text-foreground hover:bg-muted/60 transition-colors"
         >
           <Phone className="size-3.5" style={{ color: accent }} />
-          <span>Call Attendant</span>
+          <span>Call Desk</span>
         </a>
         {whatsapp ? (
           <a
             href={toWhatsAppHref(whatsapp, siteName)}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#25D366] text-xs sm:text-sm font-bold text-white shadow-2xs hover:bg-[#20bd5a] transition-all"
+            className="inline-flex h-10 items-center justify-center gap-2 bg-[#25D366] text-xs font-bold uppercase tracking-wider text-white hover:bg-[#20bd5a] transition-colors shadow-2xs"
           >
             <WhatsAppMark />
             <span>WhatsApp</span>
@@ -825,7 +819,7 @@ function ContactHelp({
         ) : (
           <a
             href={`sms:${tel}?body=${encodeURIComponent("Please send me a Wi-Fi voucher code")}`}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-bold text-slate-800 shadow-2xs hover:bg-slate-50 transition-all"
+            className="inline-flex h-10 items-center justify-center gap-2 border border-border bg-muted/30 text-xs font-bold uppercase tracking-wider text-foreground hover:bg-muted/60 transition-colors"
           >
             <span>SMS Message</span>
           </a>
@@ -845,49 +839,49 @@ function FAQAccordion({
   const faqs = [
     {
       id: "connect",
-      q: "How do I connect after paying?",
-      a: "Once your payment completes, your browser will immediately redirect to the connection screen. Tap 'Connect to Internet' or wait for auto-connect to start browsing.",
+      q: "How do I connect to Wi-Fi?",
+      a: "Enter your voucher code in the Voucher tab and tap Connect. If paying online, select a plan and enter your phone number to complete payment.",
     },
     {
       id: "devices",
       q: "Can I use my plan on multiple devices?",
-      a: "Plans with multi-device support allow you to log in on laptops or tablets using your generated username and password.",
+      a: "Plans with multi-device support allow logging in on laptops or tablets using your generated username and password.",
     },
     {
       id: "voucher",
       q: "How do paper vouchers work?",
-      a: "Purchase a scratch card or receipt from the attendant, switch to the 'Redeem Voucher' tab above, and enter your 10-character code.",
+      a: "Purchase a voucher ticket or receipt at the counter, enter the code in the Voucher tab, and tap Connect to Wi-Fi.",
     },
   ];
 
   return (
-    <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-4 shadow-sm space-y-2">
+    <div className="border border-border bg-card p-4 shadow-xs space-y-2">
       <div className="flex items-center gap-1.5 pb-1">
-        <HelpCircle className="size-4 text-slate-400" />
-        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+        <HelpCircle className="size-3.5 text-muted-foreground" />
+        <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           Frequently Asked Questions
         </h4>
       </div>
-      <div className="divide-y divide-slate-100">
+      <div className="divide-y divide-border">
         {faqs.map((faq) => {
           const isOpen = openId === faq.id;
           return (
-            <div key={faq.id} className="py-2">
+            <div key={faq.id} className="py-2.5">
               <button
                 type="button"
                 onClick={() => onToggle(faq.id)}
-                className="flex w-full items-center justify-between text-left text-xs font-bold text-slate-800 hover:text-slate-950"
+                className="flex w-full items-center justify-between text-left text-xs font-bold text-foreground hover:text-foreground/80 transition-colors"
               >
                 <span>{faq.q}</span>
                 <ChevronDown
                   className={cn(
-                    "size-3.5 text-slate-400 transition-transform duration-200",
-                    isOpen && "rotate-180",
+                    "size-3.5 text-muted-foreground transition-transform duration-200",
+                    isOpen && "rotate-180 text-foreground",
                   )}
                 />
               </button>
               {isOpen && (
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-500 pl-0.5">
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground pl-0.5">
                   {faq.a}
                 </p>
               )}
@@ -936,7 +930,7 @@ function SocialFooter({
       ? {
           href: website,
           label: "Website",
-          icon: <Globe className="size-4 text-slate-700" />,
+          icon: <Globe className="size-4 text-muted-foreground" />,
         }
       : null,
   ].filter(Boolean) as { href: string; label: string; icon: ReactNode }[];
@@ -951,7 +945,7 @@ function SocialFooter({
           target="_blank"
           rel="noreferrer"
           aria-label={s.label}
-          className="flex size-10 items-center justify-center rounded-full border border-slate-200 bg-white shadow-2xs hover:bg-slate-50 transition-all"
+          className="flex size-10 items-center justify-center rounded-full border border-border bg-card shadow-2xs hover:bg-muted/60 transition-colors text-foreground"
         >
           {s.icon}
         </a>
@@ -1005,7 +999,7 @@ function InstagramMark() {
 
 function TikTokMark() {
   return (
-    <svg viewBox="0 0 24 24" className="size-4 fill-slate-900" aria-hidden>
+    <svg viewBox="0 0 24 24" className="size-4 fill-foreground" aria-hidden>
       <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64c.29 0 .58.04.85.12V9.38a6.33 6.33 0 0 0-.85-.06A6.34 6.34 0 0 0 3.14 15.7a6.34 6.34 0 0 0 10.82 4.48c.32-.32.6-.68.82-1.07V10.7a8.27 8.27 0 0 0 4.81 1.54v-3.45a4.84 4.84 0 0 1-.8-.1c-.39-.1-.78-.27-1.18-.5Z" />
     </svg>
   );
@@ -1013,9 +1007,8 @@ function TikTokMark() {
 
 function XMark() {
   return (
-    <svg viewBox="0 0 24 24" className="size-4" aria-hidden>
+    <svg viewBox="0 0 24 24" className="size-4 fill-foreground" aria-hidden>
       <path
-        fill="#111"
         d="M18.9 1.5h3.4l-7.4 8.5L24 22.5h-7.4l-5.8-7.6-6.6 7.6H.8l7.9-9.1L0 1.5h7.6l5.3 7 6-7Zm-1.2 18.9h1.9L6.4 3.4H4.4l13.3 17Z"
       />
     </svg>

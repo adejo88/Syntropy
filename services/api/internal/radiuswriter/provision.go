@@ -100,7 +100,7 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 		checkUser := LoginUsername(svcType, "", "", entitlementID)
 		if presetUser != nil {
 			p := strings.TrimSpace(*presetUser)
-			if strings.HasPrefix(p, "e_") || strings.HasPrefix(p, "p_") {
+			if strings.HasPrefix(p, "e_") || strings.HasPrefix(p, "p_") || strings.HasPrefix(p, "dev_") {
 				checkUser = p
 			}
 		}
@@ -121,10 +121,10 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 	if username == "" {
 		return fmt.Errorf("entitlement %s missing identity", entitlementID)
 	}
-	// Keep a previously written e_/p_ name (idempotent reprovision). Ignore phone/voucher presets.
+	// Keep a previously written e_/p_/dev_ name (idempotent reprovision).
 	if presetUser != nil {
 		p := strings.TrimSpace(*presetUser)
-		if strings.HasPrefix(p, "e_") || strings.HasPrefix(p, "p_") {
+		if strings.HasPrefix(p, "e_") || strings.HasPrefix(p, "p_") || strings.HasPrefix(p, "dev_") {
 			username = p
 		}
 	}
@@ -137,6 +137,13 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 	if source == "voucher" {
 		if code, ok := snapshotVoucherCode(snap); ok {
 			password = code
+		}
+	}
+	// HP-17: registered devices authenticate by MAC — the shared per-router
+	// MAC-auth password is stored in the entitlement snapshot at registration.
+	if source == "device" {
+		if pw, ok := snapshotDevicePassword(snap); ok {
+			password = pw
 		}
 	}
 	if password == "" {
@@ -336,7 +343,7 @@ func (p *Provisioner) RevealCredentials(ctx context.Context, entitlementID uuid.
 	if fp, ok := m["framed_pool"].(string); ok && fp != "" {
 		out.FramedPool = &fp
 	}
-	if delivered != nil {
+	if delivered != nil && time.Since(*delivered) > 15*time.Minute {
 		out.Already = true
 		return out, tx.Commit(ctx)
 	}
@@ -346,9 +353,13 @@ func (p *Provisioner) RevealCredentials(ctx context.Context, entitlementID uuid.
 	if err != nil {
 		return out, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE entitlements SET credentials_delivered_at = NOW() WHERE id = $1`, entitlementID)
-	if err != nil {
-		return out, err
+	if delivered == nil {
+		_, err = tx.Exec(ctx, `UPDATE entitlements SET credentials_delivered_at = NOW() WHERE id = $1`, entitlementID)
+		if err != nil {
+			return out, err
+		}
+	} else {
+		out.Already = true
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return out, err
@@ -372,6 +383,21 @@ func VoucherProofOK(ctx context.Context, pool *pgxpool.Pool, entitlementID uuid.
 		LIMIT 1
 	`, entitlementID, sum[:]).Scan(&n)
 	return err == nil && n == 1
+}
+
+// snapshotDevicePassword extracts the per-router MAC-auth password from a
+// source='device' entitlement snapshot.
+func snapshotDevicePassword(snap json.RawMessage) (string, bool) {
+	var m map[string]any
+	if json.Unmarshal(snap, &m) != nil {
+		return "", false
+	}
+	raw, _ := m["mac_auth_password"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	return raw, true
 }
 
 func snapshotVoucherCode(snap json.RawMessage) (string, bool) {

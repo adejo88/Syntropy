@@ -52,17 +52,15 @@ export function SyntropyLockup({
       <div className="min-w-0 leading-tight">
         <p
           className={cn(
-            "truncate font-bold tracking-tight",
+            "truncate font-bold tracking-tight text-foreground",
             compact ? "text-base" : "text-lg",
           )}
-          style={{ color: SYNTHROPY_BRAND.navy }}
         >
           {SYNTHROPY_BRAND.name}
         </p>
         {!compact && (
           <p
-            className="mt-0.5 truncate text-[10px] font-semibold uppercase tracking-[0.16em]"
-            style={{ color: SYNTHROPY_BRAND.slate }}
+            className="mt-0.5 truncate text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground"
           >
             {SYNTHROPY_BRAND.tagline}
           </p>

@@ -10,6 +10,11 @@ import (
 // login. Phone Personal Hotspot NATs extra devices behind the same MAC, so
 // RADIUS never sees a second session.
 //
+// enable=false (the safe default) ships every rule disabled — the TTL match
+// breaks legitimate traffic behind external APs and extenders. When the org's
+// desired_network_config sets hotspot.anti_sharing, the rules are installed
+// enabled.
+//
 // Defense in depth:
 //  1. Set TTL/hop-limit = 1 on packets toward clients. The phone can use the
 //     internet (it is the destination). If it NATs to a second hop, that hop
@@ -20,35 +25,40 @@ import (
 //     when the phone does not rewrite inbound TTL.
 //  3. Hotspot profile shared-users=1 + addresses-per-mac=1 (second radio /
 //     second DHCP lease on the same MAC).
-func WriteSingleDeviceEnforcement(b *strings.Builder, hotspotBridge string) {
+func WriteSingleDeviceEnforcement(b *strings.Builder, hotspotBridge string, enable bool) {
 	if hotspotBridge == "" {
 		hotspotBridge = "bridge-syntropy-hs"
+	}
+	disabled := " disabled=yes"
+	if enable {
+		disabled = ""
 	}
 	b.WriteString("\n# --- Single device (block tethering / hotspot sharing) ---\n")
 	b.WriteString("# Personal Hotspot NATs behind one MAC. RADIUS cannot see the extra device.\n")
 	b.WriteString("# TTL=1 toward clients + drop decremented TTL from the LAN.\n")
+	if !enable {
+		b.WriteString("# Disabled by default (safe default) — enable via hotspot.anti_sharing.\n")
+	}
 	b.WriteString(":do { /ip firewall mangle remove [find where !dynamic and comment~\"syntropy-tether-\"] } on-error={}\n")
 	b.WriteString(":do { /ip firewall filter remove [find where !dynamic and comment~\"syntropy-tether-\"] } on-error={}\n")
 	b.WriteString(":do { /ip firewall filter remove [find where !dynamic and comment~\"syntropy-antishare-\"] } on-error={}\n")
 	b.WriteString(":do { /ip firewall mangle remove [find where !dynamic and comment~\"syntropy-antishare-\"] } on-error={}\n")
 
-	// Gold standard: packets leaving toward clients cannot survive a second hop.
-	fmt.Fprintf(b, ":do { /ip firewall mangle add chain=postrouting out-interface=%s action=change-ttl new-ttl=set:1 passthrough=yes comment=syntropy-tether-ttl1 } on-error={}\n", hotspotBridge)
-	fmt.Fprintf(b, ":do { /ip firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:63 comment=syntropy-tether-ttl63 } on-error={}\n", hotspotBridge)
-	fmt.Fprintf(b, ":do { /ip firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:127 comment=syntropy-tether-ttl127 } on-error={}\n", hotspotBridge)
-	fmt.Fprintf(b, ":do { /ip firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:254 comment=syntropy-tether-ttl254 } on-error={}\n", hotspotBridge)
-	b.WriteString(":do { /ip firewall filter add chain=forward action=drop packet-mark=syntropy-tether comment=syntropy-tether-drop } on-error={}\n")
+	// The packet-mark drop is enabled whenever the mark rules are (they feed it).
+	fmt.Fprintf(b, ":do { /ip firewall mangle add chain=postrouting out-interface=%s action=change-ttl new-ttl=set:1 passthrough=yes%s comment=syntropy-tether-ttl1 } on-error={}\n", hotspotBridge, disabled)
+	fmt.Fprintf(b, ":do { /ip firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:63%s comment=syntropy-tether-ttl63 } on-error={}\n", hotspotBridge, disabled)
+	fmt.Fprintf(b, ":do { /ip firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:127%s comment=syntropy-tether-ttl127 } on-error={}\n", hotspotBridge, disabled)
+	fmt.Fprintf(b, ":do { /ip firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:254%s comment=syntropy-tether-ttl254 } on-error={}\n", hotspotBridge, disabled)
+	fmt.Fprintf(b, ":do { /ip firewall filter add chain=forward action=drop packet-mark=syntropy-tether%s comment=syntropy-tether-drop } on-error={}\n", disabled)
 	b.WriteString(":do { /ip firewall filter move [find comment=syntropy-tether-drop] 0 } on-error={}\n")
 
 	b.WriteString(":do { [:parse \"/ipv6 firewall mangle remove [find comment~\\\"syntropy-tether-\\\"]\"] } on-error={}\n")
 	b.WriteString(":do { [:parse \"/ipv6 firewall filter remove [find comment~\\\"syntropy-tether-\\\"]\"] } on-error={}\n")
-	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall mangle add chain=postrouting out-interface=%s action=change-hop-limit new-hop-limit=set:1 passthrough=yes comment=syntropy-tether6-hl1\"] } on-error={}\n", hotspotBridge)
-	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether6 passthrough=no hop-limit=equal:63 comment=syntropy-tether6-hl63\"] } on-error={}\n", hotspotBridge)
-	b.WriteString(":do { [:parse \"/ipv6 firewall filter add chain=forward action=drop packet-mark=syntropy-tether6 comment=syntropy-tether6-drop\"] } on-error={}\n")
+	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall mangle add chain=postrouting out-interface=%s action=change-hop-limit new-hop-limit=set:1 passthrough=yes%s comment=syntropy-tether6-hl1\"] } on-error={}\n", hotspotBridge, disabled)
+	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether6 passthrough=no hop-limit=equal:63%s comment=syntropy-tether6-hl63\"] } on-error={}\n", hotspotBridge, disabled)
+	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall filter add chain=forward action=drop packet-mark=syntropy-tether6%s comment=syntropy-tether6-drop\"] } on-error={}\n", disabled)
 
-	b.WriteString(":do { /ip hotspot user profile add name=syntropy-1dev shared-users=unlimited transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={\n")
-	b.WriteString("  :do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=unlimited keepalive-timeout=none status-autorefresh=none } on-error={}\n")
-	b.WriteString("}\n")
+	b.WriteString(":do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=1 keepalive-timeout=none status-autorefresh=none } on-error={}\n")
 	b.WriteString(":do { /ip hotspot user profile set [find name=default] shared-users=unlimited } on-error={}\n")
 	b.WriteString(":do { /ip hotspot set [find name=hs-syntropy] addresses-per-mac=1 } on-error={}\n")
 }

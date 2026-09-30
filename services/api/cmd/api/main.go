@@ -149,7 +149,7 @@ func main() {
 	credH := credentials.NewHandler(credSvc)
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
-	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc)
+	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc).WithPool(pool)
 	captiveH := portal.NewCaptiveHandler(fleetSvc, pkgSvc, portal.NewPGSessions(pool), cfg.PublicPortalBase)
 	whH := webhooks.NewHandler(pool, paySvc, credSvc).WithGateways(gwReg)
 	payAdminH := payments.NewAdminHandler(paySvc)
@@ -266,9 +266,9 @@ func main() {
 				"entitlement_id":         id,
 				"hotspot_login_revealed": res.Already || res.Password == "",
 			}
-			if !res.Already && res.Password != "" {
+			if res.Password != "" {
 				out["hotspot_login"] = map[string]string{"username": res.Username, "password": res.Password}
-				out["hotspot_login_revealed"] = false
+				out["hotspot_login_revealed"] = res.Already
 				if tok, err := restoreSvc.IssueToken(req.Context(), id); err == nil {
 					out["restore_token"] = tok
 				}
@@ -315,9 +315,9 @@ func main() {
 				"credentials_revealed": res.Already || res.Password == "",
 				"framed_pool":          res.FramedPool,
 			}
-			if !res.Already && res.Password != "" {
+			if res.Password != "" {
 				out["password"] = res.Password
-				out["credentials_revealed"] = false
+				out["credentials_revealed"] = res.Already
 			}
 			httpx.WriteJSON(w, http.StatusOK, out)
 		})
@@ -379,6 +379,11 @@ func main() {
 			r.Patch("/routers/{routerId}", fleetH.PatchRouter)
 			r.Delete("/routers/{routerId}", fleetH.DeleteRouter)
 			r.Post("/routers/{routerId}/bootstrap", fleetH.Bootstrap)
+			r.Get("/routers/{routerId}/hardening-rsc", fleetH.HardeningPackScript)
+			r.Post("/routers/{routerId}/hardening-rsc", fleetH.HardeningPackScript)
+			r.Get("/routers/{routerId}/devices", fleetH.ListDevices)
+			r.Post("/routers/{routerId}/devices", fleetH.RegisterDevice)
+			r.Delete("/devices/{deviceId}", fleetH.RevokeDevice)
 			r.Get("/routers/{routerId}/status", fleetH.GetRouterStatus)
 			r.Get("/routers/{routerId}/metrics-enable-rsc", fleetH.MetricsEnableScript)
 			r.Get("/routers/{routerId}/tether-enable-rsc", fleetH.TetherEnableScript)

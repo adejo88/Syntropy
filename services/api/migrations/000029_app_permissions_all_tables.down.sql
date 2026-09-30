@@ -1,0 +1,1 @@
+-- No-op: preserving permissions on rollback

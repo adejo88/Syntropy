@@ -267,7 +267,8 @@ func HotspotALoginHTML() string {
 }
 
 // HotspotErrorHTML is shown on Access-Reject. It must not meta-refresh to Gate
-// (that looped "session restored" with no internet).
+// (that looped "session restored" with no internet). HP-14: known RADIUS
+// reject reasons map to actionable copy instead of raw $(error) strings.
 func HotspotErrorHTML() string {
 	return `<!DOCTYPE html>
 <html lang="en">
@@ -278,16 +279,46 @@ func HotspotErrorHTML() string {
   <style>
     body{font-family:sans-serif;background:#F2F7F5;color:#0F1D2D;text-align:center;margin:0;padding:1.5rem}
     .box{max-width:22rem;margin:2rem auto;padding:1.5rem;background:#fff;border:1px solid #e2e8f0;border-radius:1rem}
+    h1{font-size:1.15rem;margin:0 0 .4rem}
+    p{margin:.4rem 0;color:#64748B;font-size:.9rem;line-height:1.4}
     a.btn{display:inline-block;margin-top:1rem;padding:.85rem 1.4rem;background:#00B8A9;color:#fff;
       text-decoration:none;border-radius:.75rem;font-weight:700}
+    .raw{font-size:.7rem;color:#94A3B8;margin-top:.8rem;word-break:break-word}
   </style>
 </head>
 <body>
   <div class="box">
-    <h1>Could not start your session</h1>
-    <p>$(error)</p>
-    <p><a class="btn" href="$(link-login-only)">Try again</a></p>
+    <h1 id="syn-title">Could not start your session</h1>
+    <p id="syn-msg">$(error)</p>
+    <p class="raw" id="syn-raw"></p>
+    <a class="btn" href="$(link-login-only)">Try again</a>
   </div>
+  <script>
+    (function () {
+      var raw = "$(error)";
+      var rules = [
+        [/simultaneous|already logged/i,
+         "This code is already in use on another device or access point. Disconnect there — or wait a few minutes — and try again."],
+        [/expire/i,
+         "This voucher has expired. Buy a new plan to get back online."],
+        [/not found|invalid|bad password|auth/i,
+         "That code was not recognised. Check it and try again, or buy a plan."],
+        [/quota|limit|data/i,
+         "This plan ran out of data. Buy a top-up or a new plan to continue."]
+      ];
+      for (var i = 0; i < rules.length; i++) {
+        if (rules[i][0].test(raw)) {
+          var t = document.getElementById("syn-title");
+          var m = document.getElementById("syn-msg");
+          var r = document.getElementById("syn-raw");
+          if (t) t.textContent = "Wi-Fi sign-in failed";
+          if (m) m.textContent = rules[i][1];
+          if (r) r.textContent = "Detail: " + raw;
+          return;
+        }
+      }
+    })();
+  </script>
 </body>
 </html>
 `

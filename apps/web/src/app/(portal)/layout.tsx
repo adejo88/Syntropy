@@ -1,10 +1,16 @@
 import type { ReactNode } from "react";
 
-/** Captive portal is always light — CNA mini-browsers and outdoor glare. */
+/**
+ * Captive portal layout.
+ * Adaptive theme supporting both Light and Dark modes with WCAG AA compliance,
+ * responsive to device preference (prefers-color-scheme) and manual toggle.
+ */
 export default function PortalLayout({ children }: { children: ReactNode }) {
   return (
-    <div className="light min-h-dvh" style={{ colorScheme: "light" }}>
+    <div className="min-h-dvh bg-background text-foreground portal-theme antialiased">
       {children}
     </div>
   );
 }
+
+

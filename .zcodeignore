@@ -1,0 +1,77 @@
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+
+# Node
+node_modules/
+.next/
+out/
+dist/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+.pnpm-store/
+
+# Go
+services/api/bin/
+*.test
+coverage.out
+vendor/
+
+# Worktrees / local
+.worktrees/
+worktrees/
+tmp/
+*.log
+
+# Docker volumes
+deploy/compose/data/
+
+# Caddy snippets generated on the VPS in domain mode
+deploy/compose/caddy-optional/www.caddy
+deploy/compose/caddy-optional/ip-http.caddy
+
+# Stray build artifacts / screenshots
+services/api/api
+/image.png
+
+# ===== ↑ 以上同步自 .gitignore（「从 .gitignore 同步」只重写以上部分）=====
+.git/
+.hg/
+.svn/
+bower_components/
+jspm_packages/
+__pycache__/
+site-packages/
+venv/
+htmlcov/
+lcov-report/
+cmakefiles/
+cmake-build-*/
+bazel-*/
+pods/
+deriveddata/
+storybook-static/
+playwright-report/
+test-results/
+allure-results/
+allure-report/
+cdk.out/
+*.egg-info/
+*.dist-info/
+eggs/
+pip-wheel-metadata/
+wheels/
+# ----- ↑ 以上为 ZCode 默认排除规则（自定义规则请写在本行下方，不会被同步/恢复改动）-----
+# 自定义规则写在下方（本行提示可删除）

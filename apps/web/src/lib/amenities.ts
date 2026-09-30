@@ -61,6 +61,6 @@ export function portalTabs(branding?: Pick<
   }
   return {
     showPlans: true,
-    defaultTab: branding?.default_tab === "voucher" ? "voucher" : "plans",
+    defaultTab: branding?.default_tab === "plans" ? "plans" : "voucher",
   };
 }

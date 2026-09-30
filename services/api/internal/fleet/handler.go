@@ -552,6 +552,115 @@ func (h *Handler) RebootScript(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
+// HardeningPackScript GET/POST /v1/routers/{routerId}/hardening-rsc — closes
+// audit findings F2/F3 on pre-v10 routers. With ?apply=true the ops are pushed
+// over WG (additive, idempotent).
+func (h *Handler) HardeningPackScript(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	body, err := h.svc.HardeningPackRSC(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	resp := map[string]any{
+		"router_id": id,
+		"rsc":       body,
+		"guidance": []string{
+			"Apply to every router bootstrapped before v10 (check the script header).",
+			"Adds the terminal input drop, guest→WireGuard block, OOB mgmt accepts,",
+			"and MAC-server/neighbor-discovery/cloud hardening. Idempotent.",
+			"Push fails safely when the tunnel is down — the paste-once script is the fallback.",
+		},
+	}
+	if applyRequested(r) {
+		push, perr := h.svc.PushRouterOps(r.Context(), c.OrgID, id, c.Role, HardeningPackOps())
+		if perr != nil {
+			writeFleetErr(w, perr)
+			return
+		}
+		resp["applied"] = push.Applied
+		resp["attempted"] = push.Attempted
+		resp["report"] = push.Results
+		if push.Reason != "" {
+			resp["reason"] = push.Reason
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+// RegisterDevice handles POST /v1/routers/{routerId}/devices (HP-17).
+func (h *Handler) RegisterDevice(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	var req RegisterDeviceRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid JSON body")
+		return
+	}
+	out, err := h.svc.RegisterDevice(r.Context(), c.OrgID, id, c.Role, req)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, out)
+}
+
+// ListDevices handles GET /v1/routers/{routerId}/devices.
+func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	out, err := h.svc.ListDevices(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"devices": out})
+}
+
+// RevokeDevice handles DELETE /v1/devices/{deviceId}.
+func (h *Handler) RevokeDevice(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "deviceId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid device id")
+		return
+	}
+	if err := h.svc.RevokeDevice(r.Context(), c.OrgID, id, c.Role); err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"revoked": true})
+}
+
 // applyRequested reports whether the caller asked for a live op push:
 // ?apply=true on GET or {"apply":true} body on POST.
 func applyRequested(r *http.Request) bool {

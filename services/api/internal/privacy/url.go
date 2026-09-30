@@ -16,6 +16,9 @@ func SanitizePublicURL(raw string) (string, error) {
 	if len(s) > 2048 {
 		return "", fmt.Errorf("url too long")
 	}
+	if !strings.Contains(s, "://") && !strings.HasPrefix(s, "javascript:") && !strings.HasPrefix(s, "data:") {
+		s = "https://" + s
+	}
 	u, err := url.Parse(s)
 	if err != nil {
 		return "", fmt.Errorf("invalid url")

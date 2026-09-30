@@ -10,13 +10,11 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  ExternalLink,
   Gauge,
   HardDrive,
-  Info,
   Loader2,
   RefreshCw,
-  RotateCcw,
+  Search,
   ShieldAlert,
   Smartphone,
   Sparkles,
@@ -30,6 +28,10 @@ import {
   formatTimeComponents,
   type SessionStats,
 } from "@/lib/api";
+import { isDefaultOrDarkAccent } from "@/components/portal/portal-chrome";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 export type SessionStatsCardProps = {
@@ -40,22 +42,30 @@ export type SessionStatsCardProps = {
   onRefresh?: () => void;
   lastUpdated?: Date | null;
   mac?: string;
+  onLookup?: (codeOrToken: string) => Promise<void>;
+  lookupError?: string | null;
+  lookupBusy?: boolean;
 };
 
 export function SessionStatsCard({
   stats,
   slug,
-  accent = "#00B8A9",
+  accent = "#18181b",
   loading = false,
   onRefresh,
   lastUpdated,
   mac,
+  onLookup,
+  lookupError,
+  lookupBusy = false,
 }: SessionStatsCardProps) {
+  const isCustomAccent = Boolean(accent && !isDefaultOrDarkAccent(accent));
   // Local second-by-second ticker between API polls
   const [countdown, setCountdown] = useState<number | null>(
     stats?.seconds_remaining ?? null,
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [manualCode, setManualCode] = useState("");
 
   useEffect(() => {
     setCountdown(stats?.seconds_remaining ?? null);
@@ -76,18 +86,23 @@ export function SessionStatsCard({
     setTimeout(() => setCopiedKey(null), 2000);
   };
 
+  const handleLookupSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualCode.trim() || !onLookup) return;
+    void onLookup(manualCode.trim());
+  };
+
   if (!stats) {
     return (
       <div className="space-y-4">
-        <div className="h-64 animate-pulse rounded-3xl border border-slate-200/80 bg-white/90 p-6 shadow-sm" />
-        <div className="h-40 animate-pulse rounded-3xl border border-slate-200/80 bg-white/90 p-6 shadow-sm" />
+        <div className="h-64 animate-pulse rounded-none border border-border bg-card p-6 shadow-xs" />
+        <div className="h-40 animate-pulse rounded-none border border-border bg-card p-6 shadow-xs" />
       </div>
     );
   }
 
   const isConnected = stats.connected;
   const isGrace = stats.status === "grace";
-  const isExpired = countdown === 0 || (!isConnected && !loading);
   const isUnlimitedData = stats.bytes_limit == null;
 
   // Data Calculations
@@ -125,54 +140,114 @@ export function SessionStatsCard({
 
   if (!isConnected) {
     return (
-      <div className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-6 shadow-sm text-center space-y-4">
-        <div className="mx-auto flex size-16 items-center justify-center rounded-2xl bg-amber-500/10 text-amber-600">
-          <ShieldAlert className="size-8" />
-        </div>
-        <div className="space-y-1">
-          <h3 className="text-base font-extrabold text-slate-900">
-            No Active Internet Session
-          </h3>
-          <p className="text-xs text-slate-500 max-w-sm mx-auto">
-            This device does not currently have an active Wi‑Fi plan or your
-            previous session has expired.
-          </p>
-        </div>
+      <div className="space-y-4">
+        {/* Main Card with Danger Zone Notice and Lookup Entry */}
+        <Card className="rounded-none border border-border bg-card p-6 shadow-xs space-y-6">
+          {/* Header */}
+          <div className="space-y-1">
+            <h2 className="text-base sm:text-lg font-bold tracking-wider uppercase text-foreground">
+              Session Status
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Verify your active balance or look up a voucher code.
+            </p>
+          </div>
 
-        <div className="pt-2 flex flex-col sm:flex-row gap-2.5 justify-center">
-          <Link
-            href={`/p/${slug}${mac ? `?mac=${encodeURIComponent(mac)}` : ""}`}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl px-5 text-xs font-bold text-white shadow-xs transition-all active:scale-[0.98]"
-            style={{ backgroundColor: accent }}
-          >
-            <Zap className="size-3.5" />
-            <span>Choose an Internet Plan</span>
-          </Link>
-          <Link
-            href={`/p/${slug}?tab=voucher${mac ? `&mac=${encodeURIComponent(mac)}` : ""}`}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 text-xs font-bold text-slate-700 hover:bg-slate-100 transition-all"
-          >
-            <Ticket className="size-3.5" />
-            <span>Redeem Voucher</span>
-          </Link>
-        </div>
+          {/* Notice Box (Styled in Danger Zone Format) */}
+          <div className="rounded-none bg-muted/70 p-4 border border-border/40 flex items-center justify-between transition-colors">
+            <div className="flex items-center gap-3">
+              <ShieldAlert className="size-5 text-destructive shrink-0" />
+              <div>
+                <p className="text-xs font-bold tracking-wider uppercase text-foreground">
+                  No Active Session
+                </p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Device lease not detected automatically for this browser.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Manual Code / Token Lookup Entry (Sera Underline Style) */}
+          {onLookup && (
+            <form onSubmit={handleLookupSubmit} className="space-y-6 pt-1">
+              <div className="space-y-2">
+                <label className="text-[11px] font-bold tracking-widest uppercase text-foreground">
+                  Voucher or Restore Code
+                </label>
+
+                <input
+                  type="text"
+                  value={manualCode}
+                  onChange={(e) => setManualCode(e.target.value.toUpperCase())}
+                  placeholder="ENTER VOUCHER OR RESTORE TOKEN"
+                  className="h-11 w-full border-0 border-b border-input bg-transparent px-0 py-2.5 text-base md:text-lg font-mono tracking-widest uppercase text-foreground placeholder:text-muted-foreground/30 rounded-none shadow-none focus:border-foreground focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 transition-colors"
+                  disabled={lookupBusy}
+                />
+
+                {lookupError && (
+                  <p className="text-[11px] text-destructive font-medium">
+                    {lookupError}
+                  </p>
+                )}
+              </div>
+
+              {/* Primary Action Button (Default Shadcn Black Theme) */}
+              <Button
+                type="submit"
+                disabled={lookupBusy || !manualCode.trim()}
+                className="h-11 w-full rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold tracking-widest uppercase flex items-center justify-center gap-2 shadow-xs transition-colors active:translate-y-px"
+              >
+                {lookupBusy ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>Searching…</span>
+                  </>
+                ) : (
+                  <>
+                    <Search className="size-4" />
+                    <span>Check Session Stats</span>
+                  </>
+                )}
+              </Button>
+            </form>
+          )}
+
+          {/* Quick Nav Links */}
+          <div className="pt-2 border-t border-border flex flex-col sm:flex-row gap-2">
+            <Link
+              href={`/p/${slug}?tab=voucher${mac ? `&mac=${encodeURIComponent(mac)}` : ""}`}
+              className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-none border border-border bg-card px-4 text-xs font-bold uppercase tracking-wider text-foreground hover:bg-muted/40 transition-colors shadow-2xs"
+            >
+              <Ticket className="size-3.5" />
+              <span>Redeem Voucher</span>
+            </Link>
+            <Link
+              href={`/p/${slug}?tab=plans${mac ? `&mac=${encodeURIComponent(mac)}` : ""}`}
+              className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-none border border-border bg-card px-4 text-xs font-bold uppercase tracking-wider text-foreground hover:bg-muted/40 transition-colors shadow-2xs"
+            >
+              <Zap className="size-3.5" />
+              <span>Buy Internet Plan</span>
+            </Link>
+          </div>
+        </Card>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
-      {/* 1. Header Status & Quick Actions Bar */}
-      <div className="flex items-center justify-between gap-3 px-1">
+    <div className="space-y-3.5">
+      {/* 1. Header Status Bar */}
+      <div className="flex items-center justify-between gap-3 px-0.5">
         <div className="flex items-center gap-2">
           <span
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold shadow-2xs",
+              "inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold uppercase tracking-wider border shadow-xs",
               isGrace
-                ? "bg-amber-500/10 text-amber-700 border border-amber-500/20"
+                ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
                 : stats.online
-                  ? "bg-emerald-500/10 text-emerald-700 border border-emerald-500/20"
-                  : "bg-teal-500/10 text-teal-700 border border-teal-500/20",
+                  ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                  : "bg-teal-500/10 text-teal-400 border-teal-500/30",
             )}
           >
             <span className="relative flex size-2">
@@ -193,310 +268,305 @@ export function SessionStatsCard({
               {isGrace
                 ? "Grace Access (5m)"
                 : stats.online
-                  ? "Live Connected"
-                  : "Active Plan"}
+                  ? "Connected & Online"
+                  : "Plan Active"}
             </span>
           </span>
 
           {stats.fup_active && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-orange-500/10 border border-orange-500/20 px-2.5 py-0.5 text-[11px] font-bold text-orange-700">
+            <span className="inline-flex items-center gap-1 bg-orange-500/10 border border-orange-500/20 px-2 py-0.5 text-[11px] font-semibold text-orange-700">
               <Activity className="size-3" />
               <span>FUP Throttled</span>
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          {onRefresh && (
-            <button
-              type="button"
-              onClick={onRefresh}
-              disabled={loading}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-bold text-slate-600 shadow-2xs hover:bg-slate-50 transition-all active:scale-95 disabled:opacity-50"
-              title="Refresh live counters"
-            >
-              <RefreshCw
-                className={cn("size-3", loading && "animate-spin text-teal-600")}
-              />
-              <span className="hidden sm:inline">Refresh</span>
-            </button>
-          )}
-        </div>
+        {onRefresh && (
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading}
+            className="inline-flex h-8 items-center gap-1.5 border border-border bg-background px-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:bg-muted/50 transition-all active:scale-95 disabled:opacity-50"
+            title="Refresh counters"
+          >
+            <RefreshCw
+              className={cn("size-3", loading && "animate-spin text-primary")}
+            />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+        )}
       </div>
 
-      {/* 2. Hero Card: Time Remaining & Circular Visual Gauge */}
-      <div className="relative overflow-hidden rounded-3xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-sm">
-        {/* Subtle Ambient Background Gradient */}
-        <div
-          className="pointer-events-none absolute -right-12 -top-12 size-48 rounded-full opacity-10 blur-2xl"
-          style={{ backgroundColor: accent }}
-        />
+      {/* 2. Time Remaining Card */}
+      <Card className="border-border bg-card shadow-xs">
+        <CardContent className="p-4 sm:p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="text-center sm:text-left space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <Clock className="size-3.5" />
+                <span>Time Remaining</span>
+              </div>
 
-        <div className="flex flex-col items-center sm:flex-row sm:items-center sm:justify-between gap-5">
-          {/* Left Column: Plan Title & Time Breakdown */}
-          <div className="text-center sm:text-left space-y-1.5">
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-400">
-              <Clock className="size-3.5" />
-              <span>Time Remaining</span>
-            </div>
-
-            <div className="flex items-baseline justify-center sm:justify-start gap-1 font-mono">
-              {timeComp.days > 0 && (
+              <div className="flex items-baseline justify-center sm:justify-start gap-1 font-mono">
+                {timeComp.days > 0 && (
+                  <div className="flex items-baseline gap-0.5">
+                    <span className="text-3xl font-extrabold text-foreground">
+                      {timeComp.days}
+                    </span>
+                    <span className="text-xs font-semibold text-muted-foreground mr-1.5">
+                      d
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-baseline gap-0.5">
-                  <span className="text-3xl sm:text-4xl font-black text-slate-900">
-                    {timeComp.days}
+                  <span className="text-3xl font-extrabold text-foreground">
+                    {String(timeComp.hours).padStart(2, "0")}
                   </span>
-                  <span className="text-xs font-bold text-slate-400 mr-2">
-                    d
+                  <span className="text-xs font-semibold text-muted-foreground mr-1">
+                    h
                   </span>
                 </div>
+                <span className="text-xl font-bold text-muted-foreground/40">:</span>
+                <div className="flex items-baseline gap-0.5">
+                  <span className="text-3xl font-extrabold text-foreground">
+                    {String(timeComp.minutes).padStart(2, "0")}
+                  </span>
+                  <span className="text-xs font-semibold text-muted-foreground mr-1">
+                    m
+                  </span>
+                </div>
+                <span className="text-xl font-bold text-muted-foreground/40">:</span>
+                <div className="flex items-baseline gap-0.5">
+                  <span
+                    className={cn("text-3xl font-extrabold", !isCustomAccent && "text-foreground")}
+                    style={isCustomAccent ? { color: accent } : undefined}
+                  >
+                    {String(timeComp.seconds).padStart(2, "0")}
+                  </span>
+                  <span className="text-xs font-semibold text-muted-foreground">s</span>
+                </div>
+              </div>
+
+              <p className="text-xs font-medium text-muted-foreground pt-0.5">
+                Plan: <strong className="text-foreground">{stats.plan_name || "High-Speed Access"}</strong>
+              </p>
+            </div>
+
+            {/* Circular Progress Gauge */}
+            <div className="relative flex size-20 shrink-0 items-center justify-center mx-auto sm:mx-0">
+              <svg className="size-full -rotate-90" viewBox="0 0 36 36">
+                <path
+                  className="text-muted"
+                  strokeWidth="3.5"
+                  stroke="currentColor"
+                  fill="none"
+                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                />
+                <path
+                  strokeDasharray={`${timePercent}, 100`}
+                  strokeWidth="3.5"
+                  strokeLinecap="butt"
+                  stroke={isCustomAccent ? accent : "currentColor"}
+                  fill="none"
+                  className={cn("transition-all duration-1000 ease-out", !isCustomAccent && "text-foreground")}
+                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                />
+              </svg>
+              <div className="absolute flex flex-col items-center justify-center text-center">
+                <span className="text-xs font-bold text-foreground">
+                  {Math.round(timePercent)}%
+                </span>
+                <span className="text-[8px] font-semibold text-muted-foreground uppercase">
+                  Left
+                </span>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 3. Data Allowance & Quota Card */}
+      <Card className="border-border bg-card shadow-xs">
+        <CardContent className="p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <HardDrive
+                className={cn("size-3.5", !isCustomAccent && "text-foreground")}
+                style={isCustomAccent ? { color: accent } : undefined}
+              />
+              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Data Allowance
+              </h4>
+            </div>
+            <span className="text-xs font-bold text-foreground">
+              {isUnlimitedData
+                ? "Unlimited Data Plan"
+                : `${formatBytes(bytesUsed)} of ${formatBytes(bytesLimit)}`}
+            </span>
+          </div>
+
+          {/* Linear Progress Bar */}
+          <div className="relative h-2 w-full overflow-hidden bg-muted">
+            <div
+              className={cn(
+                "h-full transition-all duration-500 ease-out",
+                isUnlimitedData && !isCustomAccent
+                  ? "bg-foreground"
+                  : dataPercent > 90
+                    ? "bg-destructive"
+                    : dataPercent > 75
+                      ? "bg-amber-500"
+                      : "bg-teal-500",
               )}
-              <div className="flex items-baseline gap-0.5">
-                <span className="text-3xl sm:text-4xl font-black text-slate-900">
-                  {String(timeComp.hours).padStart(2, "0")}
-                </span>
-                <span className="text-xs font-bold text-slate-400 mr-1.5">
-                  h
-                </span>
+              style={{
+                width: isUnlimitedData ? "100%" : `${Math.max(3, dataPercent)}%`,
+                backgroundColor: isUnlimitedData && isCustomAccent ? accent : undefined,
+              }}
+            />
+          </div>
+
+          {/* Data Meta Stats */}
+          <div className="flex items-center justify-between text-xs text-muted-foreground pt-0.5">
+            <span>Used: {formatBytes(bytesUsed)}</span>
+            <span>
+              {isUnlimitedData
+                ? "No quota limit"
+                : `Remaining: ${formatBytes(bytesRemaining)}`}
+            </span>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 4. Live Bandwidth & Throughput Card */}
+      <Card className="border-border bg-card shadow-xs">
+        <CardContent className="p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <Gauge className="size-3.5 text-primary" />
+              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Network Throughput
+              </h4>
+            </div>
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+              <Zap className="size-3 text-amber-500" />
+              {rateLimitParts ? `${rateLimitParts.down} Max` : "Burstable"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div className="border border-border bg-muted/30 p-2.5 text-left">
+              <div className="flex items-center gap-1 text-muted-foreground text-[10px] font-semibold uppercase">
+                <ArrowDownCircle className="size-3 text-emerald-400" />
+                <span>Download</span>
               </div>
-              <span className="text-2xl font-bold text-slate-300">:</span>
-              <div className="flex items-baseline gap-0.5">
-                <span className="text-3xl sm:text-4xl font-black text-slate-900">
-                  {String(timeComp.minutes).padStart(2, "0")}
-                </span>
-                <span className="text-xs font-bold text-slate-400 mr-1.5">
-                  m
-                </span>
-              </div>
-              <span className="text-2xl font-bold text-slate-300">:</span>
-              <div className="flex items-baseline gap-0.5">
-                <span
-                  className="text-3xl sm:text-4xl font-black"
-                  style={{ color: accent }}
-                >
-                  {String(timeComp.seconds).padStart(2, "0")}
-                </span>
-                <span className="text-xs font-bold text-slate-400">s</span>
-              </div>
+              <p className="mt-1 text-xs font-bold text-foreground font-mono">
+                {formatBytes(stats.output_octets ?? bytesUsed)}
+              </p>
             </div>
 
-            <p className="text-xs font-semibold text-slate-500">
-              Plan:{" "}
-              <strong className="text-slate-800">
-                {stats.plan_name || "High-Speed Access"}
-              </strong>
-            </p>
-          </div>
+            <div className="border border-border bg-muted/30 p-2.5 text-left">
+              <div className="flex items-center gap-1 text-muted-foreground text-[10px] font-semibold uppercase">
+                <ArrowUpCircle className="size-3 text-sky-400" />
+                <span>Upload</span>
+              </div>
+              <p className="mt-1 text-xs font-bold text-foreground font-mono">
+                {formatBytes(stats.input_octets ?? 0)}
+              </p>
+            </div>
 
-          {/* Right Column: Circular Progress Ring Indicator */}
-          <div className="relative flex size-24 shrink-0 items-center justify-center">
-            <svg className="size-full -rotate-90" viewBox="0 0 36 36">
-              {/* Background Ring */}
-              <path
-                className="text-slate-100"
-                strokeWidth="3.5"
-                stroke="currentColor"
-                fill="none"
-                d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-              />
-              {/* Foreground Animated Ring */}
-              <path
-                strokeDasharray={`${timePercent}, 100`}
-                strokeWidth="3.5"
-                strokeLinecap="round"
-                stroke={accent}
-                fill="none"
-                className="transition-all duration-1000 ease-out"
-                d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-              />
-            </svg>
-            <div className="absolute flex flex-col items-center justify-center text-center">
-              <span className="text-xs font-black text-slate-800">
-                {Math.round(timePercent)}%
-              </span>
-              <span className="text-[9px] font-bold text-slate-400 uppercase">
-                Valid
-              </span>
+            <div className="col-span-2 sm:col-span-1 border border-border bg-muted/30 p-2.5 text-left">
+              <div className="flex items-center gap-1 text-muted-foreground text-[10px] font-semibold uppercase">
+                <Activity className="size-3 text-primary" />
+                <span>Speed Tier</span>
+              </div>
+              <p className="mt-1 text-xs font-bold text-foreground truncate font-mono">
+                {stats.rate_limit || "Unrestricted"}
+              </p>
             </div>
           </div>
-        </div>
-      </div>
+        </CardContent>
+      </Card>
 
-      {/* 3. Data Usage & Quota Bar Card */}
-      <div className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-sm space-y-3.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <HardDrive className="size-4" style={{ color: accent }} />
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-              Data Allowance
-            </h4>
-          </div>
-          <span className="text-xs font-black text-slate-900">
-            {isUnlimitedData
-              ? "Unlimited Data Plan"
-              : `${formatBytes(bytesUsed)} of ${formatBytes(bytesLimit)}`}
-          </span>
-        </div>
+      {/* 5. Device Connection Specs Card */}
+      <Card className="border-border bg-card shadow-xs">
+        <CardContent className="p-4 sm:p-5 space-y-2.5">
+          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+            <Smartphone className="size-3.5 text-muted-foreground" />
+            <span>Connection Specs</span>
+          </h4>
 
-        {/* Linear Progress Bar */}
-        <div className="relative h-3.5 w-full overflow-hidden rounded-full bg-slate-100 p-0.5">
-          <div
-            className={cn(
-              "h-full rounded-full transition-all duration-500 ease-out",
-              dataPercent > 90
-                ? "bg-red-500"
-                : dataPercent > 75
-                  ? "bg-amber-500"
-                  : "bg-teal-500",
+          <dl className="divide-y divide-border text-xs">
+            {stats.mac_address && (
+              <div className="flex items-center justify-between py-1.5">
+                <dt className="text-muted-foreground">Device MAC</dt>
+                <dd className="flex items-center gap-1 font-mono font-semibold text-foreground">
+                  <span>{stats.mac_address}</span>
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(stats.mac_address!, "mac")}
+                    className="text-muted-foreground hover:text-foreground p-0.5"
+                    title="Copy MAC"
+                  >
+                    {copiedKey === "mac" ? (
+                      <CheckCircle2 className="size-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="size-3" />
+                    )}
+                  </button>
+                </dd>
+              </div>
             )}
-            style={{
-              width: isUnlimitedData ? "100%" : `${Math.max(4, dataPercent)}%`,
-              backgroundColor: isUnlimitedData ? accent : undefined,
-            }}
-          />
-        </div>
 
-        {/* Data Meta Stats */}
-        <div className="flex items-center justify-between text-xs text-slate-500 pt-0.5">
-          <span>Used: {formatBytes(bytesUsed)}</span>
-          <span>
-            {isUnlimitedData
-              ? "No quota limit"
-              : `Remaining: ${formatBytes(bytesRemaining)}`}
-          </span>
-        </div>
-      </div>
+            {stats.framed_ip && (
+              <div className="flex items-center justify-between py-1.5">
+                <dt className="text-muted-foreground">Assigned IP</dt>
+                <dd className="font-mono font-semibold text-foreground">
+                  {stats.framed_ip}
+                </dd>
+              </div>
+            )}
 
-      {/* 4. Live Bandwidth & Real-Time Throughput Card */}
-      <div className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-sm space-y-3.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Gauge className="size-4 text-indigo-600" />
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-              Live Network Metrics
-            </h4>
-          </div>
-          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400">
-            <Zap className="size-3 text-amber-500" />
-            {rateLimitParts ? `${rateLimitParts.down} Max` : "Burstable"}
-          </span>
-        </div>
+            {stats.radius_username && (
+              <div className="flex items-center justify-between py-1.5">
+                <dt className="text-muted-foreground">Session ID</dt>
+                <dd className="flex items-center gap-1 font-mono font-semibold text-foreground">
+                  <span>{stats.radius_username}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyToClipboard(stats.radius_username!, "user")
+                    }
+                    className="text-muted-foreground hover:text-foreground p-0.5"
+                    title="Copy ID"
+                  >
+                    {copiedKey === "user" ? (
+                      <CheckCircle2 className="size-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="size-3" />
+                    )}
+                  </button>
+                </dd>
+              </div>
+            )}
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-          {/* Download Octets */}
-          <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3 text-left">
-            <div className="flex items-center gap-1 text-slate-400 text-[10px] font-bold uppercase">
-              <ArrowDownCircle className="size-3 text-emerald-600" />
-              <span>Downloaded</span>
-            </div>
-            <p className="mt-1 text-sm font-black text-slate-900">
-              {formatBytes(stats.output_octets ?? bytesUsed)}
-            </p>
-          </div>
+            {stats.site_name && (
+              <div className="flex items-center justify-between py-1.5">
+                <dt className="text-muted-foreground">Hotspot Location</dt>
+                <dd className="font-semibold text-foreground">{stats.site_name}</dd>
+              </div>
+            )}
+          </dl>
+        </CardContent>
+      </Card>
 
-          {/* Upload Octets */}
-          <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3 text-left">
-            <div className="flex items-center gap-1 text-slate-400 text-[10px] font-bold uppercase">
-              <ArrowUpCircle className="size-3 text-sky-600" />
-              <span>Uploaded</span>
-            </div>
-            <p className="mt-1 text-sm font-black text-slate-900">
-              {formatBytes(stats.input_octets ?? 0)}
-            </p>
-          </div>
-
-          {/* Speed Tier Profile */}
-          <div className="col-span-2 sm:col-span-1 rounded-2xl border border-slate-100 bg-slate-50/70 p-3 text-left">
-            <div className="flex items-center gap-1 text-slate-400 text-[10px] font-bold uppercase">
-              <Activity className="size-3 text-indigo-600" />
-              <span>Speed Tier</span>
-            </div>
-            <p className="mt-1 text-sm font-black text-slate-900 truncate">
-              {stats.rate_limit || "Unrestricted"}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* 5. Device & Session Identification Card */}
-      <div className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-sm space-y-3">
-        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-          <Smartphone className="size-3.5 text-slate-400" />
-          <span>Device & Connection Details</span>
-        </h4>
-
-        <dl className="divide-y divide-slate-100 text-xs">
-          {stats.mac_address && (
-            <div className="flex items-center justify-between py-2">
-              <dt className="text-slate-500 font-medium">Device MAC</dt>
-              <dd className="flex items-center gap-1.5 font-mono font-bold text-slate-800">
-                <span>{stats.mac_address}</span>
-                <button
-                  type="button"
-                  onClick={() => copyToClipboard(stats.mac_address!, "mac")}
-                  className="text-slate-400 hover:text-slate-600 p-0.5"
-                  title="Copy MAC"
-                >
-                  {copiedKey === "mac" ? (
-                    <CheckCircle2 className="size-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="size-3.5" />
-                  )}
-                </button>
-              </dd>
-            </div>
-          )}
-
-          {stats.framed_ip && (
-            <div className="flex items-center justify-between py-2">
-              <dt className="text-slate-500 font-medium">Assigned IP</dt>
-              <dd className="font-mono font-bold text-slate-800">
-                {stats.framed_ip}
-              </dd>
-            </div>
-          )}
-
-          {stats.radius_username && (
-            <div className="flex items-center justify-between py-2">
-              <dt className="text-slate-500 font-medium">Session ID</dt>
-              <dd className="flex items-center gap-1.5 font-mono font-bold text-slate-800">
-                <span>{stats.radius_username}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    copyToClipboard(stats.radius_username!, "user")
-                  }
-                  className="text-slate-400 hover:text-slate-600 p-0.5"
-                  title="Copy ID"
-                >
-                  {copiedKey === "user" ? (
-                    <CheckCircle2 className="size-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="size-3.5" />
-                  )}
-                </button>
-              </dd>
-            </div>
-          )}
-
-          {stats.site_name && (
-            <div className="flex items-center justify-between py-2">
-              <dt className="text-slate-500 font-medium">Hotspot Location</dt>
-              <dd className="font-bold text-slate-800">{stats.site_name}</dd>
-            </div>
-          )}
-        </dl>
-      </div>
-
-      {/* 6. Primary Action Button: Extend Plan / Buy More Data */}
+      {/* 6. Primary Action: Extend Plan / Buy More Data */}
       {stats.can_extend_session !== false && (
         <div className="pt-1">
           <Link
             href={`/p/${slug}${mac ? `?mac=${encodeURIComponent(mac)}` : ""}`}
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-xs sm:text-sm font-bold text-white shadow-xs transition-all active:scale-[0.98]"
-            style={{ backgroundColor: accent }}
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest shadow-xs transition-all active:scale-[0.98]"
           >
-            <Sparkles className="size-4" />
+            <Sparkles className="size-3.5" />
             <span>Extend Plan or Buy More Data</span>
           </Link>
         </div>
@@ -504,7 +574,7 @@ export function SessionStatsCard({
 
       {/* Last updated timestamp */}
       {lastUpdated && (
-        <p className="text-center text-[10px] text-slate-400">
+        <p className="text-center text-[10px] text-muted-foreground">
           Last updated: {lastUpdated.toLocaleTimeString()}
         </p>
       )}

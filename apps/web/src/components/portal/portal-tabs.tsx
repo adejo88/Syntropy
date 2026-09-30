@@ -7,40 +7,41 @@ import { cn } from "@/lib/utils";
 export function PortalTabStrip({
   tab,
   onChange,
-  accent,
+  accent = "#18181b",
   showPlans,
 }: {
   tab: "plans" | "voucher";
   onChange: (t: "plans" | "voucher") => void;
-  accent: string;
+  accent?: string;
   showPlans: boolean;
 }) {
   if (!showPlans) {
     return (
-      <div className="flex h-11 items-center justify-center gap-2 rounded-none border border-slate-200 bg-white text-sm font-semibold text-slate-800">
-        <Ticket className="size-4" style={{ color: accent }} />
-        Redeem voucher
+      <div className="flex h-11 items-center justify-center gap-2 rounded-none border border-border bg-card text-xs font-bold uppercase tracking-widest text-foreground shadow-2xs">
+        <Ticket className="size-3.5" />
+        <span>Voucher Access</span>
       </div>
     );
   }
   return (
     <div
-      className="grid grid-cols-2 gap-1 rounded-none bg-slate-200/80 p-1"
+      className="grid grid-cols-2 gap-1 rounded-none border border-border bg-muted/60 p-1"
       role="tablist"
+      aria-label="Wi-Fi Access Options"
     >
-      <PortalTabButton
-        active={tab === "plans"}
-        onClick={() => onChange("plans")}
-        accent={accent}
-        icon={CreditCard}
-        label="Buy plan"
-      />
       <PortalTabButton
         active={tab === "voucher"}
         onClick={() => onChange("voucher")}
         accent={accent}
         icon={Ticket}
         label="Voucher"
+      />
+      <PortalTabButton
+        active={tab === "plans"}
+        onClick={() => onChange("plans")}
+        accent={accent}
+        icon={CreditCard}
+        label="Buy Plan"
       />
     </div>
   );
@@ -55,7 +56,7 @@ export function PortalTabButton({
 }: {
   active: boolean;
   onClick: () => void;
-  accent: string;
+  accent?: string;
   icon: ComponentType<{ className?: string }>;
   label: string;
 }) {
@@ -66,15 +67,15 @@ export function PortalTabButton({
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "flex min-h-11 items-center justify-center gap-2 rounded-none px-3 text-sm font-semibold transition-colors duration-150",
+        "flex h-10 items-center justify-center gap-2 rounded-none border px-3 text-xs font-bold uppercase tracking-widest transition-all select-none",
         active
-          ? "bg-white text-slate-900 shadow-sm"
-          : "text-slate-500 hover:text-slate-800",
+          ? "border-border bg-card text-foreground shadow-xs font-bold"
+          : "border-transparent text-muted-foreground hover:text-foreground hover:bg-muted/40",
       )}
-      style={active ? { color: accent } : undefined}
     >
-      <Icon className="size-4 shrink-0" />
+      <Icon className="size-3.5 shrink-0" />
       <span>{label}</span>
     </button>
   );
 }
+

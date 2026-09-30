@@ -36,3 +36,9 @@ sudo bash deploy/wireguard/host-init.sh
 ## hub-agent
 
 Compose runs hub-agent with `network_mode: host` and `wireguard-tools` so it can run `wg set` on the host interface when `SYNTROPY_WG_APPLY_HOST=1`. It must listen on `0.0.0.0:8090` (not loopback-only) so Core/worker can reach it via `http://host.docker.internal:8090`. Keep TCP 8090 closed on the public firewall.
+
+## Dockerized WireGuard Migration (linuxserver/wireguard)
+
+For containerizing WireGuard using the official `linuxserver/wireguard` Docker image while maintaining zero downtime, preserving dynamic peer management, and avoiding router fleet disruption, see the comprehensive migration guide:
+- **[Docker WireGuard Migration Guide](../../docs/ops/2026-09-07-docker-wireguard-migration-guide.md)**
+

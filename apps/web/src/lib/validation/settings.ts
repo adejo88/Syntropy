@@ -19,12 +19,14 @@ export type GracePolicyValues = z.infer<typeof gracePolicySchema>;
 
 const optionalUrl = z
   .string()
+  .nullable()
   .optional()
   .or(z.literal(""))
   .refine(
     (v) =>
       !v ||
-      /^https?:\/\//.test(v) ||
+      /^https?:\/\//i.test(v) ||
+      /^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}/i.test(v) ||
       /^\/v1\/public\/sites\/[0-9a-f-]+\/media\/(logo|banner|background)$/i.test(
         v,
       ),

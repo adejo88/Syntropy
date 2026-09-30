@@ -51,40 +51,42 @@ export function ResumeSession({
   }
 
   return (
-    <div className="border border-slate-200 bg-white p-4">
+    <div className="border border-border bg-card p-4 shadow-xs">
       <button
         type="button"
-        className="flex w-full items-center gap-2 text-left text-sm font-semibold text-slate-800"
+        className="flex w-full items-center gap-2 text-left text-sm font-semibold text-foreground hover:text-foreground/80 transition-colors"
         onClick={() => setOpen((v) => !v)}
       >
-        <KeyRound className="size-4" style={{ color: accent }} />
-        Already have a session?
+        <KeyRound className="size-4 text-muted-foreground" />
+        <span>Already have a session?</span>
       </button>
-      <p className="mt-1 text-xs text-slate-500">
+      <p className="mt-1 text-xs text-muted-foreground">
         Enter the same voucher code above, or paste a restore code from last time.
       </p>
       {open ? (
         <div className="mt-3 space-y-2">
-          <Label htmlFor="restore-token">Restore code</Label>
+          <Label htmlFor="restore-token" className="text-xs font-bold uppercase tracking-wider text-foreground">
+            Restore code
+          </Label>
           <Input
             id="restore-token"
-            className="font-mono"
+            className="font-mono text-foreground"
             value={token}
             onChange={(e) => setToken(e.target.value)}
             placeholder="Paste restore code"
           />
           {error ? (
-            <p className="text-xs font-medium text-red-600">{error}</p>
+            <p className="text-xs font-medium text-destructive">{error}</p>
           ) : null}
           <Button
             type="button"
             size="sm"
             disabled={busy || token.trim().length < 8}
             onClick={() => void submit()}
-            style={{ backgroundColor: accent }}
+            className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest"
           >
             {busy ? <Loader2 className="size-4 animate-spin" /> : <KeyRound className="size-4" />}
-            Resume session
+            <span>Resume session</span>
           </Button>
         </div>
       ) : null}

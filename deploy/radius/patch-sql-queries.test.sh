@@ -16,6 +16,13 @@ assert_sane() {
   if ! grep -Eq '^[[:space:]]*simul_count_query[[:space:]]*=' "$f"; then
     fail "$2: missing simul_count_query = assignment (Simultaneous-Use disabled)"
   fi
+  if ! grep -q "callingstationid <> '%{Calling-Station-Id}'" "$f"; then
+    fail "$2: simul_count_query must exclude current Calling-Station-Id"
+  fi
+  # HP-06: stale sessions must not count (roaming lockout fix)
+  if ! grep -q "COALESCE(acctupdatetime, acctstarttime) > NOW() - INTERVAL" "$f"; then
+    fail "$2: simul_count_query must count only recently-updated (live) sessions"
+  fi
 }
 
 [ -x "$PATCH" ] || fail "patch-sql-queries.sh missing or not executable"

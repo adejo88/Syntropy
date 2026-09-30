@@ -12,6 +12,7 @@ const (
 	PurposeRadiusSecret    = "radius_secret"
 	PurposeVoucher         = "voucher"
 	PurposeROSAPI          = "ros_api"
+	PurposeMACAuth         = "mac_auth"
 )
 
 // AAD is org_id||purpose. Decrypt fails if either field is swapped.

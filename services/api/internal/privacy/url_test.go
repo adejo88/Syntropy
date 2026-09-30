@@ -20,6 +20,10 @@ func TestSanitizePublicURL(t *testing.T) {
 	if err != nil || got == "" {
 		t.Fatalf("localhost http: %v", err)
 	}
+	bare, err := SanitizePublicURL("facebook.com/mycafewifi")
+	if err != nil || bare != "https://facebook.com/mycafewifi" {
+		t.Fatalf("bare domain: got %q, err: %v", bare, err)
+	}
 	if s, err := SanitizePublicURL("  "); err != nil || s != "" {
 		t.Fatal("empty")
 	}

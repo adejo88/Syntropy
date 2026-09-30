@@ -80,8 +80,58 @@
   --sidebar-accent: #1e293b;
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: #1e293b;
-  --sidebar-ring: oklch(0.556 0 0);
 }
+
+/* ── Captive Portal Adaptive Theme (Light & Dark) ── */
+.portal-theme {
+  --portal-wallpaper-gradient: linear-gradient(to bottom, rgba(248, 250, 252, 0.90), rgba(248, 250, 252, 0.98));
+  --background: #f8fafc;
+  --foreground: oklch(0.145 0 0);
+  --card: #ffffff;
+  --card-foreground: oklch(0.145 0 0);
+  --popover: #ffffff;
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: #18181b;
+  --primary-foreground: #ffffff;
+  --secondary: #f4f4f5;
+  --secondary-foreground: oklch(0.145 0 0);
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: #ffffff;
+  --border: #e4e4e7;
+  --input: #d4d4d8;
+  --ring: #18181b;
+  --radius: 0rem;
+}
+
+.dark .portal-theme,
+html.dark .portal-theme {
+  --portal-wallpaper-gradient: linear-gradient(to bottom, rgba(9, 9, 11, 0.88), rgba(9, 9, 11, 0.98));
+  --background: #09090b;
+  --foreground: oklch(0.985 0 0);
+  --card: #121215;
+  --card-foreground: oklch(0.985 0 0);
+  --popover: #121215;
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.985 0 0);
+  --primary-foreground: #09090b;
+  --secondary: #18181b;
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: #18181b;
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: #1e1e24;
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.637 0.237 25.331);
+  --destructive-foreground: #ffffff;
+  --border: rgba(255, 255, 255, 0.12);
+  --input: rgba(255, 255, 255, 0.20);
+  --ring: rgba(255, 255, 255, 0.40);
+  --radius: 0rem;
+}
+
 
 @theme inline {
   --radius-sm: calc(var(--radius) - 2px);
@@ -162,6 +212,69 @@
     [contenteditable="true"]
   ):focus-visible {
     @apply ring-0 ring-offset-0 outline-none;
+  }
+
+  /* ── Strip browser autofill yellow/blue background across all entries ── */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  input:-webkit-autofill:active,
+  textarea:-webkit-autofill,
+  textarea:-webkit-autofill:hover,
+  textarea:-webkit-autofill:focus,
+  textarea:-webkit-autofill:active,
+  select:-webkit-autofill,
+  select:-webkit-autofill:hover,
+  select:-webkit-autofill:focus,
+  select:-webkit-autofill:active {
+    -webkit-background-clip: text !important;
+    background-clip: text !important;
+    -webkit-text-fill-color: currentColor !important;
+    caret-color: currentColor !important;
+    -webkit-box-shadow: 0 0 0 1000px transparent inset !important;
+    box-shadow: 0 0 0 1000px transparent inset !important;
+    transition: background-color 5000000s ease-in-out 0s, color 5000000s ease-in-out 0s !important;
+    background-color: transparent !important;
+  }
+
+  input:autofill,
+  input:autofill:hover,
+  input:autofill:focus,
+  input:autofill:active,
+  textarea:autofill,
+  textarea:autofill:hover,
+  textarea:autofill:focus,
+  textarea:autofill:active,
+  select:autofill,
+  select:autofill:hover,
+  select:autofill:focus,
+  select:autofill:active {
+    -webkit-background-clip: text !important;
+    background-clip: text !important;
+    -webkit-text-fill-color: currentColor !important;
+    caret-color: currentColor !important;
+    -webkit-box-shadow: 0 0 0 1000px transparent inset !important;
+    box-shadow: 0 0 0 1000px transparent inset !important;
+    transition: background-color 5000000s ease-in-out 0s, color 5000000s ease-in-out 0s !important;
+    background-color: transparent !important;
+  }
+
+  input:-moz-autofill,
+  input:-moz-autofill:hover,
+  input:-moz-autofill:focus,
+  input:-moz-autofill:active,
+  textarea:-moz-autofill,
+  textarea:-moz-autofill:hover,
+  textarea:-moz-autofill:focus,
+  textarea:-moz-autofill:active,
+  select:-moz-autofill,
+  select:-moz-autofill:hover,
+  select:-moz-autofill:focus,
+  select:-moz-autofill:active {
+    filter: none !important;
+    transition: background-color 5000000s ease-in-out 0s, color 5000000s ease-in-out 0s !important;
+    box-shadow: 0 0 0 1000px transparent inset !important;
+    background-color: transparent !important;
   }
 }
 

@@ -30,6 +30,24 @@ func TestPlanCompensationFirstDetectionPaysElapsedPlusBuffer(t *testing.T) {
 	}
 }
 
+func TestPlanCompensationFirstDetectionWithDetectionTimestampAnchorPaysFullElapsedPlusBuffer(t *testing.T) {
+	// Outage started at 12:00, detected at 12:30 (DB defaulted last_compensated_at = 12:30).
+	// Sweep runs at 12:30:05. The user must STILL receive the full 30m outage + buffer!
+	now := base.Add(30*time.Minute + 5*time.Second)
+	res := PlanCompensation(Plan{
+		StartedAt:         base,
+		LastCompensatedAt: base.Add(30 * time.Minute), // anchored to detection
+		CompensatedSec:    0,
+	}, now)
+	if !res.Apply || !res.Buffered {
+		t.Fatal("first sweep must apply and include buffer")
+	}
+	want := int64(30*60 + 5 + BufferSec) // 30m05s + 15m buffer
+	if res.ExtendSec != want {
+		t.Fatalf("ExtendSec = %d, want %d", res.ExtendSec, want)
+	}
+}
+
 func TestPlanCompensationOngoingSweepPaysOnlyUncompensatedTime(t *testing.T) {
 	// Compensated up to 12:31; sweep at 13:01 → only 30 more minutes.
 	now := base.Add(61 * time.Minute)

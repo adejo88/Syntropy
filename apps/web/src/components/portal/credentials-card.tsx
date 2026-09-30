@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
+  Activity,
   ArrowRight,
   Check,
   Copy,
@@ -91,6 +93,8 @@ type CredentialsCardProps = {
   /** Post-login landing page carried from the captive redirect (?dst=). */
   dst?: string | null;
   autoConnect?: boolean;
+  slug?: string;
+  mac?: string;
 };
 
 export function CredentialsCard({
@@ -100,12 +104,14 @@ export function CredentialsCard({
   password,
   restoreToken,
   framedPool,
-  accent = "#00B8A9",
+  accent = "#18181b",
   linkLogin,
   loginHosts,
   fallbackLogin,
   dst,
   autoConnect = true,
+  slug,
+  mac,
 }: CredentialsCardProps) {
   const extraHosts = loginHosts ?? NO_HOSTS;
   const loginURL = resolveHotspotLogin(linkLogin, extraHosts, fallbackLogin);
@@ -130,8 +136,6 @@ export function CredentialsCard({
       toast.error("Hotspot login URL is not available");
       return;
     }
-    // Clear the guard so subsequent page loads can auto-connect again
-    // if this manual attempt also fails (Bug #6).
     try { sessionStorage.removeItem(autoLoginKey()); } catch { /* private mode */ }
     markAutoLoginAttempted();
     submitHotspotLogin(loginURL, username, password, dst);
@@ -165,20 +169,20 @@ export function CredentialsCard({
   }, [autoConnect, loginURL, username, password, dst]);
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-emerald-200/80 bg-white p-4 sm:p-5 shadow-sm">
-      {/* Header with Success Glow */}
+    <div className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-4">
+      {/* Header */}
       <div className="flex items-start gap-3">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-white shadow-xs">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-none border border-border bg-muted/60 text-foreground shadow-2xs">
           <Wifi className="size-5" />
         </span>
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <h2 className="text-base font-extrabold text-slate-900">{title}</h2>
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm sm:text-base font-bold uppercase tracking-wider text-foreground">{title}</h2>
+            <span className="inline-flex items-center gap-1 rounded-none border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest text-emerald-400">
               Active
             </span>
           </div>
-          <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {description}
           </p>
         </div>
@@ -188,7 +192,7 @@ export function CredentialsCard({
       {username && password && !loginURL && (
         <div
           role="alert"
-          className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900"
+          className="rounded-none border border-amber-500/30 bg-amber-500/10 p-3 text-xs font-semibold text-amber-400"
         >
           We could not reach the router login page automatically. Open any
           website — the Wi-Fi sign-in page will appear — then enter the
@@ -196,18 +200,17 @@ export function CredentialsCard({
         </div>
       )}
       {loginURL && username && password && (
-        <div className="mt-4 pt-1">
+        <div className="pt-1">
           <Button
             type="button"
-            className="h-12 w-full rounded-xl text-sm font-bold text-white shadow-sm transition-all active:scale-[0.98] flex items-center justify-center gap-2"
-            style={{ backgroundColor: accent }}
+            className="h-11 w-full rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest shadow-xs transition-colors flex items-center justify-center gap-2"
             onClick={onConnectClick}
           >
             <span>Connect to Wi-Fi</span>
             <ArrowRight className="size-4" />
           </Button>
           {autoConnect && countdown > 0 && (
-            <p className="mt-1.5 text-center text-[11px] font-medium text-slate-500">
+            <p className="mt-1.5 text-center text-[11px] font-mono text-muted-foreground">
               Auto-submitting credentials in {countdown}s…
             </p>
           )}
@@ -215,9 +218,9 @@ export function CredentialsCard({
       )}
 
       {/* Credentials Details Box */}
-      <div className="mt-4 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+      <div className="space-y-3 rounded-none border border-border bg-muted/40 p-4">
         <CredRow
-          icon={<User className="size-3.5 text-slate-400" />}
+          icon={<User className="size-3.5 text-muted-foreground" />}
           label="Username"
           value={username}
           copied={copiedField === "Username"}
@@ -225,7 +228,7 @@ export function CredentialsCard({
           accent={accent}
         />
         <CredRow
-          icon={<KeyRound className="size-3.5 text-slate-400" />}
+          icon={<KeyRound className="size-3.5 text-muted-foreground" />}
           label="Password"
           value={password}
           copied={copiedField === "Password"}
@@ -234,7 +237,7 @@ export function CredentialsCard({
         />
         {framedPool && (
           <CredRow
-            icon={<Radio className="size-3.5 text-slate-400" />}
+            icon={<Radio className="size-3.5 text-muted-foreground" />}
             label="Framed Pool"
             value={framedPool}
             copied={copiedField === "Framed Pool"}
@@ -244,7 +247,7 @@ export function CredentialsCard({
         )}
         {restoreToken && (
           <CredRow
-            icon={<KeyRound className="size-3.5 text-slate-400" />}
+            icon={<KeyRound className="size-3.5 text-muted-foreground" />}
             label="Restore Token"
             value={restoreToken}
             copied={copiedField === "Restore Token"}
@@ -254,7 +257,22 @@ export function CredentialsCard({
         )}
       </div>
 
-      <p className="mt-3 text-center text-[11px] text-slate-500">
+      {slug && (
+        <div className="pt-2 border-t border-border text-center">
+          <Link
+            href={`/p/${encodeURIComponent(slug)}/stats?${new URLSearchParams({
+              ...(mac ? { mac } : {}),
+              ...(restoreToken ? { token: restoreToken } : {}),
+            }).toString()}`}
+            className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-foreground hover:underline transition-colors"
+          >
+            <Activity className="size-3.5" />
+            <span>View Live Data & Session Stats &rarr;</span>
+          </Link>
+        </div>
+      )}
+
+      <p className="text-center text-[11px] text-muted-foreground">
         If Wi-Fi does not start, tap Connect again. Keep this page until the
         router confirms you are online.
       </p>
@@ -281,11 +299,11 @@ function CredRow({
   return (
     <div className="flex items-center justify-between gap-2">
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+        <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
           {icon}
           <span>{label}</span>
         </div>
-        <code className="mt-0.5 block truncate font-mono text-sm font-bold text-slate-900">
+        <code className="mt-0.5 block truncate font-mono text-sm font-bold text-foreground">
           {value}
         </code>
       </div>
@@ -293,20 +311,20 @@ function CredRow({
         type="button"
         onClick={onCopy}
         className={cn(
-          "inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold shadow-2xs transition-all",
+          "inline-flex h-8 items-center gap-1 rounded-none border border-border px-3 text-xs font-bold uppercase tracking-wider shadow-2xs transition-colors",
           copied
-            ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-            : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900",
+            ? "border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+            : "bg-card text-foreground hover:bg-muted/40",
         )}
       >
         {copied ? (
           <>
-            <Check className="size-3.5 text-emerald-600" />
+            <Check className="size-3.5 text-emerald-700 dark:text-emerald-400" />
             <span>Copied</span>
           </>
         ) : (
           <>
-            <Copy className="size-3.5 text-slate-500" />
+            <Copy className="size-3.5 text-muted-foreground" />
             <span>Copy</span>
           </>
         )}

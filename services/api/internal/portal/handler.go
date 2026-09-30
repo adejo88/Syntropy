@@ -11,6 +11,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/acctsync"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/gateway"
@@ -29,6 +31,7 @@ type Handler struct {
 	creds   *credentials.Service
 	grace   GraceStarter
 	restore Restorer
+	pool    *pgxpool.Pool
 	rl      *rateLimiter
 }
 
@@ -54,6 +57,13 @@ func (h *Handler) WithCredentials(c *credentials.Service) *Handler {
 	h.creds = c
 	return h
 }
+
+// WithPool attaches database pool for session state synchronization.
+func (h *Handler) WithPool(pool *pgxpool.Pool) *Handler {
+	h.pool = pool
+	return h
+}
+
 
 // ListPaymentMethods GET /v1/portal/{routerSlug}/payment-methods
 func (h *Handler) ListPaymentMethods(w http.ResponseWriter, r *http.Request) {
@@ -364,6 +374,9 @@ func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
 		"source":         sess.Source,
 	}
 	if sess.Username != "" && sess.Password != "" {
+		if h.pool != nil {
+			_, _ = acctsync.CloseUsername(r.Context(), h.pool, sess.Username)
+		}
 		out["hotspot_login"] = map[string]string{"username": sess.Username, "password": sess.Password}
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -407,6 +420,9 @@ func (h *Handler) RestoreRotate(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "rotate failed")
 		return
+	}
+	if h.pool != nil && sess.Username != "" {
+		_, _ = acctsync.CloseUsername(r.Context(), h.pool, sess.Username)
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"entitlement_id": sess.EntitlementID,

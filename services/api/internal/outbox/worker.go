@@ -19,6 +19,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/privacy"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+	"github.com/salanium/syntropy/services/api/internal/retention"
 )
 
 // Runner claims outbox events and runs periodic sweepers.
@@ -47,6 +48,11 @@ type Runner struct {
 	lastComp       time.Time
 	ghostEvery     time.Duration
 	lastGhost      time.Time
+	retention      *retention.Service
+	remindEvery    time.Duration
+	lastRemind     time.Time
+	renewEvery     time.Duration
+	lastRenew      time.Time
 	// drainPerTick bounds how many outbox events are drained back-to-back
 	// within one ticker interval so bursts (e.g. a 200-event CoA sweep) do not
 	// sit at 30 events/min behind head-of-line blocking.
@@ -63,8 +69,17 @@ func NewRunner(pool *pgxpool.Pool, prov *radiuswriter.Provisioner, hub *fleet.Hu
 		privacyEvery:   6 * time.Hour,
 		compEvery:      time.Minute,
 		ghostEvery:     time.Hour,
+		remindEvery:    5 * time.Minute,
+		renewEvery:     5 * time.Minute,
 		drainPerTick:   50,
 	}
+}
+
+// WithRetention enables the expiry-reminder and wallet auto-renewal sweeps
+// (audit §9 HP-21/23).
+func (r *Runner) WithRetention(rt *retention.Service) *Runner {
+	r.retention = rt
+	return r
 }
 
 // WithCompensation enables the allowance re-injection engine for router outages.
@@ -147,6 +162,23 @@ func (r *Runner) Run(ctx context.Context) {
 					slog.Info("ghost acct purge", "purged", n, "component", "worker")
 				}
 				r.lastGhost = time.Now()
+			}
+			// Retention loops (HP-21/23): expiry reminders + wallet auto-renew.
+			if r.retention != nil && (r.lastRemind.IsZero() || time.Since(r.lastRemind) >= r.remindEvery) {
+				if n, err := r.retention.SweepReminders(ctx); err != nil {
+					slog.Error("reminder sweep", "error", err, "component", "worker")
+				} else if n > 0 {
+					slog.Info("reminder sweep", "sent", n, "component", "worker")
+				}
+				r.lastRemind = time.Now()
+			}
+			if r.retention != nil && (r.lastRenew.IsZero() || time.Since(r.lastRenew) >= r.renewEvery) {
+				if n, err := r.retention.SweepRenewals(ctx); err != nil {
+					slog.Error("auto-renew sweep", "error", err, "component", "worker")
+				} else if n > 0 {
+					slog.Info("auto-renew sweep", "renewed", n, "component", "worker")
+				}
+				r.lastRenew = time.Now()
 			}
 			// Allowance re-injection: heartbeat loss > 30 min extends active
 			// vouchers by outage duration + 15 min buffer (billing integrity).
@@ -310,7 +342,7 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 		return true, processErr
 	}
 	// provision marks done itself; ensure others marked done
-	if eventType != "provision" && eventType != "upgrade" {
+	if eventType != "provision" {
 		_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW() WHERE id = $1`, id)
 	}
 	return true, nil

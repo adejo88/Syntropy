@@ -174,11 +174,65 @@ func singleDeviceOps(bridge string) []ConfigOp {
 		}),
 		rmWhere("/ip/hotspot/user-profile", map[string]string{"name": "syntropy-1dev"}),
 		addOp("/ip/hotspot/user-profile", map[string]string{
-			"name": "syntropy-1dev", "shared-users": "unlimited", "transparent-proxy": "no",
+			"name": "syntropy-1dev", "shared-users": "1", "transparent-proxy": "no",
 			"keepalive-timeout": "none", "status-autorefresh": "none",
 		}),
 		setOp("/ip/hotspot/user-profile", map[string]string{"name": "default"}, map[string]string{"shared-users": "unlimited"}),
 		setOp("/ip/hotspot", map[string]string{"name": "hs-syntropy"}, map[string]string{"addresses-per-mac": "1"}),
+	}
+	return ops
+}
+
+// HardeningPackOps closes audit findings F2/F3 on already-deployed routers
+// (HP-05): OOB mgmt accepts, terminal input drop, guest→WG forward block, and
+// the side-channel hardening extras. All additive; safe to push repeatedly
+// (add ops on comment-matched rules dedupe via remove-then-add? No — these are
+// pure adds, so PushRouterOps callers should treat duplicates as acceptable;
+// the pack first removes any prior syntropy- harden rules to stay idempotent).
+func HardeningPackOps() []ConfigOp {
+	filter := "/ip/firewall/filter"
+	ops := []ConfigOp{
+		// Idempotency: drop anything a previous pack run added.
+		rmWhere(filter, map[string]string{"comment": "syntropy-mgmt-dhcp"}),
+		rmWhere(filter, map[string]string{"comment": "syntropy-mgmt-dns-udp"}),
+		rmWhere(filter, map[string]string{"comment": "syntropy-mgmt-dns-tcp"}),
+		rmWhere(filter, map[string]string{"comment": "syntropy-mgmt-icmp"}),
+		rmWhere(filter, map[string]string{"comment": "syntropy-input-final-drop"}),
+		rmWhere(filter, map[string]string{"comment": "syntropy-fwd-block-guest-wg"}),
+		// OOB mgmt bridge keeps DHCP/DNS/ICMP under the final input drop.
+		addOp(filter, map[string]string{
+			"chain": "input", "action": "accept", "protocol": "udp", "dst-port": "67",
+			"in-interface": "bridge-syntropy-mgmt", "comment": "syntropy-mgmt-dhcp",
+		}),
+		addOp(filter, map[string]string{
+			"chain": "input", "action": "accept", "protocol": "udp", "dst-port": "53",
+			"in-interface": "bridge-syntropy-mgmt", "comment": "syntropy-mgmt-dns-udp",
+		}),
+		addOp(filter, map[string]string{
+			"chain": "input", "action": "accept", "protocol": "tcp", "dst-port": "53",
+			"in-interface": "bridge-syntropy-mgmt", "comment": "syntropy-mgmt-dns-tcp",
+		}),
+		addOp(filter, map[string]string{
+			"chain": "input", "action": "accept", "protocol": "icmp",
+			"in-interface": "bridge-syntropy-mgmt", "comment": "syntropy-mgmt-icmp",
+		}),
+		// Terminal input drop — appended last, so it sits after every accept.
+		addOp(filter, map[string]string{
+			"chain": "input", "action": "drop", "comment": "syntropy-input-final-drop",
+		}),
+		// Guests on the hotspot bridge must not reach the WG mgmt plane.
+		addOp(filter, map[string]string{
+			"chain": "forward", "action": "drop", "in-interface": "bridge-syntropy-hs",
+			"out-interface": "wg-syntropy", "comment": "syntropy-fwd-block-guest-wg",
+		}),
+		// Side-channel hardening extras (HP-13).
+		setOp("/ip/ssh", nil, map[string]string{"strong-crypto": "yes"}),
+		setOp("/tool/mac-server", nil, map[string]string{"allowed-interface-list": "none"}),
+		setOp("/tool/mac-server/mac-winbox", nil, map[string]string{"allowed-interface-list": "none"}),
+		setOp("/tool/mac-server/ping", nil, map[string]string{"enabled": "no"}),
+		setOp("/ip/neighbor/discovery-settings", nil, map[string]string{"discover-interface-list": "none"}),
+		setOp("/tool/bandwidth-server", nil, map[string]string{"enabled": "no"}),
+		setOp("/ip/cloud", nil, map[string]string{"ddns-enabled": "no", "update-time": "no"}),
 	}
 	return ops
 }

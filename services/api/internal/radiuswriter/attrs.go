@@ -1,6 +1,7 @@
 package radiuswriter
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -145,8 +146,10 @@ func BuildAccessReplyAttrs(p AccessPolicy) [][2]string {
 		{"Mikrotik-Rate-Limit", rate},
 		{"Port-Limit", strconv.Itoa(sharedUsers)},
 	}
-	if sharedUsers == 1 {
-		replies = append(replies, [2]string{"Mikrotik-Group", "syntropy-1dev"})
+	// HP-15: name an existing per-tier profile (created by bootstrap v10) so the
+	// router-side shared-users limit survives even when RADIUS is unreachable.
+	if sharedUsers >= 1 && sharedUsers <= 10 {
+		replies = append(replies, [2]string{"Mikrotik-Group", fmt.Sprintf("syntropy-%ddev", sharedUsers)})
 	}
 
 	// WISPr bandwidth (bits per second) — many NAS honor these when vendor attr fails

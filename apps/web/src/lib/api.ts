@@ -604,16 +604,25 @@ export async function fetchCaptiveState(
  */
 export async function fetchSessionStats(
   slug: string,
-  opts?: { mac?: string; token?: string },
+  opts?: { mac?: string; token?: string; ip?: string; code?: string },
 ): Promise<SessionStats> {
+  const cleanSlug = slug?.trim();
+  if (!cleanSlug) {
+    throw new Error("Router slug is required");
+  }
   const q = new URLSearchParams();
   if (opts?.mac) q.set("mac", opts.mac);
   if (opts?.token) q.set("token", opts.token);
+  if (opts?.ip) q.set("ip", opts.ip);
+  if (opts?.code) q.set("code", opts.code);
   const qs = q.toString() ? `?${q.toString()}` : "";
-  const res = await fetch(`${apiBase()}/v1/portal/${encodeURIComponent(slug)}/session/stats${qs}`, {
+  const res = await fetch(`${apiBase()}/v1/portal/${encodeURIComponent(cleanSlug)}/session/stats${qs}`, {
     cache: "no-store",
   });
   if (!res.ok) {
+    if (res.status === 404) {
+      throw new Error("Hotspot or router not found");
+    }
     throw new Error(`stats ${res.status}`);
   }
   return res.json();
