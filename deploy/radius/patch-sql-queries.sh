@@ -1,5 +1,6 @@
 #!/bin/sh
-# Enable simul_count_query without uncommenting documentation comments.
+# Own the parts of upstream queries.conf that must never drift silently:
+# the simul_count_query, the authorize reply source, and post-auth logging.
 #
 # Stock queries.conf has lines like:
 #   # simul_count_query     - query for the number of current connections
@@ -38,6 +39,43 @@ mv "${tmp}.clean" "$tmp"
 # roamed between APs (new Calling-Station-Id) is not locked out for the
 # CloseStale window. COALESCE keeps old rows without acctupdatetime working.
 printf '\nsimul_count_query = "SELECT COUNT(DISTINCT callingstationid) FROM ${acct_table1} WHERE username = '"'"'%%{SQL-User-Name}'"'"' AND acctstoptime IS NULL AND callingstationid <> '"'"'%%{Calling-Station-Id}'"'"' AND COALESCE(acctupdatetime, acctstarttime) > NOW() - INTERVAL '"'"'90 seconds'"'"'"\n' >> "$tmp"
+
+# Point only authorize_reply_query at radreply_auth. Other statements keep radreply.
+awk '
+  BEGIN { inreply = 0 }
+  /^[[:space:]]*authorize_reply_query[[:space:]]*=/ { inreply = 1 }
+  inreply {
+    gsub(/\$\{authreply_table\}/, "radreply_auth")
+    if ($0 !~ /\\$/) { inreply = 0 }
+  }
+  { print }
+' "$tmp" > "${tmp}.reply"
+mv "${tmp}.reply" "$tmp"
+
+
+# AAA-02: drop the upstream post-auth section wholesale. Our own statement lives
+# in mods-available/sql, and FreeRADIUS resolves a query by first match, so
+# leaving that one in place would keep writing cleartext passwords to
+# radpostauth.pass. Keyed on the section name only -- never on the password
+# string shape, which is what the old entrypoint sed got wrong in 3.2.8 (its
+# pattern was a flat default, the shipped one nests) while still logging success.
+#
+# Column-0 only: accounting{} contains an INDENTED post-auth subsection that
+# inserts into radacct. Stripping on any indentation deleted 343 lines of
+# accounting queries from the shipped file.
+awk '
+  BEGIN { skip = 0 }
+  !skip && /^post-auth[[:space:]]*[{]/ { skip = 1; next }
+  skip && /^}/ {
+    skip = 0
+    print "# syntropy: upstream post-auth section removed (AAA-02)."
+    print "# The password-free statement is in mods-available/sql."
+    next
+  }
+  skip { next }
+  { print }
+' "$tmp" > "${tmp}.postauth"
+mv "${tmp}.postauth" "$tmp"
 
 
 # cat-overwrite so a symlink (/etc/raddb → /etc/freeradius) keeps pointing at

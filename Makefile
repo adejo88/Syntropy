@@ -102,6 +102,7 @@ test: test-api test-web test-radius
 
 test-radius:
 	sh $(ROOT)/deploy/radius/patch-sql-queries.test.sh
+	sh $(ROOT)/deploy/radius/aaa-grant-probe.test.sh
 	sh $(ROOT)/deploy/radius/clients.conf.test.sh
 	grep -q 'read_clients = no' $(ROOT)/deploy/radius/raddb/mods-available/sql
 	grep -q 'FROM freeradius/freeradius-server:3.2' $(ROOT)/deploy/radius/Dockerfile
@@ -114,6 +115,9 @@ test-api:
 
 test-web:
 	cd $(WEB) && npm run lint
+
+test-pulse:
+	cd $(ROOT)/apps/pulse && flutter test
 
 lint: lint-api lint-web
 

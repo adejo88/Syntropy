@@ -211,26 +211,49 @@ patch_queries() {
   esac
   QUERIES_SEEN="$QUERIES_SEEN$id "
 
-  tmp="$(mktemp)"
-  sed \
-    -e "s/'%{User-Password:-%{Chap-Password}}'/'***'/g" \
-    -e "s/'%{User-Password}'/'***'/g" \
-    "$q" > "$tmp" || { rm -f "$tmp"; return 0; }
-  write_in_place "$tmp" "$q"
-  echo "syntropy-radius: redacted User-Password in $q" >&2
-
+  # AAA-02: the old redaction here sed-matched a flat User-Password default
+  # translation, which never matched the nested one 3.2.8 ships, and logged
+  # success anyway. patch-sql-queries.sh now deletes the upstream post-auth
+  # section and mods-available/sql owns a password-free statement; fail loud if
+  # a credential-writing one is still reachable, because that is silent
+  # cleartext storage of every voucher code.
   /usr/local/bin/patch-sql-queries.sh "$q"
+  # Column-0: accounting{} has an indented post-auth subsection for radacct that
+  # must not trip this guard.
+  if grep -Eq '^post-auth[[:space:]]*[{]' "$q"; then
+    echo "FATAL: syntropy-radius could not remove the upstream post-auth section from $q." >&2
+    echo "It writes User-Password/Chap-Password into radpostauth.pass, i.e. cleartext" >&2
+    echo "credentials for every login AND every failed attempt. Refusing to start." >&2
+    exit 1
+  fi
+  if grep -qF -e "'%{User-Password}'" -e "'%{%{User-Password}" "$q"; then
+    echo "FATAL: syntropy-radius found a password translation left in $q; radpostauth would store cleartext." >&2
+    exit 1
+  fi
   if grep -q 'Acct-Input-Gigawords' "$q" && grep -q 'Acct-Output-Gigawords' "$q"; then
     echo "syntropy-radius: accounting folds Acct-*-Gigawords into 64-bit octets ($q)" >&2
   else
     echo "syntropy-radius: WARNING $q missing Acct-*-Gigawords fold — 4GiB wrap risk" >&2
   fi
-  echo "syntropy-radius: simul_count_query enabled in $q" >&2
+  echo "syntropy-radius: simul_count_query enabled, post-auth statement owned by repo config ($q)" >&2
 }
 
 patch_queries /etc/raddb/mods-config/sql/main/postgresql/queries.conf
 patch_queries /etc/freeradius/3.0/mods-config/sql/main/postgresql/queries.conf
 patch_queries /etc/freeradius/mods-config/sql/main/postgresql/queries.conf
+
+# A queries.conf we could not even patch would keep upstream's cleartext
+# radpostauth insert, so treat that as fatal too.
+for q in /etc/raddb/mods-config/sql/main/postgresql/queries.conf \
+         /etc/freeradius/3.0/mods-config/sql/main/postgresql/queries.conf \
+         /etc/freeradius/mods-config/sql/main/postgresql/queries.conf; do
+  [ -f "$q" ] || continue
+  if [ ! -w "$q" ] && grep -Eq '^post-auth[[:space:]]*[{]' "$q"; then
+    echo "FATAL: $q is read-only and still holds the upstream post-auth section." >&2
+    echo "Refusing to start with a query that stores passwords in radpostauth.pass." >&2
+    exit 1
+  fi
+done
 
 # Official 3.2 image user is freerad; /etc/raddb → /etc/freeradius.
 if [ "$(id -u)" = "0" ] && command -v gosu >/dev/null 2>&1 && id freerad >/dev/null 2>&1; then

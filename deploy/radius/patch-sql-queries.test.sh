@@ -99,4 +99,145 @@ grep -q 'FROM freeradius/freeradius-server:3.2' Dockerfile \
 grep -q 'freeradius-server:latest' Dockerfile \
   && fail "Dockerfile must not use :latest"
 
+# authorize_reply_query reads radreply_auth; a later radreply insert is left alone.
+cat > "$tmp/reply.conf" <<'EOF'
+authorize_reply_query = "\
+	SELECT id, username, attribute, value, op \
+	FROM ${authreply_table} \
+	WHERE username = '%{SQL-User-Name}' \
+	ORDER BY id"
+
+simul_count_query = "SELECT COUNT(*) FROM radacct WHERE UserName='%{SQL-User-Name}' AND AcctStopTime IS NULL"
+EOF
+"$PATCH" "$tmp/reply.conf"
+assert_sane "$tmp/reply.conf" "reply query"
+grep -q 'FROM radreply_auth' "$tmp/reply.conf" \
+  || fail "reply query: authorize_reply_query must read radreply_auth"
+if grep -q '${authreply_table}' "$tmp/reply.conf"; then
+  fail "reply query: authreply_table placeholder remains inside authorize_reply_query"
+fi
+
+grep -q 'authreply_table = "radreply_auth"' raddb/mods-available/sql \
+  || fail "sql module must read radreply_auth"
+
+# --- AAA-02: radpostauth must never receive a password ---------------------
+# Verbatim v3.2.8 post-auth block. The nested '%{%{User-Password}:-%{Chap-Password}}'
+# is what the old entrypoint sed silently failed to match.
+cat > "$tmp/postauth.conf" <<'EOF'
+class {
+	column_name =	# ", Class"
+	reply_xlat =	# ", '%{reply:Class}'"
+}
+
+authorize {
+	query = "\
+		SELECT id, username, attribute, value, op \
+		FROM ${authcheck_table} \
+		WHERE username = '%{SQL-User-Name}' \
+		ORDER BY id"
+}
+
+accounting {
+	post-auth {
+		query = "\
+			INSERT INTO ${....acct_table1} \
+				(${...column_list}) \
+			VALUES('%{Acct-Session-Id}', '%{SQL-User-Name}')"
+	}
+
+	start {
+		query = "\
+			UPDATE ${....acct_table1} \
+			SET AcctStartTime = ${....event_timestamp} \
+			WHERE AcctUniqueId = '%{Acct-Unique-Session-Id}'"
+	}
+
+	stop {
+		query = "\
+			UPDATE ${....acct_table2} \
+			SET AcctStopTime = ${....event_timestamp} \
+			WHERE AcctUniqueId = '%{Acct-Unique-Session-Id}'"
+	}
+}
+
+#######################################################################
+# Authentication Logging Queries
+#######################################################################
+# postauth_query                - Insert some info after authentication
+#######################################################################
+
+post-auth {
+	# Write SQL queries to a logfile. This is potentially useful for bulk inserts
+#	logfile = ${logdir}/post-auth.sql
+
+	query = "\
+		INSERT INTO ${..postauth_table} \
+			(username, pass, reply, authdate ${..class.column_name}) \
+		VALUES(\
+			'%{User-Name}', \
+			'%{%{User-Password}:-%{Chap-Password}}', \
+			'%{reply:Packet-Type}', \
+			'%S.%M' \
+			${..class.reply_xlat})"
+}
+
+simul_count_query = "SELECT COUNT(*) FROM ${acct_table1} WHERE username = '%{SQL-User-Name}' AND acctstoptime IS NULL"
+EOF
+"$PATCH" "$tmp/postauth.conf"
+assert_sane "$tmp/postauth.conf" "post-auth"
+if grep -Eq '^post-auth[[:space:]]*[{]' "$tmp/postauth.conf"; then
+  fail "post-auth: upstream credential-writing section survived patching"
+fi
+if grep -qF -e '%{User-Password}' -e '%{Chap-Password}' "$tmp/postauth.conf"; then
+  fail "post-auth: a password translation remains in queries.conf"
+fi
+# Deleting the section must not swallow the neighbours around it.
+grep -q 'FROM ${authcheck_table}' "$tmp/postauth.conf" \
+  || fail "post-auth: authorize query must be untouched"
+grep -q 'column_name =' "$tmp/postauth.conf" \
+  || fail "post-auth: class section must be untouched"
+grep -q "callingstationid" "$tmp/postauth.conf" \
+  || fail "post-auth: simul_count_query following the section must survive"
+# accounting{} has an INDENTED post-auth subsection writing to radacct. It is
+# not a credential log; deleting it (or everything after it) breaks accounting,
+# which a column-0-agnostic strip once did.
+grep -q 'INSERT INTO ${....acct_table1}' "$tmp/postauth.conf" \
+  || fail "post-auth: nested accounting post-auth subsection must be preserved"
+grep -q 'UPDATE ${....acct_table2}' "$tmp/postauth.conf" \
+  || fail "post-auth: accounting stop query must be preserved"
+
+# Patching twice must not eat more of the file. Blank lines are excluded
+# because the pre-existing simul_count_query rewrite appends one per run.
+grep -q '^# syntropy: upstream post-auth section removed' "$tmp/postauth.conf" \
+  || fail "post-auth: removal should be documented in place"
+cp "$tmp/postauth.conf" "$tmp/postauth.once"
+"$PATCH" "$tmp/postauth.conf"
+grep -v '^[[:space:]]*$' "$tmp/postauth.once" > "$tmp/pass1"
+grep -v '^[[:space:]]*$' "$tmp/postauth.conf" > "$tmp/pass2"
+cmp -s "$tmp/pass1" "$tmp/pass2" \
+  || fail "post-auth: second patch run changed queries.conf again"
+
+# The replacement statement is ours, and it has no pass column.
+SQL_MODULE=raddb/mods-available/sql
+grep -Eq '^[[:space:]]*post-auth[[:space:]]*[{]' "$SQL_MODULE" \
+  || fail "sql module must own a post-auth statement"
+grep -q '(username, reply, authdate)' "$SQL_MODULE" \
+  || fail "sql module post-auth must insert username/reply/authdate only"
+if grep -qF -e '%{User-Password}' -e '%{Chap-Password}' -e 'pass,' "$SQL_MODULE"; then
+  fail "sql module post-auth must not reference a password"
+fi
+grep -q '${..postauth_table}' "$SQL_MODULE" \
+  || fail "sql module post-auth must target the configured postauth_table"
+
+# --- AAA-02: the entrypoint must fail loud, not report a fake success ------
+if grep -q "redacted User-Password" docker-entrypoint.sh; then
+  fail "docker-entrypoint.sh must not claim to redact User-Password again"
+fi
+grep -qF '%{User-Password:-%{Chap-Password}}' docker-entrypoint.sh \
+  && fail "docker-entrypoint.sh must not keep the redaction sed that never matched"
+for needle in 'could not remove the upstream post-auth section' 'password translation left in'; do
+  grep -q "$needle" docker-entrypoint.sh \
+    || fail "docker-entrypoint.sh missing fail-loud guard: $needle"
+done
+
 echo "ok patch-sql-queries"

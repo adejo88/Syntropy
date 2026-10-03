@@ -16,7 +16,9 @@ sql {
 	postauth_table = "radpostauth"
 	authcheck_table = "radcheck"
 	groupcheck_table = "radgroupcheck"
-	authreply_table = "radreply"
+	# radreply_auth overrides Session-Timeout and fair-use rate at Access-Accept.
+	# Inserts from the API stay on radreply.
+	authreply_table = "radreply_auth"
 	groupreply_table = "radgroupreply"
 	usergroup_table = "radusergroup"
 	read_groups = yes
@@ -49,4 +51,20 @@ sql {
 
 	# Use default PostgreSQL queries shipped with FreeRADIUS
 	$INCLUDE ${modconfdir}/${.:name}/main/${dialect}/queries.conf
+
+	# AAA-02: radpostauth is a support trail, not a credential store. The
+	# upstream statement writes the request password into the pass column, so
+	# every voucher code lands in the database in cleartext, including every
+	# failed attempt. Own the statement instead of pattern-matching upstream
+	# text; patch-sql-queries.sh deletes that section so this is the only one
+	# (FreeRADIUS resolves the first match, so a leftover would win here).
+	post-auth {
+		query = "\
+			INSERT INTO ${..postauth_table} \
+				(username, reply, authdate) \
+			VALUES(\
+				'%{User-Name}', \
+				'%{reply:Packet-Type}', \
+				'%S.%M')"
+	}
 }

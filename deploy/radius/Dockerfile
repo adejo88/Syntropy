@@ -15,19 +15,24 @@ LABEL org.opencontainers.image.title="Syntropy Radius" \
 USER root
 
 # gosu: drop to freerad after rewriting raddb (official image has no gosu).
+# postgresql-client: lets the healthcheck run the AAA authorize-path grant
+# probe as the radius role. Without it a missing SELECT grant leaves the
+# daemon "healthy" while every Access-Request is rejected (audit AAA-01).
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends gosu \
+	&& apt-get install -y --no-install-recommends gosu postgresql-client \
 	&& rm -rf /var/lib/apt/lists/*
 
 COPY raddb/clients.conf /etc/raddb/clients.conf
 COPY raddb/mods-available/sql /etc/raddb/mods-available/sql
 COPY docker-entrypoint.sh /usr/local/bin/syntropy-radius-entrypoint.sh
 COPY patch-sql-queries.sh /usr/local/bin/patch-sql-queries.sh
+COPY aaa-grant-probe.sh /usr/local/bin/aaa-grant-probe.sh
 COPY healthcheck.sh /usr/local/bin/syntropy-radius-healthcheck.sh
 
 RUN chmod 0755 \
 		/usr/local/bin/syntropy-radius-entrypoint.sh \
 		/usr/local/bin/patch-sql-queries.sh \
+		/usr/local/bin/aaa-grant-probe.sh \
 		/usr/local/bin/syntropy-radius-healthcheck.sh \
 	&& ln -sfr /etc/raddb/mods-available/sql /etc/raddb/mods-enabled/sql \
 	&& ln -sfr /etc/raddb/mods-available/expiration /etc/raddb/mods-enabled/expiration \
