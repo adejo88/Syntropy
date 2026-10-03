@@ -339,6 +339,7 @@ if entRouter == nil || *entRouter != routerID {
 The outbox provision worker (`radiuswriter/provision.go:41`) turns the entitlement into a RADIUS user:
 
 - Username = `e_<entitlement-uuid>` (`radiuswriter/username.go:81-91`); the voucher code is the **password** (`provision.go:137-147`). Per ADR 0006 the code is display/restore only — never the AAA key.
+  - **Correction (2026-10-03):** both halves of that bullet were wrong. ADR 0006 does not say the code is "display/restore only" and never discusses password derivation — the citation had no authority. And the code *was* the AAA secret until [`ADR 0012`](../adr/0012-voucher-code-not-aaa-secret.md) made provisioning mint a random per-entitlement password; see `docs/audits/2026-10-03-voucher-generation-radius-aaa-audit.md` §AAA-03.
 - radcheck rows written: `Cleartext-Password`, `Simultaneous-Use := shared`, `Expiration`, and the critical one (`provision.go:187-190`):
 
 ```go

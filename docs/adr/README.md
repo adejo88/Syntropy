@@ -25,6 +25,8 @@ ADRs record **accepted** technical and product architecture choices. Interface d
 | [0008](./0008-vps-edge-plane-udp.md) | VPS edge plane for UDP (RADIUS, WG) | Accepted | 2026-08-03 |
 | [0009](./0009-postgres-ha-not-multimaster.md) | Postgres HA is primary + standby, not multi-master | Accepted | 2026-08-22 |
 | [0010](./0010-local-bypass-emergency-profile.md) | Constrained 10-minute emergency access (not type=bypassed) | Accepted | 2026-08-22 |
+| [0011](./0011-pulse-flutter-client.md) | Pulse admin mobile is a Flutter client of the Go API | Accepted | 2026-09-30 |
+| [0012](./0012-voucher-code-not-aaa-secret.md) | Voucher code redeems, it does not authenticate | Accepted | 2026-10-03 |
 
 ---
 
@@ -39,6 +41,7 @@ ADRs record **accepted** technical and product architecture choices. Interface d
 | 0005 | KD-HLD-5, KD-HLD-10, KD-HLD-18 |
 | 0006 | KD-HLD-11, KD-HLD-15 |
 | 0007 | KD-HLD-6, KD-HLD-7, KD-HLD-8 |
+| 0012 | KD-HLD-11 (entitlement as access identity); corrects a false citation of 0006 |
 
 ---
 
