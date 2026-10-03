@@ -31,6 +31,11 @@ var (
 
 var portalSlugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$`)
 
+func usableHubPublicKey(key string) bool {
+	key = strings.TrimSpace(key)
+	return key != "" && key != "LAB_HUB_PUBLIC_KEY" && key != "HUB_PUBLIC_KEY_CONFIGURE_ME"
+}
+
 // Service manages sites and routers.
 type Service struct {
 	pool                      *pgxpool.Pool
@@ -47,6 +52,12 @@ type Service struct {
 	bootstrapAllowEnvFallback bool
 	radiusSecret              string // platform RADIUS packet secret (R1)
 	fetchInsecure             bool   // HP-01 lab override: keep check-certificate=no on /tool fetch
+	gaps                      OutageGapOpener
+}
+
+// OutageGapOpener records a blackout before a fresh heartbeat overwrites the gap.
+type OutageGapOpener interface {
+	OpenRecoveredGap(ctx context.Context, routerID uuid.UUID, prevHeartbeat time.Time, prevUptime, newUptime *int64, observedAt time.Time) error
 }
 
 // NewService constructs fleet Service.
@@ -67,6 +78,12 @@ func (s *Service) WithWGSubnet(cidr string) *Service {
 	if base != "" {
 		s.wgSubnetBase = base
 	}
+	return s
+}
+
+// WithOutageGaps records power-cut gaps before handshake and telemetry overwrite them.
+func (s *Service) WithOutageGaps(g OutageGapOpener) *Service {
+	s.gaps = g
 	return s
 }
 
@@ -359,6 +376,20 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 				status = "online"
 			}
 		}
+		if s.gaps != nil && hs != nil {
+			var routerID uuid.UUID
+			var prev *time.Time
+			var uptime *int64
+			qerr := s.pool.QueryRow(ctx, `
+				SELECT id, GREATEST(last_handshake_at, telemetry_at), uptime_sec
+				FROM routers WHERE wg_public_key = $1
+			`, p.PublicKey).Scan(&routerID, &prev, &uptime)
+			if qerr == nil && prev != nil {
+				if err := s.gaps.OpenRecoveredGap(ctx, routerID, *prev, uptime, nil, hs.UTC()); err != nil {
+					slog.Error("outage gap", "error", err, "router", routerID, "component", "fleet")
+				}
+			}
+		}
 		tag, e := s.pool.Exec(ctx, `
 			UPDATE routers SET
 				status = $2,
@@ -377,6 +408,9 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 		WHERE status = 'online'
 		  AND (last_handshake_at IS NULL OR last_handshake_at < NOW() - INTERVAL '3 minutes')
 	`)
+	if err := s.recordPresence(ctx); err != nil {
+		return updated, err
+	}
 	return updated, nil
 }
 
@@ -524,6 +558,19 @@ func (s *Service) ReportEdgeTelemetry(ctx context.Context, token string, in Tele
 
 func (s *Service) applyTelemetry(ctx context.Context, orgID, routerID uuid.UUID, in TelemetryInput) (RouterStatus, error) {
 	_ = in.Online // online/handshake is owned by SyncHandshakes from `wg show`
+	if s.gaps != nil {
+		var prev *time.Time
+		var uptime *int64
+		qerr := s.pool.QueryRow(ctx, `
+			SELECT GREATEST(last_handshake_at, telemetry_at), uptime_sec
+			FROM routers WHERE id = $1 AND org_id = $2
+		`, routerID, orgID).Scan(&prev, &uptime)
+		if qerr == nil && prev != nil {
+			if err := s.gaps.OpenRecoveredGap(ctx, routerID, *prev, uptime, in.UptimeSec, time.Now().UTC()); err != nil {
+				slog.Error("outage gap", "error", err, "router", routerID, "component", "fleet")
+			}
+		}
+	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE routers SET
 			cpu_load_pct = COALESCE($3, cpu_load_pct),
@@ -1314,6 +1361,9 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	}
 
 	hubPub := strings.TrimSpace(s.wgHubPublicKey)
+	if !usableHubPublicKey(hubPub) {
+		hubPub = ""
+	}
 	radiusHost := s.radiusHost
 	wgEndpoint := s.wgEndpoint
 	authPort := s.radiusAuthPort
@@ -1333,12 +1383,12 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 			}
 			wgEndpoint = fmt.Sprintf("%s:%d", *profHost, port)
 		}
-		if profWGKey != nil && *profWGKey != "" {
-			hubPub = *profWGKey
+		if hubPub == "" && profWGKey != nil && usableHubPublicKey(*profWGKey) {
+			hubPub = strings.TrimSpace(*profWGKey)
 		}
-		// Prefer live configured s.wgHubPublicKey if DB profile key is empty, stale, or mismatched
-		if sysKey := strings.TrimSpace(s.wgHubPublicKey); sysKey != "" && sysKey != "LAB_HUB_PUBLIC_KEY" {
-			if profWGKey == nil || *profWGKey == "" || *profWGKey != sysKey {
+		// A real env key wins over a stored profile key and is written back.
+		if sysKey := strings.TrimSpace(s.wgHubPublicKey); usableHubPublicKey(sysKey) {
+			if profWGKey == nil || strings.TrimSpace(*profWGKey) != sysKey {
 				hubPub = sysKey
 				_, _ = s.pool.Exec(ctx, `
 					UPDATE org_network_profiles
@@ -1355,6 +1405,18 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		}
 		if profAcct != nil && *profAcct > 0 {
 			acctPort = *profAcct
+		}
+	}
+	// The WireGuard container owns the key. Env and the stored profile stay as
+	// overrides; an empty env reads the live key from hub-agent.
+	if !usableHubPublicKey(hubPub) && s.hub != nil && s.hub.Enabled() {
+		if key, err := s.hub.HubPublicKey(ctx); err == nil && usableHubPublicKey(key) {
+			hubPub = key
+			_, _ = s.pool.Exec(ctx, `
+				UPDATE org_network_profiles
+				SET wg_hub_public_key = $2, updated_at = NOW()
+				WHERE org_id = $1
+			`, orgID, key)
 		}
 	}
 

@@ -46,7 +46,9 @@ func TestGenerateCodeDigitsPrefix(t *testing.T) {
 	if !strings.HasPrefix(norm, "VIP") {
 		t.Fatalf("prefix: %s", code)
 	}
-	if len(norm) != 9 {
+	if len(norm) != 10 {
+		// Prefix is public and adds no entropy, so the digits body is clamped to
+		// the 20-bit minimum (7 chars) rather than the requested 6.
 		t.Fatalf("prefix+length: %s (%d)", norm, len(norm))
 	}
 	for _, r := range norm[3:] {
@@ -93,5 +95,68 @@ func TestParseCodeFormatClamps(t *testing.T) {
 	}
 	if f.Charset != "crockford" {
 		t.Fatalf("unknown charset falls back, got %s", f.Charset)
+	}
+}
+
+func TestRandomAlphabetIndexesStayInsideAlphabet(t *testing.T) {
+	for _, size := range []int{10, 26, 32, 36} {
+		idx, err := randomAlphabetIndexes(size, 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(idx) != 16 {
+			t.Fatalf("size %d returned %d indexes", size, len(idx))
+		}
+		for _, b := range idx {
+			if int(b) >= size {
+				t.Fatalf("size %d produced index %d", size, b)
+			}
+		}
+	}
+}
+
+// TestRandomAlphabetIndexesUnbiased covers AAA-06. `byte % size` gave the first
+// 256 mod size symbols a free extra pass over the alphabet: over the 26-letter
+// set 22 of 26 symbols were ~11% likelier per position, which really does shrink
+// the search space. Sizes that divide 256 (the 32-symbol Crockford default) were
+// already uniform and must stay so.
+func TestRandomAlphabetIndexesUnbiased(t *testing.T) {
+	const draws = 62000
+	for _, size := range []int{26, 32} {
+		idx, err := randomAlphabetIndexes(size, draws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := make([]int, size)
+		for _, b := range idx {
+			counts[b]++
+		}
+		want := draws / size
+		// sd is ~45 here, so a ±10% band is over 4 sd: flake-free without being weak.
+		for i, c := range counts {
+			if c < want*9/10 || c > want*11/10 {
+				t.Fatalf("size %d symbol %d drawn %d times against an expected %d (biased)", size, i, c, want)
+			}
+		}
+	}
+}
+
+// TestNormalizeCodeFormatEnforcesEntropyFloor covers the AAA-05 floor for batch
+// codes. NIST SP 800-63B §5.1.2.1 puts a 20-bit minimum on look-up secrets, and
+// 10 digits at the old 6-character minimum was 19.9 bits — the shortest legal
+// "digits only" batch was guessable in about a million tries.
+func TestNormalizeCodeFormatEnforcesEntropyFloor(t *testing.T) {
+	f := NormalizeCodeFormat(CodeFormat{Length: 6, Charset: "digits"})
+	if f.Length != 7 {
+		t.Fatalf("digits 10^6 = 19.9 bits must clamp to 7, got %d", f.Length)
+	}
+	for _, charset := range []string{"crockford", "letters", "alphanumeric"} {
+		f := NormalizeCodeFormat(CodeFormat{Length: 6, Charset: charset})
+		if f.Length != 6 {
+			t.Fatalf("%s clears 20 bits at 6 chars, got %d", charset, f.Length)
+		}
+	}
+	if f := NormalizeCodeFormat(CodeFormat{Length: 20, Charset: "digits"}); f.Length != 16 {
+		t.Fatalf("entropy clamp must not out-run the printable ceiling: %d", f.Length)
 	}
 }

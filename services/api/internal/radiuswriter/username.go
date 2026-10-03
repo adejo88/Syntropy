@@ -90,7 +90,6 @@ func LoginUsername(svcType, phone, voucherCode string, entitlementID uuid.UUID) 
 	return "e_" + compactUUID(entitlementID)
 }
 
-
 func compactUUID(id uuid.UUID) string {
 	return strings.ReplaceAll(id.String(), "-", "")
 }

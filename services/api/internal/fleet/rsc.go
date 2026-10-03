@@ -690,10 +690,21 @@ func writeHotspotHTMLFetch(b *strings.Builder, portalFQDN, portalSlug string, va
 	}
 	writeProgress(b, "Fetching captive portal HTML templates")
 	b.WriteString("# --- Hotspot HTML Directory fetch from Gate ---\n")
+	var fetches []string
 	for _, file := range []string{"login.html", "connect.html", "alogin.html", "error.html"} {
 		fetchURL := fmt.Sprintf("%s://%s/hotspot/%s/%s", scheme, portalFQDN, portalSlug, file)
 		fmt.Fprintf(b, ":do { /tool fetch url=\"%s\" mode=%s dst-path=\"hotspot/%s\"%s } on-error={ :log warning \"SYNTROPY: failed to fetch %s\" }\n",
 			fetchURL, scheme, file, extra, file)
+		fetches = append(fetches, fmt.Sprintf("/tool fetch url=\"%s\" mode=%s dst-path=\"hotspot/%s\"%s", fetchURL, scheme, file, extra))
+	}
+	// Routers already in the field only pick up connect.html / error.html
+	// changes if something re-fetches them. Bootstrap installs that refresh.
+	if len(fetches) > 0 {
+		source := escapeRSC(strings.Join(fetches, "; "))
+		b.WriteString(":do { /system script remove [find name=syntropy-hotspot-html] } on-error={}\n")
+		fmt.Fprintf(b, "/system script add name=syntropy-hotspot-html owner=admin policy=ftp,read,write,policy,test source=\"%s\"\n", source)
+		b.WriteString(":do { /system scheduler remove [find name=syntropy-hotspot-html] } on-error={}\n")
+		b.WriteString("/system scheduler add name=syntropy-hotspot-html interval=6h on-event=syntropy-hotspot-html start-time=startup comment=syntropy\n")
 	}
 	b.WriteString("\n")
 }

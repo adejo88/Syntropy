@@ -149,6 +149,34 @@ func (c *HubClient) ListLivePeers(ctx context.Context) ([]LivePeer, error) {
 	return out.Items, nil
 }
 
+// HubPublicKey reads the hub interface public key from GET /internal/v1/wg/status.
+func (c *HubClient) HubPublicKey(ctx context.Context) (string, error) {
+	if !c.Enabled() {
+		return "", fmt.Errorf("hub-agent not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/internal/v1/wg/status", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("X-Hub-Token", c.token)
+	res, err := c.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("hub wg status: %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return "", fmt.Errorf("hub wg status: status %d: %s", res.StatusCode, stringsTrimSpace(string(body)))
+	}
+	var st struct {
+		PublicKey string `json:"public_key"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&st); err != nil {
+		return "", err
+	}
+	return stringsTrimSpace(st.PublicKey), nil
+}
+
 // ListInterfaces GET /internal/v1/ros/interfaces?peer_ip=
 func (c *HubClient) ListInterfaces(ctx context.Context, peerIP, user, pass string) ([]RouterInterface, error) {
 	if !c.Enabled() {

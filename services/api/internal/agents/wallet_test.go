@@ -22,13 +22,13 @@ func TestDebitTotal(t *testing.T) {
 	}
 }
 
-func TestHashCodeStable(t *testing.T) {
-	a := HashCode("ABC123")
-	b := HashCode("abc123")
+func TestLegacyHashCodeStable(t *testing.T) {
+	a := LegacyHashCode("ABC123")
+	b := LegacyHashCode("abc123")
 	if a != b {
 		t.Fatal("hash should be case-insensitive")
 	}
-	if HashCode("Z629N-5KQUM") != HashCode("z629n5kqum") {
+	if LegacyHashCode("Z629N-5KQUM") != LegacyHashCode("z629n5kqum") {
 		t.Fatal("hash should ignore dashes")
 	}
 }

@@ -118,12 +118,15 @@ func TestHotspotALoginHTMLNoPopup(t *testing.T) {
 }
 
 func TestHotspotErrorHTMLDoesNotBounceToGate(t *testing.T) {
-	html := HotspotErrorHTML()
+	html := HotspotErrorHTML("https://gate.example", "shop")
 	if strings.Contains(html, "http-equiv=\"refresh\"") {
 		t.Fatal("error.html must not auto-redirect (that loops session-restored with no internet)")
 	}
 	if !strings.Contains(html, "$(link-login-only)") {
 		t.Fatal("error.html should offer a retry on the NAS")
+	}
+	if !strings.Contains(html, "https://gate.example/p/shop") {
+		t.Fatal("error.html must link back to this slug's portal so a paid phone can recover")
 	}
 }
 

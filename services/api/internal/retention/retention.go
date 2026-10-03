@@ -6,10 +6,13 @@ package retention
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/comms"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
@@ -41,17 +44,12 @@ func (s *Service) SweepReminders(ctx context.Context) (sent int, err error) {
 			           WHEN e.expires_at < NOW() + INTERVAL '24 hours' THEN 'expiry_24h'
 			           WHEN e.expires_at < NOW() + INTERVAL '72 hours' THEN 'expiry_72h'
 			       END AS threshold,
-			       CASE
-			           WHEN e.expires_at < NOW() + INTERVAL '24 hours' THEN 24
-			           ELSE 72
-			       END AS hours_left
+			       GREATEST(1, CEIL(EXTRACT(EPOCH FROM (e.expires_at - NOW())) / 3600))::int AS hours_left
 			FROM entitlements e
 			WHERE e.status IN ('active','grace')
 			  AND e.phone IS NOT NULL AND e.phone <> ''
 			  AND e.expires_at > NOW()
-			  AND (e.expires_at < NOW() + INTERVAL '24 hours'
-			       OR (e.expires_at >= NOW() + INTERVAL '71 hours'
-			           AND e.expires_at < NOW() + INTERVAL '72 hours'))
+			  AND e.expires_at < NOW() + INTERVAL '72 hours'
 		)
 		SELECT due.id, due.org_id, due.phone, due.threshold, due.hours_left, due.plan
 		FROM due
@@ -102,8 +100,7 @@ func (s *Service) SweepReminders(ctx context.Context) (sent int, err error) {
 // provision path) funded by the customer wallet; the old one expires naturally.
 func (s *Service) SweepRenewals(ctx context.Context) (renewed int, err error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT e.id, e.org_id, e.customer_id, e.router_id, e.site_id, e.service_type,
-		       e.package_snapshot, c.balance_kobo, COALESCE(e.phone,'')
+		SELECT e.id
 		FROM entitlements e
 		JOIN customers c ON c.id = e.customer_id
 		WHERE c.auto_renew
@@ -116,13 +113,46 @@ func (s *Service) SweepRenewals(ctx context.Context) (renewed int, err error) {
 			WHERE r.source = 'auto_renew' AND r.source_id = e.id
 		  )
 		LIMIT 20
-		FOR UPDATE OF e SKIP LOCKED
 	`)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-	type dueRow struct {
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return renewed, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return renewed, err
+	}
+	rows.Close()
+
+	for _, id := range ids {
+		ok, err := s.renewOne(ctx, id)
+		if err != nil {
+			return renewed, err
+		}
+		if ok {
+			renewed++
+		}
+	}
+	return renewed, nil
+}
+
+// renewOne locks the source entitlement and the customer wallet in one transaction.
+// idx_entitlements_one_auto_renew rolls back a second debit if two workers race.
+func (s *Service) renewOne(ctx context.Context, id uuid.UUID) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+
+	var d struct {
 		id       uuid.UUID
 		orgID    uuid.UUID
 		custID   uuid.UUID
@@ -133,95 +163,101 @@ func (s *Service) SweepRenewals(ctx context.Context) (renewed int, err error) {
 		balance  int64
 		phone    string
 	}
-	var batch []dueRow
-	for rows.Next() {
-		var d dueRow
-		if err := rows.Scan(&d.id, &d.orgID, &d.custID, &d.routerID, &d.siteID, &d.svcType, &d.snapRaw, &d.balance, &d.phone); err != nil {
-			return renewed, err
-		}
-		batch = append(batch, d)
+	err = tx.QueryRow(ctx, `
+		SELECT e.id, e.org_id, e.customer_id, e.router_id, e.site_id, e.service_type,
+		       e.package_snapshot, c.balance_kobo, COALESCE(e.phone,'')
+		FROM entitlements e
+		JOIN customers c ON c.id = e.customer_id
+		WHERE e.id = $1
+		  AND c.auto_renew
+		  AND e.status = 'active'
+		  AND e.expires_at < NOW() + INTERVAL '1 hour'
+		  AND e.expires_at > NOW() - INTERVAL '2 days'
+		  AND NOT EXISTS (
+			SELECT 1 FROM entitlements r
+			WHERE r.source = 'auto_renew' AND r.source_id = e.id
+		  )
+		FOR UPDATE OF e
+	`, id).Scan(&d.id, &d.orgID, &d.custID, &d.routerID, &d.siteID, &d.svcType, &d.snapRaw, &d.balance, &d.phone)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	if err := rows.Err(); err != nil {
-		return renewed, err
+	if err != nil {
+		return false, err
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT balance_kobo FROM customers WHERE id = $1 AND org_id = $2 FOR UPDATE
+	`, d.custID, d.orgID).Scan(&d.balance); err != nil {
+		return false, err
 	}
 
-	for _, d := range batch {
-		var snap map[string]any
-		if err := json.Unmarshal(d.snapRaw, &snap); err != nil {
-			continue
-		}
-		duration := 3600
-		if v, ok := snap["duration_sec"].(float64); ok && v > 0 {
-			duration = int(v)
-		}
-		price := int64(0)
-		if v, ok := snap["price_kobo"].(float64); ok {
-			price = int64(v)
-		}
-		snap["renewed_from"] = d.id.String()
-		newSnap, _ := json.Marshal(snap)
-		newID := uuid.New()
-		username := radiuswriter.LoginUsername(d.svcType, "", "", newID)
-		if username == "" {
-			continue
-		}
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			return renewed, err
-		}
-		// Fund first: row-locked balance check + ledger entry (idempotent per
-		// source entitlement — the NOT EXISTS guard above prevents double runs,
-		// and the txn idempotency key backstops worker races).
-		if price > 0 {
-			tag, err := tx.Exec(ctx, `
-				UPDATE customers SET balance_kobo = balance_kobo - $3, updated_at = NOW()
-				WHERE id = $1 AND org_id = $2 AND balance_kobo >= $3
-			`, d.custID, d.orgID, price)
-			if err != nil {
-				tx.Rollback(ctx)
-				return renewed, err
-			}
-			if tag.RowsAffected() == 0 {
-				tx.Rollback(ctx)
-				s.notifyRenewFailed(ctx, d, price)
-				continue
-			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO customer_wallet_txns (org_id, customer_id, delta_kobo, kind, idempotency_key, note)
-				VALUES ($1,$2,$3,'renewal',$4,'auto-renewal')
-				ON CONFLICT (idempotency_key) DO NOTHING
-			`, d.orgID, d.custID, -price, "renewal:"+d.id.String()); err != nil {
-				tx.Rollback(ctx)
-				return renewed, err
-			}
-		}
-		err = tx.QueryRow(ctx, `
-			INSERT INTO entitlements (
-				org_id, router_id, site_id, service_type, source, source_id, customer_id,
-				package_snapshot, starts_at, expires_at, bytes_limit, status, phone, radius_username
-			)
-			VALUES ($1,$2,$3,$4,'auto_renew',$5,$6,$7::jsonb,NOW(),NOW() + make_interval(secs => $8),
-			        (SELECT bytes_limit FROM entitlements WHERE id = $5), 'pending_fulfillment', $9, $10)
-			RETURNING id
-		`, d.orgID, d.routerID, d.siteID, d.svcType, d.id, d.custID, string(newSnap), duration, nullablePhone(d.phone), username).Scan(&newID)
-		if err != nil {
-			tx.Rollback(ctx)
-			return renewed, err
-		}
-		payload, _ := json.Marshal(map[string]string{"entitlement_id": newID.String()})
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
-			VALUES ($1,'entitlement',$2,'provision',$3)
-		`, d.orgID, newID, payload); err != nil {
-			tx.Rollback(ctx)
-			return renewed, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return renewed, err
-		}
-		renewed++
+	var snap map[string]any
+	if err := json.Unmarshal(d.snapRaw, &snap); err != nil {
+		return false, nil
 	}
-	return renewed, nil
+	price, ok := RenewalPriceKobo(snap)
+	if !ok {
+		slog.Warn("auto-renew skipped: snapshot has no price", "entitlement", d.id, "component", "retention")
+		return false, nil
+	}
+	duration := 3600
+	if v, ok := snap["duration_sec"].(float64); ok && v > 0 {
+		duration = int(v)
+	}
+	snap["renewed_from"] = d.id.String()
+	newSnap, _ := json.Marshal(snap)
+	newID := uuid.New()
+	username := radiuswriter.LoginUsername(d.svcType, "", "", newID)
+	if username == "" {
+		return false, nil
+	}
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE customers SET balance_kobo = balance_kobo - $3, updated_at = NOW()
+		WHERE id = $1 AND org_id = $2 AND balance_kobo >= $3
+	`, d.custID, d.orgID, price)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		s.notifyRenewFailed(ctx, d, price)
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO customer_wallet_txns (org_id, customer_id, delta_kobo, kind, idempotency_key, note)
+		VALUES ($1,$2,$3,'renewal',$4,'auto-renewal')
+	`, d.orgID, d.custID, -price, "renewal:"+d.id.String()); err != nil {
+		if strings.Contains(err.Error(), "duplicate") || strings.Contains(err.Error(), "unique") {
+			return false, nil
+		}
+		return false, err
+	}
+	err = tx.QueryRow(ctx, `
+		INSERT INTO entitlements (
+			org_id, router_id, site_id, service_type, source, source_id, customer_id,
+			package_snapshot, starts_at, expires_at, bytes_limit, status, phone, radius_username
+		)
+		VALUES ($1,$2,$3,$4,'auto_renew',$5,$6,$7::jsonb,NOW(),NOW() + make_interval(secs => $8),
+		        (SELECT bytes_limit FROM entitlements WHERE id = $5), 'pending_fulfillment', $9, $10)
+		RETURNING id
+	`, d.orgID, d.routerID, d.siteID, d.svcType, d.id, d.custID, string(newSnap), duration, nullablePhone(d.phone), username).Scan(&newID)
+	if err != nil {
+		if strings.Contains(err.Error(), "duplicate") || strings.Contains(err.Error(), "unique") {
+			return false, nil
+		}
+		return false, err
+	}
+	payload, _ := json.Marshal(map[string]string{"entitlement_id": newID.String()})
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
+		VALUES ($1,'entitlement',$2,'provision',$3)
+	`, d.orgID, newID, payload); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Service) notifyRenewFailed(ctx context.Context, d struct {

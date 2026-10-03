@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/salanium/syntropy/services/api/internal/agents"
 	"github.com/salanium/syntropy/services/api/internal/comms"
 	"github.com/salanium/syntropy/services/api/internal/compensation"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
@@ -24,9 +25,11 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/paystack"
 	"github.com/salanium/syntropy/services/api/internal/platform/config"
 	"github.com/salanium/syntropy/services/api/internal/platform/db"
+	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/retention"
 	"github.com/salanium/syntropy/services/api/internal/socket"
+	"github.com/salanium/syntropy/services/api/internal/voucherhash"
 )
 
 func main() {
@@ -54,11 +57,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	// AAA-04 (D4): same per-org pepper derivation the API uses, so both processes
+	// hash a code to the same digest.
+	codeHasher, err := voucherhash.New(cfg.KMSMasterKey)
+	if err != nil {
+		slog.Error("voucher code hasher", "error", err)
+		os.Exit(1)
+	}
+
 	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
 	hub := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
+	comp := compensation.NewService(pool)
 	fleetSvc := fleet.NewService(pool, kmsProvider, hub, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).
 		WithWGSubnet(cfg.WGSubnet).
-		WithRadiusSecret(cfg.RadiusSecret)
+		WithRadiusSecret(cfg.RadiusSecret).
+		WithOutageGaps(comp)
 	cm := comms.NewService(pool, kmsProvider, cfg.CommsMock)
 	gr := grace.NewService(pool)
 	credSvc := credentials.NewService(pool, kmsProvider, cfg.PublicAPIBase)
@@ -71,9 +84,32 @@ func main() {
 	}
 	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase).WithGateways(gwReg)
 	runner := outbox.NewRunner(pool, prov, hub, cm, gr).WithFleet(fleetSvc).WithPayments(paySvc).WithRadiusSecret(cfg.RadiusSecret).
-		WithCompensation(compensation.NewService(pool)).
+		WithCompensation(comp).
 		WithRetention(retention.NewService(pool, cm))
+	if path := os.Getenv("SYNTROPY_FCM_CREDENTIALS_FILE"); path != "" {
+		fcm, err := push.NewFCM(ctx, path)
+		if err != nil {
+			slog.Error("fcm", "error", err)
+			os.Exit(1)
+		}
+		runner = runner.WithPush(push.NewService(pool), fcm)
+	}
 	go serveWorkerHealth(cfg.WorkerHealthAddr)
+
+	// AAA-04 (D4): rewrite pre-keyed voucher digests in the background, so a
+	// backlog never delays the outbox runner. Idempotent, and rows it cannot open
+	// are left for the redeem path rather than retried forever.
+	go func() {
+		agentSvc := agents.NewService(pool, nil).WithKMS(kmsProvider).WithCodeHasher(codeHasher)
+		n, err := agentSvc.BackfillKeyedHashes(ctx)
+		if n > 0 {
+			slog.Info("voucher code backfill", "converted", n)
+		}
+		if err != nil {
+			slog.Warn("voucher code backfill", "error", err, "converted", n)
+		}
+	}()
+
 	slog.Info("syntropy worker started", "component", "worker", "hub", cfg.HubAgentBaseURL != "", "comms_mock", cfg.CommsMock)
 	runner.Run(ctx)
 	slog.Info("worker stopped")

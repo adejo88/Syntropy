@@ -37,6 +37,7 @@ type LiveSession struct {
 	BytesLimit     *int64     `json:"bytes_limit,omitempty"`
 	RouterName     *string    `json:"router_name,omitempty"`
 	SiteName       *string    `json:"site_name,omitempty"`
+	SiteID         *uuid.UUID `json:"site_id,omitempty"`
 	SessionTimeSec *int64     `json:"session_time_sec,omitempty"`
 	InputOctets    *int64     `json:"input_octets,omitempty"`
 	OutputOctets   *int64     `json:"output_octets,omitempty"`
@@ -74,6 +75,7 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 			e.bytes_limit,
 			r.name,
 			si.name,
+			si.id,
 			ra.acctsessiontime,
 			ra.acctinputoctets,
 			ra.acctoutputoctets,
@@ -125,6 +127,7 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 			&ls.BytesLimit,
 			&ls.RouterName,
 			&ls.SiteName,
+			&ls.SiteID,
 			&ls.SessionTimeSec,
 			&ls.InputOctets,
 			&ls.OutputOctets,
@@ -165,7 +168,7 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 		       ra.callingstationid, ra.framedipaddress::text, sb.nas_identifier, ra.acctsessionid,
 		       e.phone, e.service_type, e.source, e.status, e.expires_at,
 		       COALESCE(ra.acctinputoctets,0)+COALESCE(ra.acctoutputoctets,0),
-		       e.bytes_limit, r.name, si.name,
+		       e.bytes_limit, r.name, si.name, si.id,
 		       ra.acctsessiontime, ra.acctinputoctets, ra.acctoutputoctets, ra.acctstarttime
 		FROM radacct ra
 		JOIN session_bindings sb ON sb.radius_username = ra.username
@@ -187,7 +190,7 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 			&ls.EntitlementID, &ls.RadiusUsername, &pkg,
 			&ls.MacAddress, &ls.FramedIP, &ls.NasIdentifier, &ls.AcctSessionID,
 			&ls.Phone, &ls.ServiceType, &ls.Source, &ls.Status, &ls.ExpiresAt,
-			&ls.BytesUsed, &ls.BytesLimit, &ls.RouterName, &ls.SiteName,
+			&ls.BytesUsed, &ls.BytesLimit, &ls.RouterName, &ls.SiteName, &ls.SiteID,
 			&ls.SessionTimeSec, &ls.InputOctets, &ls.OutputOctets, &ls.AcctStartTime,
 		); err != nil {
 			continue

@@ -18,6 +18,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/agents"
 	"github.com/salanium/syntropy/services/api/internal/audit"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/compensation"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/customers"
 	"github.com/salanium/syntropy/services/api/internal/docsapi"
@@ -39,6 +40,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/portal"
+	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiusops"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
@@ -47,6 +49,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/seed"
 	"github.com/salanium/syntropy/services/api/internal/sessions"
 	"github.com/salanium/syntropy/services/api/internal/socket"
+	"github.com/salanium/syntropy/services/api/internal/voucherhash"
 	"github.com/salanium/syntropy/services/api/internal/webhooks"
 	"github.com/salanium/syntropy/services/api/migrations"
 )
@@ -78,6 +81,14 @@ func main() {
 	kmsProvider, err := kms.NewLocalProvider(cfg.KMSMasterKey, cfg.KMSKeyID, cfg.KMSKeyVersion)
 	if err != nil {
 		slog.Error("kms", "error", err)
+		os.Exit(1)
+	}
+
+	// AAA-04 (D4): voucher codes are hashed under a per-org pepper derived from the
+	// same master key, so a table dump is no longer an offline guessing contest.
+	codeHasher, err := voucherhash.New(cfg.KMSMasterKey)
+	if err != nil {
+		slog.Error("voucher code hasher", "error", err)
 		os.Exit(1)
 	}
 
@@ -119,7 +130,8 @@ func main() {
 		WithRadiusPorts(cfg.RadiusAuthPort, cfg.RadiusAcctPort).
 		WithBootstrapEnvFallback(cfg.BootstrapAllowEnvFallback).
 		WithWGSubnet(cfg.WGSubnet).
-		WithRadiusSecret(cfg.RadiusSecret)
+		WithRadiusSecret(cfg.RadiusSecret).
+		WithOutageGaps(compensation.NewService(pool))
 	if err := fleetSvc.EnsurePlatformNAS(ctx); err != nil {
 		slog.Error("seed platform NAS catch-all", "error", err)
 		os.Exit(1)
@@ -136,7 +148,7 @@ func main() {
 	graceSvc := grace.NewService(pool)
 	restoreSvc := restore.NewService(pool)
 	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
-	agentSvc := agents.NewService(pool, tokenSvc).WithKMS(kmsProvider).WithProvisioner(prov).WithRestore(restoreSvc)
+	agentSvc := agents.NewService(pool, tokenSvc).WithKMS(kmsProvider).WithCodeHasher(codeHasher).WithProvisioner(prov).WithRestore(restoreSvc)
 	paySvc = paySvc.WithVouchers(agentSvc)
 	custSvc := customers.NewService(pool)
 	paySvc = paySvc.WithCustomers(custSvc)
@@ -150,7 +162,7 @@ func main() {
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
 	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc).WithPool(pool)
-	captiveH := portal.NewCaptiveHandler(fleetSvc, pkgSvc, portal.NewPGSessions(pool), cfg.PublicPortalBase)
+	captiveH := portal.NewCaptiveHandler(fleetSvc, pkgSvc, portal.NewPGSessions(pool, codeHasher), cfg.PublicPortalBase)
 	whH := webhooks.NewHandler(pool, paySvc, credSvc).WithGateways(gwReg)
 	payAdminH := payments.NewAdminHandler(paySvc)
 	auditH := audit.NewHandler(pool)
@@ -160,6 +172,7 @@ func main() {
 	sessionH := sessions.NewHandler(sessionSvc)
 	entH := entitlements.NewHandler(entSvc)
 	custH := customers.NewHandler(custSvc)
+	pushH := push.NewHandler(push.NewService(pool))
 	radiusOpsH := radiusops.NewHandler(radiusOpsSvc)
 	healthH := health.NewHandler(pool)
 	docsH := docsapi.NewHandler()
@@ -203,6 +216,8 @@ func main() {
 		r.Post("/portal/intents", portalH.CreateIntent)
 		r.Get("/portal/intents/{intentId}", portalH.GetIntent)
 		r.Post("/portal/intents/{intentId}/confirm", portalH.ConfirmIntent)
+		r.Post("/portal/intents/{intentId}/recover", portalH.RecoverIntent)
+		r.Post("/portal/{routerSlug}/recover", portalH.RecoverRouter)
 		r.Post("/portal/intents/{intentId}/grace", portalH.StartGrace)
 		r.Post("/portal/restore", portalH.Restore)
 		r.Post("/portal/restore/rotate", portalH.RestoreRotate)
@@ -224,7 +239,7 @@ func main() {
 				proof = strings.TrimSpace(req.URL.Query().Get("proof_code"))
 			}
 			if proof != "" {
-				if !radiuswriter.VoucherProofOK(req.Context(), pool, id, proof) {
+				if !radiuswriter.VoucherProofOK(req.Context(), pool, codeHasher, id, proof) {
 					httpx.WriteError(w, http.StatusUnauthorized, "PROOF_INVALID", "Could not restore that session.")
 					return
 				}
@@ -353,6 +368,8 @@ func main() {
 			r.Post("/auth/switch-org", orgH.SwitchOrg)
 
 			r.Get("/orgs/me", orgH.GetMe)
+			r.Post("/me/devices", pushH.Register)
+			r.Delete("/me/devices/{id}", pushH.Delete)
 			r.Patch("/orgs/me", orgH.PatchMe)
 			r.Post("/orgs/me/privacy/erase", orgH.EraseSubject)
 			r.Get("/orgs/me/network-profile", onboardH.GetNetworkProfile)

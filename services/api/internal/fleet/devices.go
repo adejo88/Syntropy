@@ -99,7 +99,8 @@ func (s *Service) RegisterDevice(ctx context.Context, orgID, routerID uuid.UUID,
 		err = s.pool.QueryRow(ctx, `
 			SELECT id, name, jsonb_build_object(
 				'name', name, 'service_type', service_type, 'duration_sec', duration_sec,
-				'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users
+				'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users,
+				'fup_rate_limit', fup_rate_limit, 'fup_threshold_bytes', fup_threshold_bytes
 			) FROM packages WHERE id = $1 AND org_id = $2
 		`, pid, orgID).Scan(&scannedID, &pkgName, &snap)
 		pkgID = &scannedID

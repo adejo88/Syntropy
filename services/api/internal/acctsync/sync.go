@@ -3,10 +3,12 @@ package acctsync
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
 // QuotaExhausted is true when a finite byte cap has been reached or exceeded.
@@ -14,41 +16,122 @@ func QuotaExhausted(used int64, limit *int64) bool {
 	return limit != nil && *limit > 0 && used >= *limit
 }
 
-// Sync folds radacct octet counters into entitlements.bytes_used and enqueues
-// Disconnect-Request when a data cap is exhausted.
-//
-// The aggregate is windowed to open/recent sessions: closed radacct history is
-// already folded into bytes_used by earlier runs (or provisioning), so joining
-// the full table would rescan the largest table in the system every tick.
+// Sync folds stopped radacct rows into entitlements.bytes_closed once, then sets
+// bytes_used to that high-water total plus octets of sessions that are still open.
+// A stopped session that ages out of any window stays in bytes_closed.
+// It also rewrites Session-Timeout to the seconds still left, slows a session
+// that has crossed its fair-use threshold, and disconnects an exhausted cap.
 func Sync(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := foldStopped(ctx, pool); err != nil {
+		return err
+	}
+	if err := refreshOpenUsage(ctx, pool); err != nil {
+		return err
+	}
+	return enforceActive(ctx, pool)
+}
+
+// foldStopped adds each stopped radacct row to bytes_closed a single time.
+func foldStopped(ctx context.Context, pool *pgxpool.Pool) error {
+	const q = `
+		WITH picked AS (
+			SELECT ra.radacctid,
+			       COALESCE(ra.acctinputoctets, 0) + COALESCE(ra.acctoutputoctets, 0) AS octets,
+			       e.id AS entitlement_id
+			FROM radacct ra
+			JOIN entitlements e ON e.radius_username = ra.username
+			WHERE ra.acctstoptime IS NOT NULL
+			  AND ra.usage_folded_at IS NULL
+			ORDER BY ra.radacctid
+			LIMIT 500
+			FOR UPDATE OF ra SKIP LOCKED
+		),
+		folded AS (
+			UPDATE entitlements e
+			SET bytes_closed = e.bytes_closed + p.octets,
+			    updated_at = NOW()
+			FROM (
+				SELECT entitlement_id, SUM(octets)::bigint AS octets
+				FROM picked
+				GROUP BY entitlement_id
+			) p
+			WHERE e.id = p.entitlement_id
+			RETURNING e.id
+		)
+		UPDATE radacct ra
+		SET usage_folded_at = NOW()
+		FROM picked
+		WHERE ra.radacctid = picked.radacctid
+	`
+	for i := 0; i < 20; i++ {
+		tag, err := pool.Exec(ctx, q)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+	}
+	return nil
+}
+
+// refreshOpenUsage sets bytes_used = bytes_closed + octets of still-open sessions.
+func refreshOpenUsage(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `
+		UPDATE entitlements e
+		SET bytes_used = e.bytes_closed + COALESCE(live.octets, 0),
+		    updated_at = NOW()
+		FROM session_bindings sb
+		LEFT JOIN LATERAL (
+			SELECT SUM(COALESCE(acctinputoctets, 0) + COALESCE(acctoutputoctets, 0)) AS octets
+			FROM radacct
+			WHERE username = sb.radius_username
+			  AND acctstoptime IS NULL
+		) live ON true
+		WHERE e.id = sb.entitlement_id
+		  AND e.status = 'active'
+		  AND e.bytes_used IS DISTINCT FROM (e.bytes_closed + COALESCE(live.octets, 0))
+	`)
+	return err
+}
+
+func enforceActive(ctx context.Context, pool *pgxpool.Pool) error {
 	rows, err := pool.Query(ctx, `
-		SELECT sb.entitlement_id, sb.radius_username,
-		       COALESCE(SUM(ra.acctinputoctets),0) + COALESCE(SUM(ra.acctoutputoctets),0) AS bytes,
-		       MAX(ra.acctsessionid) FILTER (WHERE ra.acctstoptime IS NULL) AS sess
+		SELECT e.id, e.org_id, sb.radius_username, e.bytes_used, e.bytes_limit, e.expires_at,
+		       COALESCE(e.package_snapshot->>'rate_limit', ''),
+		       COALESCE(e.package_snapshot->>'fup_rate_limit', ''),
+		       COALESCE(e.package_snapshot->>'fup_threshold_bytes', ''),
+		       MAX(ra.acctsessionid) FILTER (WHERE ra.acctstoptime IS NULL) AS sess,
+		       st.value, rl.value
 		FROM session_bindings sb
 		JOIN entitlements e ON e.id = sb.entitlement_id AND e.status = 'active'
-		LEFT JOIN radacct ra
-		       ON ra.username = sb.radius_username
-		      AND (ra.acctstoptime IS NULL OR ra.acctstoptime > NOW() - interval '24 hours')
-		GROUP BY sb.entitlement_id, sb.radius_username
+		LEFT JOIN radacct ra ON ra.username = sb.radius_username
+		LEFT JOIN radreply st ON st.username = sb.radius_username AND st.attribute = 'Session-Timeout'
+		LEFT JOIN radreply rl ON rl.username = sb.radius_username AND rl.attribute = 'Mikrotik-Rate-Limit'
+		GROUP BY e.id, e.org_id, sb.radius_username, e.bytes_used, e.bytes_limit, e.expires_at,
+		         e.package_snapshot, st.value, rl.value
 	`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	now := time.Now().UTC()
 	for rows.Next() {
-		var entID uuid.UUID
-		var user string
-		var bytes int64
-		var sess *string
-		if err := rows.Scan(&entID, &user, &bytes, &sess); err != nil {
+		var (
+			entID, orgID uuid.UUID
+			user         string
+			bytes        int64
+			limit        *int64
+			expires      time.Time
+			planRate     string
+			fupRate      string
+			fupRaw       string
+			sess         *string
+			storedTO     *string
+			storedRate   *string
+		)
+		if err := rows.Scan(&entID, &orgID, &user, &bytes, &limit, &expires, &planRate, &fupRate, &fupRaw, &sess, &storedTO, &storedRate); err != nil {
 			return err
-		}
-		// Skip no-op writes: an unconditional UPDATE per binding every 30s
-		// churns WAL and autovacuum for zero information.
-		tag, _ := pool.Exec(ctx, `UPDATE entitlements SET bytes_used = $2, updated_at = NOW() WHERE id = $1 AND bytes_used IS DISTINCT FROM $2`, entID, bytes)
-		if tag.RowsAffected() == 0 && sess == nil {
-			continue
 		}
 		if sess != nil {
 			_, _ = pool.Exec(ctx, `UPDATE session_bindings SET acct_session_id = $2, updated_at = NOW() WHERE entitlement_id = $1 AND acct_session_id IS DISTINCT FROM $2`, entID, *sess)
@@ -66,15 +149,11 @@ func Sync(ctx context.Context, pool *pgxpool.Pool) error {
 				  AND btrim(ra.callingstationid) <> ''
 			`, entID)
 		}
-		var limit *int64
-		_ = pool.QueryRow(ctx, `SELECT bytes_limit FROM entitlements WHERE id = $1`, entID).Scan(&limit)
 		if QuotaExhausted(bytes, limit) {
 			payload, _ := json.Marshal(map[string]string{
 				"entitlement_id": entID.String(),
 				"reason":         "data_exhausted",
 			})
-			var orgID uuid.UUID
-			_ = pool.QueryRow(ctx, `SELECT org_id FROM entitlements WHERE id = $1`, entID).Scan(&orgID)
 			_, _ = pool.Exec(ctx, `
 				INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
 				VALUES ($1, 'entitlement', $2, 'coa_disconnect', $3)
@@ -84,9 +163,68 @@ func Sync(ctx context.Context, pool *pgxpool.Pool) error {
 				_, _ = pool.Exec(ctx, `DELETE FROM radcheck WHERE username = $1`, user)
 				_, _ = pool.Exec(ctx, `DELETE FROM radreply WHERE username = $1`, user)
 			}
+			continue
+		}
+		if user == "" {
+			continue
+		}
+		pushTimeout, pushRate := refreshReplyLimits(ctx, pool, user, expires, now, bytes, planRate, fupRate, fupRaw, storedTO, storedRate)
+		if pushTimeout != "" || pushRate != "" {
+			payload, _ := json.Marshal(map[string]string{
+				"entitlement_id":  entID.String(),
+				"reason":          "session_refresh",
+				"session_timeout": pushTimeout,
+				"rate_limit":      pushRate,
+			})
+			_, _ = pool.Exec(ctx, `
+				INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
+				VALUES ($1, 'entitlement', $2, 'upgrade', $3)
+			`, orgID, entID, payload)
 		}
 	}
 	return rows.Err()
+}
+
+// refreshReplyLimits writes the seconds still left and the fair-use rate into radreply.
+// It returns the values that must be pushed to a live session. A matching stored
+// value returns empty so the next sync does not send another CoA.
+func refreshReplyLimits(ctx context.Context, pool *pgxpool.Pool, user string, expires, now time.Time, used int64, planRate, fupRate, fupRaw string, storedTO, storedRate *string) (pushTimeout, pushRate string) {
+	remain := radiuswriter.RemainingSeconds(expires, now)
+	if remain > 0 {
+		want := strconv.Itoa(remain)
+		have := ""
+		if storedTO != nil {
+			have = *storedTO
+		}
+		if have != want {
+			_, _ = pool.Exec(ctx, `UPDATE radreply SET value = $2 WHERE username = $1 AND attribute = 'Session-Timeout'`, user, want)
+			stored := 0
+			if n, err := strconv.Atoi(have); err == nil {
+				stored = n
+			}
+			if s, ok := ShouldPushTimeout(stored, remain); ok {
+				pushTimeout = s
+			}
+		}
+	}
+	var threshold *int64
+	if n, err := strconv.ParseInt(fupRaw, 10, 64); err == nil && n > 0 {
+		threshold = &n
+	}
+	wantRate := radiuswriter.FUPRate(planRate, fupRate, used, threshold)
+	haveRate := ""
+	if storedRate != nil {
+		haveRate = *storedRate
+	}
+	fupOn := threshold != nil && used >= *threshold && fupRate != ""
+	if fupOn && haveRate != wantRate {
+		tag, _ := pool.Exec(ctx, `UPDATE radreply SET value = $2 WHERE username = $1 AND attribute = 'Mikrotik-Rate-Limit'`, user, wantRate)
+		if tag.RowsAffected() == 0 {
+			_, _ = pool.Exec(ctx, `INSERT INTO radreply (username, attribute, op, value) VALUES ($1,'Mikrotik-Rate-Limit','=',$2)`, user, wantRate)
+		}
+		pushRate = wantRate
+	}
+	return pushTimeout, pushRate
 }
 
 // CloseStale closes open radacct rows with no interim for staleAfter so

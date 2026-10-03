@@ -3,7 +3,6 @@ package radiuswriter
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/voucherhash"
 )
 
 // SocketProvisioner is optional RouterOS socket-mode provisioner.
@@ -134,17 +134,25 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 	_, _ = tx.Exec(ctx, `UPDATE entitlements SET radius_username = $2 WHERE id = $1`, entitlementID, username)
 
 	var password string
-	if source == "voucher" {
-		if code, ok := snapshotVoucherCode(snap); ok {
-			password = code
-		}
-	}
 	// HP-17: registered devices authenticate by MAC — the shared per-router
 	// MAC-auth password is stored in the entitlement snapshot at registration.
 	if source == "device" {
 		if pw, ok := snapshotDevicePassword(snap); ok {
 			password = pw
 		}
+	}
+	// AAA-03 (D3): the printed voucher code redeems a package; it is never the
+	// AAA secret. A voucher entitlement gets the same random password as every
+	// other source. Reuse what this username already has in radcheck so that a
+	// re-provision (renewal, upgrade, radcheck wiped) cannot rotate credentials
+	// the customer was already shown -- the code used to make that rotation
+	// harmless by construction, and losing it means we have to be deliberate.
+	if password == "" {
+		var existing string
+		_ = tx.QueryRow(ctx, `
+			SELECT value FROM radcheck WHERE username = $1 AND attribute = 'Cleartext-Password' LIMIT 1
+		`, username).Scan(&existing)
+		password = existing
 	}
 	if password == "" {
 		password, err = randomPassword(16)
@@ -368,20 +376,35 @@ func (p *Provisioner) RevealCredentials(ctx context.Context, entitlementID uuid.
 }
 
 // VoucherProofOK is true when the submitted code hashes to the voucher bound to this entitlement.
-func VoucherProofOK(ctx context.Context, pool *pgxpool.Pool, entitlementID uuid.UUID, raw string) bool {
+//
+// codes is the per-org keyed hasher (AAA-04 / D4). Both digest forms are
+// matched because rows issued before the migration still hold a bare sha256.
+func VoucherProofOK(ctx context.Context, pool *pgxpool.Pool, codes *voucherhash.Hasher, entitlementID uuid.UUID, raw string) bool {
 	code := NormalizeVoucherCode(raw)
 	if code == "" || pool == nil {
 		return false
 	}
-	sum := sha256.Sum256([]byte(code))
+	var orgID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT org_id FROM entitlements WHERE id = $1`, entitlementID).Scan(&orgID); err != nil {
+		return false
+	}
+	keyed := voucherhash.LegacyHash(code)
+	if codes != nil {
+		h, err := codes.CodeHash(orgID, code)
+		if err != nil {
+			return false
+		}
+		keyed = h
+	}
 	var n int
 	err := pool.QueryRow(ctx, `
 		SELECT 1 FROM vouchers v
 		JOIN entitlements e ON e.id = v.redeemed_entitlement_id
-		WHERE v.redeemed_entitlement_id = $1 AND v.code_hash = $2
+		WHERE v.redeemed_entitlement_id = $1 AND v.org_id = $2
+		  AND v.code_hash IN ($3, $4)
 		  AND e.status IN ('active','grace') AND e.expires_at > NOW()
 		LIMIT 1
-	`, entitlementID, sum[:]).Scan(&n)
+	`, entitlementID, orgID, keyed, voucherhash.LegacyHash(code)).Scan(&n)
 	return err == nil && n == 1
 }
 
@@ -398,19 +421,6 @@ func snapshotDevicePassword(snap json.RawMessage) (string, bool) {
 		return "", false
 	}
 	return raw, true
-}
-
-func snapshotVoucherCode(snap json.RawMessage) (string, bool) {
-	var m map[string]any
-	if json.Unmarshal(snap, &m) != nil {
-		return "", false
-	}
-	raw, _ := m["voucher_code"].(string)
-	code := GroupVoucherCode(raw)
-	if code == "" {
-		return "", false
-	}
-	return code, true
 }
 
 func randomPassword(n int) (string, error) {

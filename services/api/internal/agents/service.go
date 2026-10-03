@@ -3,7 +3,6 @@ package agents
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+	"github.com/salanium/syntropy/services/api/internal/voucherhash"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -43,6 +43,7 @@ type Service struct {
 	pool      *pgxpool.Pool
 	tokens    *auth.TokenService
 	kms       kms.Provider
+	codes     *voucherhash.Hasher
 	provision *radiuswriter.Provisioner
 	restore   restoreIssuer
 }
@@ -64,10 +65,25 @@ func (s *Service) WithProvisioner(p *radiuswriter.Provisioner) *Service {
 	return s
 }
 
+// WithCodeHasher enables per-org keyed voucher digests (AAA-04 / D4). Issuance
+// fails without it rather than quietly writing the old bare-sha256 form.
+func (s *Service) WithCodeHasher(h *voucherhash.Hasher) *Service {
+	s.codes = h
+	return s
+}
+
 // WithRestore attaches restore-token issuance for portal auto-retry after a CNA bounce.
 func (s *Service) WithRestore(r restoreIssuer) *Service {
 	s.restore = r
 	return s
+}
+
+// hashCode is the digest stored in vouchers.code_hash for a new voucher.
+func (s *Service) hashCode(orgID uuid.UUID, normCode string) ([]byte, error) {
+	if s.codes == nil {
+		return nil, errors.New("agents: voucher code hasher not configured")
+	}
+	return s.codes.CodeHash(orgID, normCode)
 }
 
 // Agent is org reseller identity.
@@ -286,8 +302,9 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 	err = tx.QueryRow(ctx, `
 		SELECT name, price_kobo, active, jsonb_build_object(
 			'id', id, 'name', name, 'service_type', service_type,
-			'price_kobo', price_kobo, 'duration_sec', duration_sec,
-			'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users
+			'price_kobo', price_kobo, 'list_price_kobo', price_kobo, 'duration_sec', duration_sec,
+			'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users,
+			'fup_rate_limit', fup_rate_limit, 'fup_threshold_bytes', fup_threshold_bytes
 		) FROM packages WHERE id=$1 AND org_id=$2
 	`, packageID, orgID).Scan(&name, &pkgPrice, &pkgActive, &snap)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -378,7 +395,10 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 		}
 		norm := radiuswriter.NormalizeVoucherCode(code)
 		grouped := radiuswriter.GroupVoucherCode(norm)
-		sum := sha256.Sum256([]byte(norm))
+		sum, err := s.hashCode(orgID, norm)
+		if err != nil {
+			return uuid.Nil, nil, err
+		}
 		hint := CodeHint(grouped)
 		var id uuid.UUID
 		var env kms.Envelope
@@ -390,12 +410,12 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 		}
 		err = tx.QueryRow(ctx, `
 			INSERT INTO vouchers (
-				org_id, code_hash, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at,
+				org_id, code_hash, code_hash_keyed, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at,
 				code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version
 			)
-			VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + interval '90 days', $8,$9,$10,$11)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8, NOW() + interval '90 days', $9,$10,$11,$12)
 			RETURNING id
-		`, orgID, sum[:], hint, snap, unitPrice, agentID, batchID,
+		`, orgID, sum, true, hint, snap, unitPrice, agentID, batchID,
 			nullBytes(env.Ciphertext), nullBytes(env.DEKWrapped), nullStr(env.KeyID), nullInt(env.KeyVersion),
 		).Scan(&id)
 		if err != nil {
@@ -404,7 +424,7 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 				INSERT INTO vouchers (org_id, code_hash, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at)
 				VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + interval '90 days')
 				RETURNING id
-			`, orgID, sum[:], hint, snap, unitPrice, agentID, batchID).Scan(&id)
+			`, orgID, sum, hint, snap, unitPrice, agentID, batchID).Scan(&id)
 			if err != nil {
 				return uuid.Nil, nil, err
 			}
@@ -551,9 +571,9 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	if code == "" || routerSlug == "" {
 		return out, ErrInvalidInput
 	}
-	sum := sha256.Sum256([]byte(code))
 	grouped := radiuswriter.GroupVoucherCode(code)
-	out.Password = grouped
+	// AAA-03: the code is not the password, so out.Password stays empty here. It
+	// is filled from radcheck once provisioning has written the real secret.
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -561,40 +581,64 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	}
 	defer tx.Rollback(ctx)
 
-	var (
-		vID    uuid.UUID
-		orgID  uuid.UUID
-		status string
-		snap   json.RawMessage
-		price  int64
-	)
+	// D4: the digest is keyed by org, so the org has to be known before the code
+	// can be hashed. Resolving the router first also ends AAA-07's global lookup —
+	// a code from another org is now simply not found, instead of being read out
+	// of their row and then rejected.
+	var routerID, siteID, orgID uuid.UUID
 	err = tx.QueryRow(ctx, `
-		SELECT id, org_id, status, package_snapshot, price_kobo
-		FROM vouchers WHERE code_hash = $1
-		FOR UPDATE
-	`, sum[:]).Scan(&vID, &orgID, &status, &snap, &price)
+		SELECT id, site_id, org_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
+	`, routerSlug).Scan(&routerID, &siteID, &orgID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, ErrNotFound
 	}
 	if err != nil {
 		return out, err
+	}
+
+	keyed, err := s.hashCode(orgID, code)
+	if err != nil {
+		return out, err
+	}
+
+	var (
+		vID       uuid.UUID
+		status    string
+		snap      json.RawMessage
+		price     int64
+		keyedHash bool
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT id, status, package_snapshot, price_kobo, code_hash_keyed
+		FROM vouchers
+		WHERE org_id = $1 AND code_hash IN ($2, $3)
+		FOR UPDATE
+	`, orgID, keyed, voucherhash.LegacyHash(code)).Scan(&vID, &status, &snap, &price, &keyedHash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, ErrNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	if !keyedHash {
+		// Matched on the bare sha256, so this row predates D4. The plaintext is in
+		// hand exactly once per code, and this row holds a live entitlement, so
+		// rewrite it now rather than leaving it crackable in the next table dump.
+		// Rows that can never be seen again (spent, no KMS ciphertext) are the
+		// worker's BackfillKeyedHashes to handle.
+		if _, err := tx.Exec(ctx, `
+			UPDATE vouchers SET code_hash = $2, code_hash_keyed = true WHERE id = $1
+		`, vID, keyed); err != nil {
+			return out, err
+		}
 	}
 	if status != "unused" {
 		return s.resumeRedeemed(ctx, tx, vID, orgID, grouped, routerSlug, mac)
 	}
-
-	var routerID, siteID, rOrg uuid.UUID
-	err = tx.QueryRow(ctx, `
-		SELECT id, site_id, org_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
-	`, routerSlug).Scan(&routerID, &siteID, &rOrg)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return out, ErrNotFound
-	}
-	if err != nil {
+	if resumed, ok, err := s.resumeMatchingGrant(ctx, tx, vID, orgID, routerID, grouped, mac); err != nil {
 		return out, err
-	}
-	if rOrg != orgID {
-		return out, ErrForbidden
+	} else if ok {
+		return resumed, nil
 	}
 
 	var m map[string]any
@@ -681,11 +725,105 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 			return out, nil
 		}
 		out.Ready = true
+		out.Password = s.hotspotPassword(ctx, out.Username)
 		s.bindSessionMAC(ctx, out.EntitlementID, mac)
 		out.RestoreToken = s.issueRestore(ctx, out.EntitlementID)
 		return out, nil
 	}
 	return out, nil
+}
+
+// resumeMatchingGrant returns an existing grant for this voucher on this router
+// when the same device is reconnecting, without consuming another redemption.
+func (s *Service) resumeMatchingGrant(ctx context.Context, tx pgx.Tx, voucherID, orgID, routerID uuid.UUID, grouped, mac string) (RedeemResult, bool, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT e.id, e.status, e.expires_at, e.bytes_used, e.bytes_limit,
+		       COALESCE(sb.mac_address::text, ''), COALESCE(sb.radius_username, '')
+		FROM entitlements e
+		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+		WHERE e.source = 'voucher' AND e.source_id = $1 AND e.router_id = $2 AND e.org_id = $3
+		  AND e.status IN ('active', 'grace', 'pending_fulfillment')
+	`, voucherID, routerID, orgID)
+	if err != nil {
+		return RedeemResult{}, false, err
+	}
+	type loaded struct {
+		id       uuid.UUID
+		username string
+	}
+	var grants []VoucherGrant
+	byID := map[uuid.UUID]loaded{}
+	for rows.Next() {
+		var (
+			id       uuid.UUID
+			status   string
+			expires  time.Time
+			used     int64
+			limit    *int64
+			macRaw   string
+			username string
+		)
+		if err := rows.Scan(&id, &status, &expires, &used, &limit, &macRaw, &username); err != nil {
+			rows.Close()
+			return RedeemResult{}, false, err
+		}
+		valid := SessionStillValid(ResumeSnapshot{
+			Status: status, Source: "voucher", ExpiresAt: expires,
+			BytesUsed: used, BytesLimit: limit,
+		}, time.Now().UTC())
+		grants = append(grants, VoucherGrant{
+			ID: id, MAC: macRaw, Valid: valid, Pending: status == "pending_fulfillment",
+		})
+		byID[id] = loaded{id: id, username: username}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return RedeemResult{}, false, err
+	}
+	rows.Close()
+
+	id, ok := PickVoucherResume(grants, mac)
+	if !ok {
+		return RedeemResult{}, false, nil
+	}
+	hit := byID[id]
+	out := RedeemResult{EntitlementID: id, Restored: true}
+	if hit.username != "" {
+		out.Username = hit.username
+	} else {
+		out.Username = radiuswriter.LoginUsername("hotspot", "", grouped, id)
+	}
+	// AAA-03: hand back the secret provisioning stored, not the code that bought
+	// the session. A resume with no radcheck row is not Ready and reveals nothing.
+	var storedPw string
+	_ = tx.QueryRow(ctx, `
+		SELECT value FROM radcheck WHERE username = $1 AND attribute = 'Cleartext-Password' LIMIT 1
+	`, out.Username).Scan(&storedPw)
+	out.Password = storedPw
+	out.Ready = storedPw != ""
+	if err := tx.Commit(ctx); err != nil {
+		return RedeemResult{}, false, err
+	}
+	if out.Ready {
+		s.bindSessionMAC(ctx, out.EntitlementID, mac)
+	}
+	return out, true, nil
+}
+
+// hotspotPassword reads the AAA secret provisioning wrote for this username.
+// AAA-03: redeem responses carry this value, never the voucher code. Empty
+// means "not provisioned yet", which callers already treat as not Ready.
+func (s *Service) hotspotPassword(ctx context.Context, username string) string {
+	if s.pool == nil || username == "" {
+		return ""
+	}
+	var pw string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT value FROM radcheck WHERE username = $1 AND attribute = 'Cleartext-Password' LIMIT 1
+	`, username).Scan(&pw); err != nil {
+		return ""
+	}
+	return pw
 }
 
 func (s *Service) bindSessionMAC(ctx context.Context, entitlementID uuid.UUID, rawMAC string) {
@@ -712,7 +850,6 @@ func (s *Service) issueRestore(ctx context.Context, entitlementID uuid.UUID) str
 
 func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgID uuid.UUID, grouped, routerSlug, mac string) (RedeemResult, error) {
 	var out RedeemResult
-	out.Password = grouped
 	out.Restored = true
 
 	var (
@@ -724,15 +861,17 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		limit     *int64
 		entRouter *uuid.UUID
 		username  *string
+		boundMAC  *string
 	)
 	err := tx.QueryRow(ctx, `
-		SELECT e.id, e.status, e.source, e.expires_at, e.bytes_used, e.bytes_limit, e.router_id, sb.radius_username
+		SELECT e.id, e.status, e.source, e.expires_at, e.bytes_used, e.bytes_limit, e.router_id,
+		       sb.radius_username, sb.mac_address::text
 		FROM vouchers v
 		JOIN entitlements e ON e.id = v.redeemed_entitlement_id
 		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
 		WHERE v.id = $1 AND v.org_id = $2
 		FOR UPDATE OF e
-	`, voucherID, orgID).Scan(&entID, &status, &source, &expires, &used, &limit, &entRouter, &username)
+	`, voucherID, orgID).Scan(&entID, &status, &source, &expires, &used, &limit, &entRouter, &username, &boundMAC)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, ErrVoucherUsed
 	}
@@ -765,17 +904,32 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		return out, ErrSessionExpired
 	}
 
+	// AAA-03: this path used to re-bind whichever MAC presented the ticket, so a
+	// photographed or discarded spent code handed the remaining session to anyone.
+	// resumeMatchingGrant already refused that via PickVoucherResume; this is the
+	// same rule for the single-grant case. A request that carries no MAC neither
+	// claims nor loses the session -- recovery for a changed device is the restore
+	// flow, not presenting someone else's ticket.
+	var bound string
+	if boundMAC != nil {
+		bound = *boundMAC
+	}
+	if !MACBindingAllowsResume(bound, mac) {
+		return out, ErrForbidden
+	}
+
 	out.EntitlementID = entID
 	if username != nil && *username != "" {
 		out.Username = *username
 	} else {
 		out.Username = radiuswriter.LoginUsername("hotspot", "", grouped, entID)
 	}
-	var hasPwd bool
+	var storedPw string
 	_ = tx.QueryRow(ctx, `
-		SELECT true FROM radcheck WHERE username = $1 AND attribute = 'Cleartext-Password' LIMIT 1
-	`, out.Username).Scan(&hasPwd)
-	out.Ready = hasPwd
+		SELECT value FROM radcheck WHERE username = $1 AND attribute = 'Cleartext-Password' LIMIT 1
+	`, out.Username).Scan(&storedPw)
+	out.Password = storedPw
+	out.Ready = storedPw != ""
 	if err := tx.Commit(ctx); err != nil {
 		return out, err
 	}
@@ -867,7 +1021,10 @@ func (s *Service) InsertPaidVoucher(ctx context.Context, tx pgx.Tx, orgID, packa
 	}
 	norm := radiuswriter.NormalizeVoucherCode(code)
 	grouped := radiuswriter.GroupVoucherCode(norm)
-	sum := sha256.Sum256([]byte(norm))
+	sum, err := s.hashCode(orgID, norm)
+	if err != nil {
+		return VoucherIssued{}, uuid.Nil, err
+	}
 	hint := CodeHint(grouped)
 	var env kms.Envelope
 	if s.kms != nil {
@@ -879,11 +1036,11 @@ func (s *Service) InsertPaidVoucher(ctx context.Context, tx pgx.Tx, orgID, packa
 	var id uuid.UUID
 	err = tx.QueryRow(ctx, `
 		INSERT INTO vouchers (
-			org_id, code_hash, code_hint, package_snapshot, price_kobo, batch_id, expires_at,
+			org_id, code_hash, code_hash_keyed, code_hint, package_snapshot, price_kobo, batch_id, expires_at,
 			code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version
-		) VALUES ($1,$2,$3,$4,$5,$6, NOW() + interval '90 days', $7,$8,$9,$10)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + interval '90 days', $8,$9,$10,$11)
 		RETURNING id
-	`, orgID, sum[:], hint, snap, price, batchID,
+	`, orgID, sum, true, hint, snap, price, batchID,
 		nullBytes(env.Ciphertext), nullBytes(env.DEKWrapped), nullStr(env.KeyID), nullInt(env.KeyVersion),
 	).Scan(&id)
 	if err != nil {
@@ -904,7 +1061,6 @@ func randomCode(n int) (string, error) {
 	return string(b), nil
 }
 
-// HashCode for tests.
 // RevealUnusedCode returns the plaintext code if still unused and encrypted.
 func (s *Service) RevealUnusedCode(ctx context.Context, orgID, voucherID uuid.UUID) (hint, code string, err error) {
 	var status string
@@ -930,9 +1086,11 @@ func (s *Service) RevealUnusedCode(ctx context.Context, orgID, voucherID uuid.UU
 	return hint, string(plain), nil
 }
 
-func HashCode(code string) string {
-	sum := sha256.Sum256([]byte(radiuswriter.NormalizeVoucherCode(code)))
-	return hex.EncodeToString(sum[:])
+// LegacyHashCode is the pre-D4 bare hex digest of a normalised code. It exists
+// so tests and the fallback reader agree on exactly what unmigrated rows hold;
+// nothing writes it any more.
+func LegacyHashCode(code string) string {
+	return hex.EncodeToString(voucherhash.LegacyHash(radiuswriter.NormalizeVoucherCode(code)))
 }
 
 func nullBytes(b []byte) any {

@@ -125,7 +125,7 @@ func BuildAccessReplyAttrs(p AccessPolicy) [][2]string {
 	}
 	// Cap session timeout by absolute entitlement expiry (never re-grant past expiry).
 	if !p.ExpiresAt.IsZero() {
-		remain := int(time.Until(p.ExpiresAt).Seconds())
+		remain := RemainingSeconds(p.ExpiresAt, time.Now())
 		if remain < 1 {
 			remain = 1
 		}

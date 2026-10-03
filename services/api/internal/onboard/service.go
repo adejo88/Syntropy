@@ -439,8 +439,11 @@ func (s *Service) writeNetworkProfile(ctx context.Context, orgID uuid.UUID) (boo
 		radiusHost = host
 	}
 	pub := strings.TrimSpace(s.edge.WGHubPublicKey)
-	if pub == "LAB_HUB_PUBLIC_KEY" {
+	if pub == "LAB_HUB_PUBLIC_KEY" || pub == "HUB_PUBLIC_KEY_CONFIGURE_ME" {
 		pub = ""
+	}
+	if pub == "" {
+		pub = s.liveHubPublicKey(ctx)
 	}
 
 	_, err := s.pool.Exec(ctx, `
@@ -466,9 +469,36 @@ func (s *Service) writeNetworkProfile(ctx context.Context, orgID uuid.UUID) (boo
 		return false, "SYNTROPY_PUBLIC_HOST not set to public VPS address", nil
 	}
 	if pub == "" {
-		return false, "SYNTROPY_WG_HUB_PUBLIC_KEY empty — set from host WireGuard (already installed)", nil
+		return false, "hub public key is not ready yet — the WireGuard container has not published one", nil
 	}
 	return true, fmt.Sprintf("WG %s:%d · RADIUS %s · hub key present", wgHost, wgPort, radiusHost), nil
+}
+
+func (s *Service) liveHubPublicKey(ctx context.Context) string {
+	base := strings.TrimRight(strings.TrimSpace(s.edge.HubAgentURL), "/")
+	if base == "" || strings.TrimSpace(s.edge.HubAgentToken) == "" || s.httpCl == nil {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/internal/v1/wg/status", nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("X-Hub-Token", s.edge.HubAgentToken)
+	res, err := s.httpCl.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		return ""
+	}
+	var st struct {
+		PublicKey string `json:"public_key"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&st); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(st.PublicKey)
 }
 
 func (s *Service) checkHubAgent(ctx context.Context) error {

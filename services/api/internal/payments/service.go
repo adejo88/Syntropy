@@ -25,16 +25,31 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("not found")
-	ErrConflict      = errors.New("conflict")
-	ErrInvalidInput  = errors.New("invalid input")
-	ErrNoPaystack    = errors.New("paystack not configured")
-	ErrNoProvider    = errors.New("payment provider not configured")
-	ErrNotPaid       = errors.New("payment not confirmed by provider")
-	ErrPhoneRequired = errors.New("phone required")
-	ErrCheckout      = errors.New("checkout failed")
-	ErrBlocked       = errors.New("customer is blocked")
+	ErrNotFound         = errors.New("not found")
+	ErrConflict         = errors.New("conflict")
+	ErrInvalidInput     = errors.New("invalid input")
+	ErrNoPaystack       = errors.New("paystack not configured")
+	ErrNoProvider       = errors.New("payment provider not configured")
+	ErrNotPaid          = errors.New("payment not confirmed by provider")
+	ErrPhoneRequired    = errors.New("phone required")
+	ErrCheckout         = errors.New("checkout failed")
+	ErrBlocked          = errors.New("customer is blocked")
+	ErrRecoverDenied    = errors.New("recover denied")
+	ErrProvisionPending = errors.New("provision pending")
+	ErrSessionExpired   = errors.New("session expired")
+	ErrPromo            = errors.New("promo code is not valid")
 )
+
+// PaidLogin is a checkout-phone recovery of an already-paid session or voucher.
+type PaidLogin struct {
+	IntentID      uuid.UUID
+	EntitlementID uuid.UUID
+	Fulfillment   string
+	Username      string
+	Password      string
+	VoucherCode   string
+	VoucherHint   string
+}
 
 // Service creates payment intents and handles paid transitions.
 type Service struct {
@@ -86,6 +101,7 @@ type CreateIntentRequest struct {
 	Dst               string // post-login landing page carried through checkout
 	Fulfillment       string // session | voucher
 	IdempotencyKey    string
+	PromoCode         string
 }
 
 // IntentView is API response for intent create/poll.
@@ -233,13 +249,46 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 		return IntentView{}, ErrNoProvider
 	}
 
+	now := time.Now().UTC()
+	offer := PromoOffer{ExpiresAt: pkg.PromoExpiresAt, MaxRedemptions: pkg.PromoMaxRedemptions}
+	if pkg.PromoCode != nil {
+		offer.Code = *pkg.PromoCode
+	}
+	if pkg.PromoPercent != nil {
+		offer.Percent = *pkg.PromoPercent
+	}
+	if strings.TrimSpace(req.PromoCode) != "" {
+		if err := s.pool.QueryRow(ctx, `
+			SELECT COUNT(*) FROM payment_intents
+			WHERE org_id = $1 AND package_id = $2
+			  AND status IN ('fulfillment_pending', 'fulfilled')
+			  AND lower(COALESCE(package_snapshot->>'promo_code','')) = lower($3)
+		`, rt.OrgID, pkg.ID, offer.Code).Scan(&offer.PaidRedemptions); err != nil {
+			return IntentView{}, err
+		}
+	}
+	charged, promoApplied, err := ApplyPromo(pkg.PriceKobo, offer, req.PromoCode, now)
+	if err != nil {
+		return IntentView{}, err
+	}
+
 	snapMap := map[string]any{
 		"id": pkg.ID, "name": pkg.Name, "service_type": pkg.ServiceType,
-		"price_kobo": pkg.PriceKobo, "duration_sec": pkg.DurationSec,
+		"list_price_kobo": pkg.PriceKobo, "price_kobo": charged, "duration_sec": pkg.DurationSec,
 		"data_bytes": pkg.DataBytes, "rate_limit": pkg.RateLimit, "shared_users": pkg.SharedUsers,
 	}
 	if pkg.FramedPool != nil && *pkg.FramedPool != "" {
 		snapMap["framed_pool"] = *pkg.FramedPool
+	}
+	if pkg.FUPRateLimit != nil && strings.TrimSpace(*pkg.FUPRateLimit) != "" {
+		snapMap["fup_rate_limit"] = radiuswriter.NormalizeMikrotikRate(*pkg.FUPRateLimit)
+	}
+	if pkg.FUPThresholdBytes != nil && *pkg.FUPThresholdBytes > 0 {
+		snapMap["fup_threshold_bytes"] = *pkg.FUPThresholdBytes
+	}
+	if promoApplied {
+		snapMap["promo_code"] = strings.TrimSpace(offer.Code)
+		snapMap["promo_percent"] = offer.Percent
 	}
 	snap, _ := json.Marshal(snapMap)
 
@@ -273,11 +322,11 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	id := uuid.New()
 	ref := paystack.NewReference()
 	expires := time.Now().UTC().Add(time.Hour)
-	callback := IntentReturnURL(s.portal, req.RouterSlug, id, req.MacAddress, req.ClientIP, req.LinkLogin, req.Dst)
 	handoffRaw, handoffHash, herr := NewHandoffToken()
 	if herr != nil {
 		return IntentView{}, herr
 	}
+	callback := IntentReturnURL(s.portal, req.RouterSlug, id, req.MacAddress, req.ClientIP, req.LinkLogin, req.Dst, handoffRaw)
 
 	// Persist first so the hosted-checkout return URL exists.
 	err = s.pool.QueryRow(ctx, `
@@ -291,7 +340,7 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 			$1,$2,$3,$4,$5,$6,$7,$8,$17::macaddr,$18::inet,$9,$10,$11,'{}'::jsonb,
 			'awaiting_customer_payment',$12,$13,$14,'','',$15,$16
 		) RETURNING id
-	`, id, rt.OrgID, rt.ID, pkg.ID, pkg.PriceKobo, snap, nullStr(phone), nullStr(email),
+	`, id, rt.OrgID, rt.ID, pkg.ID, charged, snap, nullStr(phone), nullStr(email),
 		ref, provider, ref,
 		nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey), fulfillment, handoffHash,
 		optionalMAC(req.MacAddress), optionalInet(req.ClientIP),
@@ -306,7 +355,7 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 			) VALUES (
 				$1,$2,$3,$4,$5,$6,$7,$8,$13::macaddr,$14::inet,$9,'awaiting_customer_payment',$10,$11,$12,'',''
 			) RETURNING id
-		`, id, rt.OrgID, rt.ID, pkg.ID, pkg.PriceKobo, snap, nullStr(phone), nullStr(email),
+		`, id, rt.OrgID, rt.ID, pkg.ID, charged, snap, nullStr(phone), nullStr(email),
 			ref, nullStr(req.ChannelPreference), expires, nullStr(req.IdempotencyKey),
 			optionalMAC(req.MacAddress), optionalInet(req.ClientIP),
 		).Scan(&id)
@@ -319,7 +368,7 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	gw := s.gateways.Get(provider)
 	desc := CheckoutDescription(pkg.Name)
 	initReq := gateway.InitRequest{
-		Email: email, AmountKobo: pkg.PriceKobo, Reference: ref,
+		Email: email, AmountKobo: charged, Reference: ref,
 		CallbackURL: callback, Phone: phone, CustomerName: "Customer",
 		ContractCode: creds.ContractCode,
 		Description:  desc,
@@ -345,7 +394,7 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	}
 	if gw == nil && provider == gateway.Paystack && s.paystack != nil {
 		initRes, err := s.paystack.Initialize(ctx, creds.SecretKey, paystack.InitRequest{
-			Email: email, Amount: pkg.PriceKobo, Reference: ref,
+			Email: email, Amount: charged, Reference: ref,
 			Callback: callback, Description: desc,
 			Metadata: initReq.Metadata,
 		})
@@ -394,7 +443,7 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	return IntentView{
 		ID:                id,
 		Status:            "awaiting_customer_payment",
-		AmountKobo:        pkg.PriceKobo,
+		AmountKobo:        charged,
 		Currency:          "NGN",
 		Provider:          provider,
 		ProviderReference: init.ProviderReference,
@@ -496,6 +545,112 @@ func (s *Service) GetIntent(ctx context.Context, intentID uuid.UUID, handoff str
 		}
 	}
 	return v, nil
+}
+
+// RecoverByIntentPhone returns the paid login when phone matches this intent.
+// A wrong phone and a missing intent are both ErrRecoverDenied.
+func (s *Service) RecoverByIntentPhone(ctx context.Context, intentID uuid.UUID, phone string) (PaidLogin, error) {
+	if s.pool == nil || !ValidNGPhone11(phone) {
+		return PaidLogin{}, ErrRecoverDenied
+	}
+	row := s.pool.QueryRow(ctx, `
+		SELECT pi.id, pi.org_id, COALESCE(pi.phone,''), pi.status, COALESCE(pi.fulfillment,'session'), pi.voucher_id,
+		       e.id, COALESCE(e.status,''), e.expires_at, COALESCE(sb.radius_username,'')
+		FROM payment_intents pi
+		LEFT JOIN entitlements e ON e.payment_intent_id = pi.id AND e.source = 'payment'
+		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+		WHERE pi.id = $1
+		ORDER BY e.created_at DESC NULLS LAST
+		LIMIT 1
+	`, intentID)
+	return s.finishPhoneRecovery(ctx, row, phone)
+}
+
+// RecoverByRouterPhone returns the newest paid login for this hotspot and phone.
+func (s *Service) RecoverByRouterPhone(ctx context.Context, routerSlug, phone string) (PaidLogin, error) {
+	phone = NormalizeNGPhone(phone)
+	if s.pool == nil || !ValidNGPhone11(phone) || strings.TrimSpace(routerSlug) == "" {
+		return PaidLogin{}, ErrRecoverDenied
+	}
+	row := s.pool.QueryRow(ctx, `
+		SELECT pi.id, pi.org_id, COALESCE(pi.phone,''), pi.status, COALESCE(pi.fulfillment,'session'), pi.voucher_id,
+		       e.id, COALESCE(e.status,''), e.expires_at, COALESCE(sb.radius_username,'')
+		FROM payment_intents pi
+		JOIN routers r ON r.id = pi.router_id
+		LEFT JOIN entitlements e ON e.payment_intent_id = pi.id AND e.source = 'payment'
+		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+		WHERE r.portal_slug = $1
+		  AND pi.phone = $2
+		  AND pi.status IN ('paid','fulfillment_pending','fulfilled')
+		ORDER BY pi.paid_at DESC NULLS LAST, e.created_at DESC NULLS LAST
+		LIMIT 1
+	`, routerSlug, phone)
+	return s.finishPhoneRecovery(ctx, row, phone)
+}
+
+func (s *Service) finishPhoneRecovery(ctx context.Context, row pgx.Row, phone string) (PaidLogin, error) {
+	var (
+		out       PaidLogin
+		orgID     uuid.UUID
+		stored    string
+		status    string
+		fulfill   string
+		voucherID *uuid.UUID
+		entID     *uuid.UUID
+		entStatus string
+		expires   *time.Time
+		username  string
+	)
+	err := row.Scan(&out.IntentID, &orgID, &stored, &status, &fulfill, &voucherID, &entID, &entStatus, &expires, &username)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PaidLogin{}, ErrRecoverDenied
+	}
+	if err != nil {
+		return PaidLogin{}, err
+	}
+	var exp time.Time
+	if expires != nil {
+		exp = *expires
+	}
+	kind := DecidePaidRecovery(PaidRecoveryInput{
+		PhoneOK:           CheckoutPhoneMatches(stored, phone),
+		IntentStatus:      status,
+		Fulfillment:       fulfill,
+		EntitlementStatus: entStatus,
+		ExpiresAt:         exp,
+		HasUsername:       strings.TrimSpace(username) != "",
+		Now:               time.Now().UTC(),
+	})
+	switch kind {
+	case RecoveryPending:
+		return PaidLogin{}, ErrProvisionPending
+	case RecoveryExpired:
+		return PaidLogin{}, ErrSessionExpired
+	case RecoveryDenied:
+		return PaidLogin{}, ErrRecoverDenied
+	case RecoveryVoucher:
+		out.Fulfillment = "voucher"
+		if voucherID != nil {
+			out.VoucherHint, out.VoucherCode = s.revealVoucher(ctx, orgID, *voucherID, true)
+		}
+		if out.VoucherCode == "" {
+			return PaidLogin{}, ErrProvisionPending
+		}
+		return out, nil
+	default:
+		out.Fulfillment = "session"
+		if entID != nil {
+			out.EntitlementID = *entID
+		}
+		out.Username = username
+		err = s.pool.QueryRow(ctx, `
+			SELECT value FROM radcheck WHERE username = $1 AND attribute = 'Cleartext-Password' LIMIT 1
+		`, username).Scan(&out.Password)
+		if err != nil || out.Password == "" {
+			return PaidLogin{}, ErrProvisionPending
+		}
+		return out, nil
+	}
 }
 
 // ValidHandoffForEntitlement is true when the reveal token matches the entitlement or its intent.

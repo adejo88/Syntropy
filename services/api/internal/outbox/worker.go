@@ -18,6 +18,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/grace"
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/privacy"
+	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/retention"
 )
@@ -57,6 +58,8 @@ type Runner struct {
 	// within one ticker interval so bursts (e.g. a 200-event CoA sweep) do not
 	// sit at 30 events/min behind head-of-line blocking.
 	drainPerTick int
+	pushes       *push.Service
+	fcm          push.Sender
 }
 
 // NewRunner constructs outbox Runner.
@@ -85,6 +88,13 @@ func (r *Runner) WithRetention(rt *retention.Service) *Runner {
 // WithCompensation enables the allowance re-injection engine for router outages.
 func (r *Runner) WithCompensation(c *compensation.Service) *Runner {
 	r.comp = c
+	return r
+}
+
+// WithPush sends router presence notifications. A nil sender marks events done as unconfigured.
+func (r *Runner) WithPush(svc *push.Service, sender push.Sender) *Runner {
+	r.pushes = svc
+	r.fcm = sender
 	return r
 }
 
@@ -309,6 +319,12 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 		processErr = r.handleWA(ctx, id, orgID, payload)
 	case "send_telegram":
 		processErr = r.handleTG(ctx, id, orgID, payload)
+	case "router_push":
+		if r.pushes == nil || r.fcm == nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'fcm_unconfigured' WHERE id = $1`, id)
+			return true, nil
+		}
+		processErr = r.pushes.Deliver(ctx, orgID, payload, r.fcm)
 	case "verify_and_fulfill":
 		if r.pay == nil {
 			processErr = errors.New("payments fulfiller not configured")
@@ -353,6 +369,7 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 		EntitlementID  string `json:"entitlement_id"`
 		Reason         string `json:"reason"`
 		SessionTimeout string `json:"session_timeout"`
+		RateLimit      string `json:"rate_limit"`
 	}
 	_ = json.Unmarshal(payload, &p)
 	entID, err := uuid.Parse(p.EntitlementID)
@@ -411,12 +428,19 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 		if action == "upgrade" && p.SessionTimeout != "" {
 			attrs["Session-Timeout"] = p.SessionTimeout
 		}
+		if action == "upgrade" && p.RateLimit != "" {
+			attrs["Mikrotik-Rate-Limit"] = p.RateLimit
+		}
 		resp, err := r.hub.SendCoA(ctx, fleet.CoARequest{
 			TargetIP: target, NasIdentifier: nasID, AcctSessionID: sess,
 			Username: username, Action: action, Secret: secret, Port: 3799,
 			Attributes: attrs,
 		})
 		if err != nil {
+			if action == "upgrade" && upgradeNAKDone(resp.Code) {
+				slog.Info("coa upgrade session already gone", "target", target, "user", username, "code", resp.Code, "component", "worker")
+				return nil
+			}
 			slog.Warn("coa send", "error", err, "target", target, "user", username, "code", resp.Code)
 			return err
 		}
@@ -432,6 +456,12 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 	}
 	_ = outboxID
 	return nil
+}
+
+// upgradeNAKDone is true when the router answered but has no session left.
+// The extended Expiration is already in SQL; retrying cannot recreate the session.
+func upgradeNAKDone(code string) bool {
+	return code == "CoA-NAK"
 }
 
 func (r *Runner) packetSecret(ctx context.Context) string {

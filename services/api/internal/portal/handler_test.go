@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/grace"
+	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/restore"
 )
 
@@ -43,6 +44,23 @@ func (m *mockRestorer) LoadSession(_ context.Context, _ uuid.UUID) (restore.Sess
 
 func (m *mockRestorer) RotatePaymentPassword(_ context.Context, _ uuid.UUID) (restore.Session, error) {
 	return m.rotSess, m.rotErr
+}
+
+func (m *mockRestorer) IssueToken(_ context.Context, _ uuid.UUID) (string, error) {
+	return "restore-tok", nil
+}
+
+type mockPhoneRecover struct {
+	login payments.PaidLogin
+	err   error
+}
+
+func (m *mockPhoneRecover) RecoverByIntentPhone(context.Context, uuid.UUID, string) (payments.PaidLogin, error) {
+	return m.login, m.err
+}
+
+func (m *mockPhoneRecover) RecoverByRouterPhone(context.Context, string, string) (payments.PaidLogin, error) {
+	return m.login, m.err
 }
 
 func TestRateLimiterSlidingWindowAndEviction(t *testing.T) {
@@ -383,5 +401,47 @@ func TestObservedIPExtraction(t *testing.T) {
 	reqV6.RemoteAddr = "[2001:db8::1]:8080"
 	if ip := observedIP(reqV6); ip != "2001:db8::1" {
 		t.Fatalf("expected 2001:db8::1, got %s", ip)
+	}
+}
+
+func TestRecoverIntentByCheckoutPhone(t *testing.T) {
+	entID := uuid.MustParse("550e8400-e29b-41d4-a716-446655440000")
+	intentID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	h := NewHandler(nil, nil, nil, nil, &mockRestorer{})
+	h.phoneRecover = &mockPhoneRecover{login: payments.PaidLogin{
+		IntentID: intentID, EntitlementID: entID, Fulfillment: "session",
+		Username: "e_550e8400", Password: "once-only",
+	}}
+	mux := chi.NewRouter()
+	mux.Post("/v1/portal/intents/{intentId}/recover", h.RecoverIntent)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/portal/intents/"+intentID.String()+"/recover", strings.NewReader(`{"phone":"08012345678"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		HotspotLogin map[string]string `json:"hotspot_login"`
+		RestoreToken string            `json:"restore_token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.HotspotLogin["password"] != "once-only" || body.RestoreToken != "restore-tok" {
+		t.Fatalf("body %+v", body)
+	}
+
+	h.phoneRecover = &mockPhoneRecover{err: payments.ErrRecoverDenied}
+	req = httptest.NewRequest(http.MethodPost, "/v1/portal/intents/"+intentID.String()+"/recover", strings.NewReader(`{"phone":"08000000000"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong phone: status %d body %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "once-only") {
+		t.Fatal("denied recovery must not include a password")
 	}
 }

@@ -112,7 +112,16 @@ func (h *Handler) Revenue(w http.ResponseWriter, r *http.Request) {
 	if groupBy == "" {
 		groupBy = "day"
 	}
-	rep, err := h.svc.RevenueGrouped(r.Context(), c.OrgID, from, to, groupBy)
+	tz := r.URL.Query().Get("tz")
+	lagos := false
+	if tz != "" {
+		if tz != "Africa/Lagos" {
+			httpx.WriteError(w, http.StatusBadRequest, "FIN_INVALID_REQUEST", "tz must be Africa/Lagos")
+			return
+		}
+		lagos = true
+	}
+	rep, err := h.svc.RevenueGrouped(r.Context(), c.OrgID, from, to, groupBy, lagos)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "revenue failed")
 		return

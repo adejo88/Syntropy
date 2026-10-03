@@ -2,7 +2,6 @@ package agents
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,8 +54,15 @@ type VoucherDetail struct {
 func (s *Service) IssueSpecial(ctx context.Context, orgID, packageID uuid.UUID, rawCode string, maxRedemptions int, note string, expiresAt *time.Time, byUser *uuid.UUID) (VoucherIssued, error) {
 	_ = byUser
 	norm := radiuswriter.NormalizeVoucherCode(rawCode)
-	if len(norm) < 4 || len(norm) > 24 {
-		return VoucherIssued{}, fmt.Errorf("%w: special code must be 4–24 letters or digits", ErrInvalidInput)
+	// AAA-05: NIST SP 800-63B §5.1.2.1 sets a 20-bit floor on look-up secrets.
+	// This code is operator-chosen, not drawn from an alphabet, so it gets no
+	// credit for 5 bits/char: someone types "2026" or "SUMMER". 8 characters
+	// clears the floor even if every one is a digit (10^8 = 26.6 bits) and still
+	// prints on a voucher. Random batch codes are a separate question — 13
+	// Crockford chars do reach 65 bits — and they are rate limited anyway
+	// (AAA-04), because operators reuse and print them.
+	if len(norm) < 8 || len(norm) > 24 {
+		return VoucherIssued{}, fmt.Errorf("%w: special code must be 8–24 letters or digits", ErrInvalidInput)
 	}
 	if maxRedemptions < 1 {
 		maxRedemptions = 1
@@ -76,8 +82,9 @@ func (s *Service) IssueSpecial(ctx context.Context, orgID, packageID uuid.UUID, 
 	err = tx.QueryRow(ctx, `
 		SELECT price_kobo, jsonb_build_object(
 			'id', id, 'name', name, 'service_type', service_type,
-			'price_kobo', price_kobo, 'duration_sec', duration_sec,
-			'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users
+			'price_kobo', price_kobo, 'list_price_kobo', price_kobo, 'duration_sec', duration_sec,
+			'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users,
+			'fup_rate_limit', fup_rate_limit, 'fup_threshold_bytes', fup_threshold_bytes
 		) FROM packages WHERE id=$1 AND org_id=$2
 	`, packageID, orgID).Scan(&pkgPrice, &snap)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -88,7 +95,10 @@ func (s *Service) IssueSpecial(ctx context.Context, orgID, packageID uuid.UUID, 
 	}
 
 	grouped := radiuswriter.GroupVoucherCode(norm)
-	sum := sha256.Sum256([]byte(norm))
+	sum, err := s.hashCode(orgID, norm)
+	if err != nil {
+		return VoucherIssued{}, err
+	}
 	hint := CodeHint(grouped)
 	var env kms.Envelope
 	if s.kms != nil {
@@ -122,12 +132,12 @@ func (s *Service) IssueSpecial(ctx context.Context, orgID, packageID uuid.UUID, 
 	var id uuid.UUID
 	err = tx.QueryRow(ctx, `
 		INSERT INTO vouchers (
-			org_id, code_hash, code_hint, package_snapshot, price_kobo, batch_id, expires_at,
+			org_id, code_hash, code_hash_keyed, code_hint, package_snapshot, price_kobo, batch_id, expires_at,
 			code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version,
 			kind, max_redemptions, note
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'special',$12, NULLIF($13,''))
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'special',$13, NULLIF($14,''))
 		RETURNING id
-	`, orgID, sum[:], hint, snap, pkgPrice, batchID, exp,
+	`, orgID, sum, true, hint, snap, pkgPrice, batchID, exp,
 		nullBytes(env.Ciphertext), nullBytes(env.DEKWrapped), nullStr(env.KeyID), nullInt(env.KeyVersion),
 		maxRedemptions, notePtr,
 	).Scan(&id)

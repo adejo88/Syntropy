@@ -25,14 +25,16 @@ import (
 
 // Handler serves public portal routes.
 type Handler struct {
-	fleet   *fleet.Service
-	pkgs    *packages.Service
-	pay     *payments.Service
-	creds   *credentials.Service
-	grace   GraceStarter
-	restore Restorer
-	pool    *pgxpool.Pool
-	rl      *rateLimiter
+	fleet        *fleet.Service
+	pkgs         *packages.Service
+	pay          *payments.Service
+	creds        *credentials.Service
+	grace        GraceStarter
+	restore      Restorer
+	phoneRecover paidLoginRecoverer
+	pool         *pgxpool.Pool
+	rl           *rateLimiter
+	recoverRL    *rateLimiter
 }
 
 // GraceStarter starts unpaid grace windows.
@@ -45,11 +47,21 @@ type Restorer interface {
 	Redeem(ctx context.Context, rawToken, mac string) (uuid.UUID, error)
 	LoadSession(ctx context.Context, entitlementID uuid.UUID) (restore.Session, error)
 	RotatePaymentPassword(ctx context.Context, entitlementID uuid.UUID) (restore.Session, error)
+	IssueToken(ctx context.Context, entitlementID uuid.UUID) (string, error)
+}
+
+// paidLoginRecoverer turns the checkout phone into the paid hotspot login.
+type paidLoginRecoverer interface {
+	RecoverByIntentPhone(ctx context.Context, intentID uuid.UUID, phone string) (payments.PaidLogin, error)
+	RecoverByRouterPhone(ctx context.Context, routerSlug, phone string) (payments.PaidLogin, error)
 }
 
 // NewHandler constructs portal Handler.
 func NewHandler(fl *fleet.Service, pkgs *packages.Service, pay *payments.Service, gr GraceStarter, rst Restorer) *Handler {
-	return &Handler{fleet: fl, pkgs: pkgs, pay: pay, grace: gr, restore: rst, rl: newRateLimiter(60, time.Minute)}
+	return &Handler{
+		fleet: fl, pkgs: pkgs, pay: pay, grace: gr, restore: rst,
+		rl: newRateLimiter(60, time.Minute), recoverRL: newRateLimiter(5, 15*time.Minute),
+	}
 }
 
 // WithCredentials attaches credentials for payment-method listing.
@@ -63,7 +75,6 @@ func (h *Handler) WithPool(pool *pgxpool.Pool) *Handler {
 	h.pool = pool
 	return h
 }
-
 
 // ListPaymentMethods GET /v1/portal/{routerSlug}/payment-methods
 func (h *Handler) ListPaymentMethods(w http.ResponseWriter, r *http.Request) {
@@ -150,17 +161,15 @@ func (h *Handler) ListPackages(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(site.Branding, &branding)
 	}
 	type item struct {
-		ID           uuid.UUID `json:"id"`
-		Name         string    `json:"name"`
-		ServiceType  string    `json:"service_type"`
-		PriceKobo    int64     `json:"price_kobo"`
-		Currency     string    `json:"currency"`
-		DurationSec  int       `json:"duration_sec"`
-		DataBytes    *int64    `json:"data_bytes"`
-		RateLimit    string    `json:"rate_limit"`
-		SharedUsers  int       `json:"shared_users"`
-		PromoCode    *string   `json:"promo_code,omitempty"`
-		PromoPercent *int      `json:"promo_percent,omitempty"`
+		ID          uuid.UUID `json:"id"`
+		Name        string    `json:"name"`
+		ServiceType string    `json:"service_type"`
+		PriceKobo   int64     `json:"price_kobo"`
+		Currency    string    `json:"currency"`
+		DurationSec int       `json:"duration_sec"`
+		DataBytes   *int64    `json:"data_bytes"`
+		RateLimit   string    `json:"rate_limit"`
+		SharedUsers int       `json:"shared_users"`
 	}
 	out := make([]item, 0, len(items))
 	for _, p := range items {
@@ -171,7 +180,7 @@ func (h *Handler) ListPackages(w http.ResponseWriter, r *http.Request) {
 		out = append(out, item{
 			ID: p.ID, Name: p.Name, ServiceType: p.ServiceType, PriceKobo: p.PriceKobo,
 			Currency: "NGN", DurationSec: p.DurationSec, DataBytes: p.DataBytes, RateLimit: p.RateLimit,
-			SharedUsers: shared, PromoCode: p.PromoCode, PromoPercent: p.PromoPercent,
+			SharedUsers: shared,
 		})
 	}
 	var dnsName string
@@ -211,6 +220,7 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 		LinkLogin         string `json:"link_login"`
 		Dst               string `json:"dst"`
 		Fulfillment       string `json:"fulfillment"`
+		PromoCode         string `json:"promo_code"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid json")
@@ -230,6 +240,7 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 		Dst:            req.Dst,
 		Fulfillment:    req.Fulfillment,
 		IdempotencyKey: idem,
+		PromoCode:      req.PromoCode,
 	})
 	if err != nil {
 		switch {
@@ -241,6 +252,10 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusForbidden, "CUSTOMER_BLOCKED", "This phone cannot purchase access. Contact the operator.")
 		case errors.Is(err, payments.ErrCheckout):
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "PAY_CHECKOUT_FAILED", "Could not start Paystack checkout. In Settings → Payments, paste pk_test_/sk_test_ keys (not an email).")
+		case errors.Is(err, payments.ErrPromo):
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "PROMO_INVALID", "That promo code is not valid for this plan")
+		case errors.Is(err, payments.ErrInvalidInput) && strings.Contains(err.Error(), "minimum"):
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "PROMO_INVALID", "That promo code drops the price below the minimum")
 		case errors.Is(err, payments.ErrInvalidInput), errors.Is(err, fleet.ErrNotFound), errors.Is(err, packages.ErrNotFound):
 			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid package, router, or provider")
 		default:
@@ -439,6 +454,101 @@ type rateLimiter struct {
 	limit   int
 	window  time.Duration
 	buckets map[string][]time.Time
+}
+
+func (h *Handler) recoverer() paidLoginRecoverer {
+	if h.phoneRecover != nil {
+		return h.phoneRecover
+	}
+	return h.pay
+}
+
+// RecoverIntent POST /v1/portal/intents/{intentId}/recover
+// The checkout phone is the fallback when the bank app drops the handoff token.
+func (h *Handler) RecoverIntent(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "intentId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid intent id")
+		return
+	}
+	h.writePhoneRecovery(w, r, "recover:"+r.RemoteAddr+":"+id.String(), func() (payments.PaidLogin, error) {
+		var req struct {
+			Phone string `json:"phone"`
+		}
+		if err := httpx.DecodeJSON(r, &req); err != nil {
+			return payments.PaidLogin{}, payments.ErrInvalidInput
+		}
+		rec := h.recoverer()
+		if rec == nil {
+			return payments.PaidLogin{}, payments.ErrRecoverDenied
+		}
+		return rec.RecoverByIntentPhone(r.Context(), id, req.Phone)
+	})
+}
+
+// RecoverRouter POST /v1/portal/{routerSlug}/recover
+func (h *Handler) RecoverRouter(w http.ResponseWriter, r *http.Request) {
+	slug := chi.URLParam(r, "routerSlug")
+	h.writePhoneRecovery(w, r, "recover:"+r.RemoteAddr+":"+slug, func() (payments.PaidLogin, error) {
+		var req struct {
+			Phone string `json:"phone"`
+		}
+		if err := httpx.DecodeJSON(r, &req); err != nil {
+			return payments.PaidLogin{}, payments.ErrInvalidInput
+		}
+		rec := h.recoverer()
+		if rec == nil {
+			return payments.PaidLogin{}, payments.ErrRecoverDenied
+		}
+		return rec.RecoverByRouterPhone(r.Context(), slug, req.Phone)
+	})
+}
+
+func (h *Handler) writePhoneRecovery(w http.ResponseWriter, r *http.Request, limitKey string, load func() (payments.PaidLogin, error)) {
+	lim := h.recoverRL
+	if lim == nil {
+		lim = h.rl
+	}
+	if lim != nil && !lim.allow(limitKey) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many attempts. Wait a few minutes and try the phone number again.")
+		return
+	}
+	login, err := load()
+	if err != nil {
+		switch {
+		case errors.Is(err, payments.ErrInvalidInput):
+			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "Enter the phone number used at checkout.")
+		case errors.Is(err, payments.ErrProvisionPending):
+			httpx.WriteError(w, http.StatusConflict, "PROVISION_PENDING", "Payment received. Access is still activating — try again in a few seconds.")
+		case errors.Is(err, payments.ErrSessionExpired):
+			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "That payment's access has ended. Buy a new plan.")
+		case errors.Is(err, payments.ErrRecoverDenied):
+			httpx.WriteError(w, http.StatusUnauthorized, "RECOVER_DENIED", "That phone number does not match an active payment.")
+		default:
+			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Could not restore access")
+		}
+		return
+	}
+	out := map[string]any{
+		"intent_id":   login.IntentID,
+		"fulfillment": login.Fulfillment,
+	}
+	if login.EntitlementID != uuid.Nil {
+		out["entitlement_id"] = login.EntitlementID
+	}
+	if login.Username != "" && login.Password != "" {
+		out["hotspot_login"] = map[string]string{"username": login.Username, "password": login.Password}
+		if h.restore != nil && login.EntitlementID != uuid.Nil {
+			if tok, err := h.restore.IssueToken(r.Context(), login.EntitlementID); err == nil && tok != "" {
+				out["restore_token"] = tok
+			}
+		}
+	}
+	if login.VoucherCode != "" {
+		out["voucher_code"] = login.VoucherCode
+		out["voucher_hint"] = login.VoucherHint
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func handoffToken(r *http.Request) string {

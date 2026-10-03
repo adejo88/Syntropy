@@ -22,6 +22,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+	"github.com/salanium/syntropy/services/api/internal/voucherhash"
 )
 
 // CaptiveMediaType is the exact RFC 8908 media type (NOT application/captive+json).
@@ -110,11 +111,16 @@ func NewCaptiveHandler(routers RouterResolver, pkgs PackageLister, sessions Sess
 
 // PGSessions reads session_bindings/entitlements from Postgres.
 type PGSessions struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	codes *voucherhash.Hasher
 }
 
-// NewPGSessions constructs the Postgres-backed session lookup.
-func NewPGSessions(pool *pgxpool.Pool) *PGSessions { return &PGSessions{pool: pool} }
+// NewPGSessions constructs the Postgres-backed session lookup. codes hashes
+// voucher codes for the by-code lookup; nil falls back to matching only the
+// pre-D4 bare digest, which finds no keyed row.
+func NewPGSessions(pool *pgxpool.Pool, codes *voucherhash.Hasher) *PGSessions {
+	return &PGSessions{pool: pool, codes: codes}
+}
 
 // ByMAC returns candidate bindings freshest-first; validity is decided by the caller.
 func (s *PGSessions) ByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac string) ([]CaptiveSession, error) {
@@ -293,16 +299,26 @@ func (s *PGSessions) DetailedByCode(ctx context.Context, orgID, routerID uuid.UU
 	if norm == "" {
 		return nil, nil
 	}
-	sum := sha256.Sum256([]byte(norm))
+	// AAA-04 (D4): rows issued before the keyed digest still hold a bare sha256,
+	// so both forms are matched. The redeem path upgrades a row the first time its
+	// code is typed again; until then this lookup has to keep finding it.
+	keyed := voucherhash.LegacyHash(norm)
+	if s.codes != nil {
+		h, err := s.codes.CodeHash(orgID, norm)
+		if err != nil {
+			return nil, err
+		}
+		keyed = h
+	}
 	query := detailedSessionSelect + `
 		JOIN vouchers v ON v.redeemed_entitlement_id = e.id
 		WHERE e.org_id = $1
-		  AND v.code_hash = $2
+		  AND v.code_hash IN ($2, $3)
 		  AND e.status IN ('active', 'grace')
 		ORDER BY e.expires_at DESC
 		LIMIT 1
 	`
-	row := s.pool.QueryRow(ctx, query, orgID, sum[:])
+	row := s.pool.QueryRow(ctx, query, orgID, keyed, voucherhash.LegacyHash(norm))
 	ds, err := scanDetailedSession(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -771,5 +787,3 @@ func clientIPFromRequest(r *http.Request) string {
 	}
 	return strings.Trim(host, "[]")
 }
-
-

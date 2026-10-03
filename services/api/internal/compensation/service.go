@@ -3,11 +3,14 @@ package compensation
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
@@ -48,6 +51,43 @@ type PlanResult struct {
 	Buffered  bool  // true when BufferSec was included (first payment of an outage)
 	Resolve   bool  // close the outage row (router heartbeat recovered)
 	Apply     bool  // run the extension (false = skip, e.g. tiny recovery tail)
+}
+
+// GapObservation is the heartbeat and uptime we are about to overwrite.
+type GapObservation struct {
+	PreviousHeartbeat *time.Time
+	ObservedAt        time.Time
+	PreviousUptime    *int64
+	NewUptime         *int64
+}
+
+// ShouldOpenGap reports a blackout that must be credited even though the
+// router is already back. A silent tunnel of HeartbeatLossAfter counts.
+// A shorter gap counts only when uptime fell, which is a power-cycle.
+func ShouldOpenGap(o GapObservation) (started time.Time, open bool) {
+	if o.PreviousHeartbeat == nil || o.ObservedAt.IsZero() {
+		return time.Time{}, false
+	}
+	gap := o.ObservedAt.Sub(*o.PreviousHeartbeat)
+	if gap < time.Duration(MinExtendSec)*time.Second {
+		return time.Time{}, false
+	}
+	if gap >= HeartbeatLossAfter || uptimeRestarted(o.PreviousUptime, o.NewUptime) {
+		return o.PreviousHeartbeat.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+// uptimeRestarted is true when the board was up for at least two minutes and
+// the new reading is at least a minute behind that, i.e. it rebooted.
+func uptimeRestarted(prev, next *int64) bool {
+	if prev == nil || next == nil {
+		return false
+	}
+	if *prev < 120 {
+		return false
+	}
+	return *next+60 < *prev
 }
 
 // PlanCompensation computes the allowance re-injection for one sweep.
@@ -105,13 +145,10 @@ func (s *Service) Sweep(ctx context.Context) error {
 		slog.Warn("compensation: heartbeat loss detected", "routers", opened, "component", "worker")
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT ro.id, ro.org_id, ro.router_id, ro.started_at, ro.last_compensated_at,
-		       ro.compensated_sec,
-		       GREATEST(r.last_handshake_at, r.telemetry_at)
+		SELECT ro.id
 		FROM router_outages ro
 		JOIN routers r ON r.id = ro.router_id AND r.status <> 'disabled'
 		WHERE ro.resolved_at IS NULL
-		FOR UPDATE OF ro SKIP LOCKED
 	`)
 	if err != nil {
 		return err
@@ -119,7 +156,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 	var open []openOutage
 	for rows.Next() {
 		var o openOutage
-		if err := rows.Scan(&o.ID, &o.OrgID, &o.RouterID, &o.StartedAt, &o.LastComp, &o.Compensated, &o.Heartbeat); err != nil {
+		if err := rows.Scan(&o.ID); err != nil {
 			rows.Close()
 			return err
 		}
@@ -132,33 +169,94 @@ func (s *Service) Sweep(ctx context.Context) error {
 
 	now := time.Now().UTC()
 	for _, o := range open {
-		recovered := o.Heartbeat != nil && now.Sub(*o.Heartbeat) < HeartbeatLossAfter
-		res := PlanCompensation(Plan{
-			StartedAt: o.StartedAt, LastCompensatedAt: o.LastComp,
-			CompensatedSec: o.Compensated, Recovered: recovered,
-		}, now)
-		if !res.Apply && !res.Resolve {
-			continue
-		}
-		if res.Apply {
-			n, err := s.extendRouterEntitlements(ctx, o.OrgID, o.RouterID, o.StartedAt, int(res.ExtendSec))
-			if err != nil {
-				slog.Error("compensation extend", "error", err, "router", o.RouterID, "component", "worker")
-				continue
-			}
-			if n > 0 || res.Buffered {
-				slog.Info("compensation applied",
-					"router", o.RouterID, "entitlements", n,
-					"extend_sec", res.ExtendSec, "buffered", res.Buffered, "component", "worker")
-			}
-		}
-		if res.Resolve {
-			_, _ = s.pool.Exec(ctx, `
-				UPDATE router_outages SET resolved_at = NOW(), updated_at = NOW() WHERE id = $1
-			`, o.ID)
+		if err := s.compensateOne(ctx, o.ID, now); err != nil {
+			slog.Error("compensation extend", "error", err, "outage", o.ID, "component", "worker")
 		}
 	}
 	return nil
+}
+
+// compensateOne locks one outage row and applies its credit in that same
+// transaction, so a second worker cannot pay the same interval.
+func (s *Service) compensateOne(ctx context.Context, id uuid.UUID, now time.Time) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var o openOutage
+	err = tx.QueryRow(ctx, `
+		SELECT ro.id, ro.org_id, ro.router_id, ro.started_at, ro.last_compensated_at,
+		       ro.compensated_sec,
+		       GREATEST(r.last_handshake_at, r.telemetry_at)
+		FROM router_outages ro
+		JOIN routers r ON r.id = ro.router_id AND r.status <> 'disabled'
+		WHERE ro.id = $1 AND ro.resolved_at IS NULL
+		FOR UPDATE OF ro SKIP LOCKED
+	`, id).Scan(&o.ID, &o.OrgID, &o.RouterID, &o.StartedAt, &o.LastComp, &o.Compensated, &o.Heartbeat)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	recovered := o.Heartbeat != nil && now.Sub(*o.Heartbeat) < HeartbeatLossAfter
+	res := PlanCompensation(Plan{
+		StartedAt: o.StartedAt, LastCompensatedAt: o.LastComp,
+		CompensatedSec: o.Compensated, Recovered: recovered,
+	}, now)
+	if !res.Apply && !res.Resolve {
+		return nil
+	}
+	if res.Apply {
+		n, err := extendInTx(ctx, tx, o.OrgID, o.RouterID, o.StartedAt, int(res.ExtendSec), res.Resolve, res.Buffered)
+		if err != nil {
+			return err
+		}
+		if n > 0 || res.Buffered {
+			slog.Info("compensation applied",
+				"router", o.RouterID, "entitlements", n,
+				"extend_sec", res.ExtendSec, "buffered", res.Buffered, "component", "worker")
+		}
+	}
+	if res.Resolve {
+		if _, err := tx.Exec(ctx, `
+			UPDATE router_outages SET resolved_at = NOW(), updated_at = NOW() WHERE id = $1
+		`, o.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// OpenRecoveredGap records a blackout at the moment a fresh heartbeat would
+// erase it. The next sweep pays it, because compensated_sec stays 0.
+func (s *Service) OpenRecoveredGap(ctx context.Context, routerID uuid.UUID, prevHeartbeat time.Time, prevUptime, newUptime *int64, observedAt time.Time) error {
+	if s.pool == nil {
+		return nil
+	}
+	started, ok := ShouldOpenGap(GapObservation{
+		PreviousHeartbeat: &prevHeartbeat,
+		ObservedAt:        observedAt,
+		PreviousUptime:    prevUptime,
+		NewUptime:         newUptime,
+	})
+	if !ok {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO router_outages (org_id, router_id, started_at, detected_at, last_compensated_at)
+		SELECT r.org_id, r.id, $2, NOW(), $2
+		FROM routers r
+		WHERE r.id = $1 AND r.status <> 'disabled'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM router_outages ro
+		      WHERE ro.router_id = r.id AND ro.resolved_at IS NULL
+		  )
+		ON CONFLICT (router_id) WHERE resolved_at IS NULL DO NOTHING
+	`, routerID, started)
+	return err
 }
 
 // openOutages inserts outage rows for routers whose heartbeat is stale past the
@@ -181,27 +279,23 @@ func (s *Service) openOutages(ctx context.Context) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
-// extendRouterEntitlements adds sec to every active and downtime-expired customer
-// entitlement on the router and refreshes the live RADIUS session limits (same
-// mechanics as entitlements.Service.Extend, driven by the worker instead of a member JWT).
-func (s *Service) extendRouterEntitlements(ctx context.Context, orgID, routerID uuid.UUID, startedAt time.Time, sec int) (int, error) {
+// extendInTx adds sec to every active and downtime-expired customer entitlement
+// on the router and refreshes RADIUS limits. pushSession queues one CoA, used
+// when the router is back. notify sends one SMS for the first credit of the outage.
+func extendInTx(ctx context.Context, tx pgx.Tx, orgID, routerID uuid.UUID, startedAt time.Time, sec int, pushSession, notify bool) (int, error) {
 	if sec < int(MinExtendSec) {
 		sec = int(MinExtendSec)
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
 
 	type grant struct {
 		id       uuid.UUID
 		expires  time.Time
 		status   string
 		username string
+		phone    string
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT e.id, e.expires_at, e.status, COALESCE(sb.radius_username, '')
+		SELECT e.id, e.expires_at, e.status, COALESCE(sb.radius_username, ''), COALESCE(e.phone, '')
 		FROM entitlements e
 		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
 		WHERE e.router_id = $1 AND e.org_id = $2
@@ -215,7 +309,7 @@ func (s *Service) extendRouterEntitlements(ctx context.Context, orgID, routerID 
 	var grants []grant
 	for rows.Next() {
 		var g grant
-		if err := rows.Scan(&g.id, &g.expires, &g.status, &g.username); err != nil {
+		if err := rows.Scan(&g.id, &g.expires, &g.status, &g.username, &g.phone); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -241,7 +335,7 @@ func (s *Service) extendRouterEntitlements(ctx context.Context, orgID, routerID 
 			return n, err
 		}
 		if g.username != "" {
-			remain := int(newExp.Sub(now).Seconds())
+			remain := radiuswriter.RemainingSeconds(newExp, now)
 			if remain < 1 {
 				remain = 1
 			}
@@ -263,15 +357,34 @@ func (s *Service) extendRouterEntitlements(ctx context.Context, orgID, routerID 
 					return n, err
 				}
 			}
-			payload, _ := json.Marshal(map[string]string{
-				"entitlement_id":  g.id.String(),
-				"reason":          "outage_compensation",
-				"session_timeout": strconv.Itoa(remain),
+			if pushSession {
+				payload, _ := json.Marshal(map[string]string{
+					"entitlement_id":  g.id.String(),
+					"reason":          "outage_compensation",
+					"session_timeout": strconv.Itoa(remain),
+				})
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
+					VALUES ($1, 'entitlement', $2, 'upgrade', $3)
+				`, orgID, g.id, payload); err != nil {
+					return n, err
+				}
+			}
+		}
+		if notify && g.phone != "" {
+			minutes := sec / 60
+			if minutes < 1 {
+				minutes = 1
+			}
+			sms, _ := json.Marshal(map[string]string{
+				"phone":      g.phone,
+				"event_type": "outage_compensation",
+				"body":       fmt.Sprintf("Syntropy: Service was interrupted. We added %d minutes to your Wi-Fi.", minutes),
 			})
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
-				VALUES ($1, 'entitlement', $2, 'upgrade', $3)
-			`, orgID, g.id, payload); err != nil {
+				VALUES ($1, 'entitlement', $2, 'send_sms', $3)
+			`, orgID, g.id, sms); err != nil {
 				return n, err
 			}
 		}
@@ -282,7 +395,7 @@ func (s *Service) extendRouterEntitlements(ctx context.Context, orgID, routerID 
 		})
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
-			VALUES ($1,NULL,'system','voucher.compensate','entitlement',$2,$3::jsonb)
+			VALUES ($1,NULL,'system','entitlement.compensate','entitlement',$2,$3::jsonb)
 		`, orgID, g.id, string(meta)); err != nil {
 			return n, err
 		}
@@ -297,5 +410,5 @@ func (s *Service) extendRouterEntitlements(ctx context.Context, orgID, routerID 
 	`, routerID, sec); err != nil {
 		return n, err
 	}
-	return n, tx.Commit(ctx)
+	return n, nil
 }

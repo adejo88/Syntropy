@@ -3,6 +3,7 @@ package payments
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -211,25 +212,86 @@ func TestAcceptPaidAmount(t *testing.T) {
 
 func TestIntentReturnURL(t *testing.T) {
 	id := uuid.MustParse("11111111-1111-1111-1111-111111111111")
-	u := IntentReturnURL("https://syntropy.com.ng/", "shop", id, "aa:bb", "10.0.0.2", "http://10.10.0.1/login", "")
+	u := IntentReturnURL("https://syntropy.com.ng/", "shop", id, "aa:bb", "10.0.0.2", "http://10.10.0.1/login", "", "")
 	if !strings.Contains(u, "/p/shop/intent/"+id.String()) {
 		t.Fatalf("path: %s", u)
 	}
 	if !strings.Contains(u, "mac=aa") || !strings.Contains(u, "link-login=") {
 		t.Fatalf("query: %s", u)
 	}
+	if strings.Contains(u, "handoff=") {
+		t.Fatalf("empty handoff must be omitted: %s", u)
+	}
 	if strings.Contains(u, "intent-return") {
 		t.Fatal("must not use missing intent-return route")
 	}
 }
 
+func TestCheckoutPhoneMatches(t *testing.T) {
+	if !CheckoutPhoneMatches("08012345678", "+2348012345678") {
+		t.Fatal("local and international forms of the checkout phone must match")
+	}
+	if CheckoutPhoneMatches("08012345678", "08000000000") || CheckoutPhoneMatches("", "08012345678") {
+		t.Fatal("a different or empty phone must not match")
+	}
+}
+
+func TestDecidePaidRecovery(t *testing.T) {
+	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	ready := PaidRecoveryInput{
+		PhoneOK: true, IntentStatus: "fulfilled", Fulfillment: "session",
+		EntitlementStatus: "active", ExpiresAt: now.Add(time.Hour), HasUsername: true, Now: now,
+	}
+	if DecidePaidRecovery(ready) != RecoverySession {
+		t.Fatalf("active paid session: got %v", DecidePaidRecovery(ready))
+	}
+	pending := ready
+	pending.EntitlementStatus = "pending_fulfillment"
+	pending.HasUsername = false
+	if DecidePaidRecovery(pending) != RecoveryPending {
+		t.Fatal("radius rows not written yet must stay pending, not denied")
+	}
+	wrong := ready
+	wrong.PhoneOK = false
+	if DecidePaidRecovery(wrong) != RecoveryDenied {
+		t.Fatal("wrong phone is denied")
+	}
+	unpaid := ready
+	unpaid.IntentStatus = "awaiting_customer_payment"
+	if DecidePaidRecovery(unpaid) != RecoveryDenied {
+		t.Fatal("unpaid intent is denied")
+	}
+	expired := ready
+	expired.ExpiresAt = now.Add(-time.Minute)
+	if DecidePaidRecovery(expired) != RecoveryExpired {
+		t.Fatal("past expires_at is expired")
+	}
+	voucher := ready
+	voucher.Fulfillment = "voucher"
+	voucher.EntitlementStatus = ""
+	if DecidePaidRecovery(voucher) != RecoveryVoucher {
+		t.Fatal("paid voucher fulfillment returns the code path")
+	}
+}
+
+func TestIntentReturnURLCarriesHandoff(t *testing.T) {
+	id := uuid.MustParse("33333333-3333-3333-3333-333333333333")
+	u := IntentReturnURL("https://syntropy.com.ng", "shop", id, "aa:bb", "", "http://login.hotspot/login", "", "secret+token/=")
+	if !strings.Contains(u, "handoff=secret%2Btoken%2F%3D") {
+		t.Fatalf("handoff missing from bank return URL: %s", u)
+	}
+	if !strings.Contains(u, "link-login=") {
+		t.Fatalf("link-login still required so the new webview can reach the NAS: %s", u)
+	}
+}
+
 func TestIntentReturnURLCarriesSafeDst(t *testing.T) {
 	id := uuid.MustParse("22222222-2222-2222-2222-222222222222")
-	u := IntentReturnURL("https://syntropy.com.ng", "shop", id, "", "", "", "https://example.net/landing")
+	u := IntentReturnURL("https://syntropy.com.ng", "shop", id, "", "", "", "https://example.net/landing", "")
 	if !strings.Contains(u, "dst=https%3A%2F%2Fexample.net%2Flanding") {
 		t.Fatalf("safe dst missing: %s", u)
 	}
-	bad := IntentReturnURL("https://syntropy.com.ng", "shop", id, "", "", "", "javascript:alert(1)")
+	bad := IntentReturnURL("https://syntropy.com.ng", "shop", id, "", "", "", "javascript:alert(1)", "")
 	if strings.Contains(bad, "dst=") {
 		t.Fatalf("unsafe dst must be dropped: %s", bad)
 	}

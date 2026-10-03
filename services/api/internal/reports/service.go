@@ -109,17 +109,17 @@ func (s *Service) VoidExpense(ctx context.Context, orgID, id uuid.UUID, role aut
 //
 // Printing a voucher does not create revenue by itself (inventory / deferred sale).
 type PnL struct {
-	RevenueKobo          int64  `json:"revenue_kobo"`
-	GatewayRevenueKobo   int64  `json:"gateway_revenue_kobo"`
-	AgentTopupKobo       int64  `json:"agent_topup_kobo"`
-	VoucherRedeemedKobo  int64  `json:"voucher_redeemed_kobo"`
-	ExpensesKobo         int64  `json:"expenses_kobo"`
-	ProfitKobo           int64  `json:"profit_kobo"`
-	PnlKobo              int64  `json:"pnl_kobo"`
-	Currency             string `json:"currency"`
-	From                 string `json:"from,omitempty"`
-	To                   string `json:"to,omitempty"`
-	RevenuePolicy        string `json:"revenue_policy"`
+	RevenueKobo         int64  `json:"revenue_kobo"`
+	GatewayRevenueKobo  int64  `json:"gateway_revenue_kobo"`
+	AgentTopupKobo      int64  `json:"agent_topup_kobo"`
+	VoucherRedeemedKobo int64  `json:"voucher_redeemed_kobo"`
+	ExpensesKobo        int64  `json:"expenses_kobo"`
+	ProfitKobo          int64  `json:"profit_kobo"`
+	PnlKobo             int64  `json:"pnl_kobo"`
+	Currency            string `json:"currency"`
+	From                string `json:"from,omitempty"`
+	To                  string `json:"to,omitempty"`
+	RevenuePolicy       string `json:"revenue_policy"`
 }
 
 // ComputePnL aggregates payments + agent topups + owner voucher redemptions vs expenses.
@@ -187,17 +187,17 @@ type RevenueRow struct {
 
 // RevenueReport matches admin P&L UI.
 type RevenueReport struct {
-	From       string       `json:"from"`
-	To         string       `json:"to"`
-	Currency   string       `json:"currency"`
-	TotalKobo  int64        `json:"total_kobo"`
-	GroupBy    string       `json:"group_by"`
-	Rows       []RevenueRow `json:"rows"`
-	Policy     string       `json:"revenue_policy"`
+	From      string       `json:"from"`
+	To        string       `json:"to"`
+	Currency  string       `json:"currency"`
+	TotalKobo int64        `json:"total_kobo"`
+	GroupBy   string       `json:"group_by"`
+	Rows      []RevenueRow `json:"rows"`
+	Policy    string       `json:"revenue_policy"`
 }
 
 // RevenueGrouped builds breakdown for day|channel|package|site.
-func (s *Service) RevenueGrouped(ctx context.Context, orgID uuid.UUID, from, to, groupBy string) (RevenueReport, error) {
+func (s *Service) RevenueGrouped(ctx context.Context, orgID uuid.UUID, from, to, groupBy string, lagos bool) (RevenueReport, error) {
 	if groupBy == "" {
 		groupBy = "day"
 	}
@@ -284,6 +284,9 @@ func (s *Service) RevenueGrouped(ctx context.Context, orgID uuid.UUID, from, to,
 			)
 			SELECT d::text AS key, COALESCE(SUM(amt),0), COUNT(*) FROM events GROUP BY 1 ORDER BY 1 DESC`
 	}
+	if lagos {
+		q = ApplyLagosDates(q)
+	}
 
 	rows, err := s.pool.Query(ctx, q, orgID, from, to)
 	if err != nil {
@@ -321,7 +324,7 @@ func (s *Service) RevenueByDay(ctx context.Context, orgID uuid.UUID, days int) (
 	}
 	to := time.Now().UTC().Format("2006-01-02")
 	from := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
-	rep, err := s.RevenueGrouped(ctx, orgID, from, to, "day")
+	rep, err := s.RevenueGrouped(ctx, orgID, from, to, "day", false)
 	if err != nil {
 		return nil, err
 	}
@@ -331,5 +334,3 @@ func (s *Service) RevenueByDay(ctx context.Context, orgID uuid.UUID, days int) (
 	}
 	return out, nil
 }
-
-

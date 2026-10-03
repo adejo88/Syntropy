@@ -255,6 +255,70 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/me/devices:
+    post:
+      tags: [Auth]
+      operationId: registerPushDevice
+      summary: Register this install for outage notifications
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [platform, push_token, app_version]
+              properties:
+                platform:
+                  type: string
+                  enum: [ios, android]
+                push_token:
+                  type: string
+                  minLength: 1
+                app_version:
+                  type: string
+                  minLength: 1
+      responses:
+        "200":
+          description: Device id for this member, platform, and token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, platform, app_version]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  platform:
+                    type: string
+                  app_version:
+                    type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /v1/me/devices/{id}:
+    delete:
+      tags: [Auth]
+      operationId: deletePushDevice
+      summary: Remove this member's push device
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Removed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /v1/orgs/me:
     get:
       tags: [Orgs]
@@ -2064,6 +2128,12 @@ paths:
           schema:
             type: string
             enum: [day, site, package, channel]
+        - name: tz
+          in: query
+          description: Civil timezone for the from/to dates. Omit to keep the database session date. The only accepted value is Africa/Lagos.
+          schema:
+            type: string
+            enum: [Africa/Lagos]
       responses:
         "200":
           content:

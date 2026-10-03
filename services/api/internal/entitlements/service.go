@@ -167,7 +167,7 @@ func (s *Service) Extend(ctx context.Context, orgID, id, actor uuid.UUID, role a
 		return Entitlement{}, err
 	}
 
-	remain := int(time.Until(newExp).Seconds())
+	remain := radiuswriter.RemainingSeconds(newExp, time.Now().UTC())
 	if remain < 1 {
 		remain = 1
 	}
@@ -367,8 +367,9 @@ func (s *Service) ManualGrant(ctx context.Context, orgID, actor uuid.UUID, role 
 	err := s.pool.QueryRow(ctx, `
 		SELECT duration_sec, service_type, jsonb_build_object(
 			'id', id, 'name', name, 'service_type', service_type,
-			'price_kobo', price_kobo, 'duration_sec', duration_sec,
-			'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users
+			'price_kobo', price_kobo, 'list_price_kobo', price_kobo, 'duration_sec', duration_sec,
+			'data_bytes', data_bytes, 'rate_limit', rate_limit, 'shared_users', shared_users,
+			'fup_rate_limit', fup_rate_limit, 'fup_threshold_bytes', fup_threshold_bytes
 		)
 		FROM packages WHERE id = $1 AND org_id = $2 AND active = true
 	`, packageID, orgID).Scan(&pkgDuration, &svcType, &snap)

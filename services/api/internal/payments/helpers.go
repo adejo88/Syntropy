@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/google/uuid"
@@ -48,6 +49,74 @@ func NewHandoffToken() (raw string, hash []byte, err error) {
 func HandoffHash(raw string) []byte {
 	sum := sha256.Sum256([]byte(raw))
 	return sum[:]
+}
+
+// CheckoutPhoneMatches is true when both values are the same Nigerian mobile.
+func CheckoutPhoneMatches(stored, given string) bool {
+	s := NormalizeNGPhone(stored)
+	g := NormalizeNGPhone(given)
+	if !ValidNGPhone11(s) || !ValidNGPhone11(g) {
+		return false
+	}
+	return hmac.Equal([]byte(s), []byte(g))
+}
+
+// RecoveryKind is the phone-recovery outcome for a paid intent.
+type RecoveryKind int
+
+const (
+	RecoveryDenied RecoveryKind = iota
+	RecoveryPending
+	RecoverySession
+	RecoveryVoucher
+	RecoveryExpired
+)
+
+// PaidRecoveryInput is the paid-intent state used to decide phone recovery.
+type PaidRecoveryInput struct {
+	PhoneOK           bool
+	IntentStatus      string
+	Fulfillment       string
+	EntitlementStatus string
+	ExpiresAt         time.Time
+	HasUsername       bool
+	Now               time.Time
+}
+
+// DecidePaidRecovery says whether a matching checkout phone may receive access.
+// A wrong phone and an unpaid intent are the same denial so callers do not
+// learn which one failed. Provision that has not reached RADIUS stays pending.
+func DecidePaidRecovery(in PaidRecoveryInput) RecoveryKind {
+	if !in.PhoneOK {
+		return RecoveryDenied
+	}
+	switch in.IntentStatus {
+	case "paid", "fulfillment_pending", "fulfilled":
+	default:
+		return RecoveryDenied
+	}
+	if in.Fulfillment == "voucher" {
+		if in.IntentStatus == "fulfillment_pending" {
+			return RecoveryPending
+		}
+		return RecoveryVoucher
+	}
+	switch in.EntitlementStatus {
+	case "", "pending_fulfillment":
+		return RecoveryPending
+	case "expired", "revoked":
+		return RecoveryExpired
+	}
+	if !in.ExpiresAt.IsZero() && !in.Now.Before(in.ExpiresAt) {
+		return RecoveryExpired
+	}
+	if in.EntitlementStatus == "active" || in.EntitlementStatus == "grace" {
+		if in.HasUsername {
+			return RecoverySession
+		}
+		return RecoveryPending
+	}
+	return RecoveryDenied
 }
 
 // HandoffOK is a constant-time compare of token vs stored hash.
@@ -225,7 +294,7 @@ func (s *Service) revealVoucher(ctx context.Context, orgID, voucherID uuid.UUID,
 	return h, c
 }
 
-func IntentReturnURL(portal, slug string, intentID uuid.UUID, mac, ip, linkLogin, dst string) string {
+func IntentReturnURL(portal, slug string, intentID uuid.UUID, mac, ip, linkLogin, dst, handoff string) string {
 	base := strings.TrimRight(portal, "/")
 	if base == "" {
 		base = "https://syntropy.com.ng"
@@ -246,6 +315,11 @@ func IntentReturnURL(portal, slug string, intentID uuid.UUID, mac, ip, linkLogin
 	}
 	if d := safeDestination(dst); d != "" {
 		q.Set("dst", d)
+	}
+	// Bank apps return in a fresh webview. The portal cookie does not come
+	// with them, so the reveal secret has to ride on this callback URL.
+	if tok := strings.TrimSpace(handoff); tok != "" {
+		q.Set("handoff", tok)
 	}
 	u.RawQuery = q.Encode()
 	return u.String()

@@ -407,22 +407,29 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid json")
 		return
 	}
+	codeKey := redeemCodeKey(req.Code)
+	if redeemBlocked(w, r, codeKey) {
+		return
+	}
 	res, err := h.svc.RedeemVoucher(r.Context(), req.Code, req.RouterSlug, req.MacAddress)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrNotFound):
+			redeemFailed(r, codeKey)
 			httpx.WriteError(w, http.StatusNotFound, "VOUCHER_NOT_FOUND", "Invalid code")
 		case errors.Is(err, ErrVoucherUsed):
 			httpx.WriteError(w, http.StatusConflict, "VOUCHER_USED", "This code is no longer valid")
 		case errors.Is(err, ErrSessionExpired):
 			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
 		case errors.Is(err, ErrForbidden):
+			redeemFailed(r, codeKey)
 			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "This code is not valid on this hotspot")
 		default:
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "VOUCHER_REDEEM_FAILED", err.Error())
 		}
 		return
 	}
+	redeemSucceeded(codeKey)
 	httpx.WriteJSON(w, http.StatusOK, RedeemResponse(res))
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
 var (
@@ -70,6 +71,20 @@ func GraceIdentityOK(mac, ip string) bool {
 	return strings.TrimSpace(mac) != "" || strings.TrimSpace(ip) != ""
 }
 
+// NormalizeGraceMAC rejects a non-empty value that is not a MAC address.
+// An empty MAC is allowed when the server observed an IP.
+func NormalizeGraceMAC(mac string) (string, error) {
+	mac = strings.TrimSpace(mac)
+	if mac == "" {
+		return "", nil
+	}
+	norm := radiuswriter.NormalizeMAC(mac)
+	if norm == "" {
+		return "", ErrInvalidInput
+	}
+	return norm, nil
+}
+
 // StartGrace activates short unpaid access after intent (bank transfer).
 func (s *Service) StartGrace(ctx context.Context, intentID uuid.UUID, mac, ip, phone string) (expiresAt time.Time, err error) {
 	tx, err := s.pool.Begin(ctx)
@@ -112,31 +127,42 @@ func (s *Service) StartGrace(ctx context.Context, intentID uuid.UUID, mac, ip, p
 
 	now := s.clock().UTC()
 	if mac != "" {
+		norm, err := NormalizeGraceMAC(mac)
+		if err != nil {
+			return time.Time{}, err
+		}
+		mac = norm
 		var n int
-		_ = tx.QueryRow(ctx, `
+		if err := tx.QueryRow(ctx, `
 			SELECT COUNT(*) FROM grace_grants
 			WHERE org_id = $1 AND mac_address = $2::macaddr AND granted_at > $3
-		`, orgID, mac, now.Add(-time.Hour)).Scan(&n)
+		`, orgID, mac, now.Add(-time.Hour)).Scan(&n); err != nil {
+			return time.Time{}, err
+		}
 		if n >= p.GraceGrantsPerMACPerHour {
 			return time.Time{}, ErrRateLimited
 		}
 	}
 	if ip != "" {
 		var n int
-		_ = tx.QueryRow(ctx, `
+		if err := tx.QueryRow(ctx, `
 			SELECT COUNT(*) FROM grace_grants
 			WHERE org_id = $1 AND client_ip = $2::inet AND granted_at > $3
-		`, orgID, ip, now.Add(-time.Hour)).Scan(&n)
+		`, orgID, ip, now.Add(-time.Hour)).Scan(&n); err != nil {
+			return time.Time{}, err
+		}
 		if n >= p.GraceGrantsPerIPPerHour {
 			return time.Time{}, ErrRateLimited
 		}
 	}
 	if phone != "" {
 		var n int
-		_ = tx.QueryRow(ctx, `
+		if err := tx.QueryRow(ctx, `
 			SELECT COUNT(*) FROM grace_grants
 			WHERE org_id = $1 AND phone = $2 AND granted_at > $3
-		`, orgID, phone, now.Add(-24*time.Hour)).Scan(&n)
+		`, orgID, phone, now.Add(-24*time.Hour)).Scan(&n); err != nil {
+			return time.Time{}, err
+		}
 		if n >= p.GraceGrantsPerPhonePerDay {
 			return time.Time{}, ErrRateLimited
 		}

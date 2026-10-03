@@ -50,7 +50,7 @@ func HotspotHTML(portalBase, slug, file string) string {
 	case "alogin.html":
 		return HotspotALoginHTML()
 	case "error.html":
-		return HotspotErrorHTML()
+		return HotspotErrorHTML(portalBase, slug)
 	default:
 		return HotspotLoginHTML(portalBase, slug)
 	}
@@ -267,10 +267,17 @@ func HotspotALoginHTML() string {
 }
 
 // HotspotErrorHTML is shown on Access-Reject. It must not meta-refresh to Gate
-// (that looped "session restored" with no internet). HP-14: known RADIUS
-// reject reasons map to actionable copy instead of raw $(error) strings.
-func HotspotErrorHTML() string {
-	return `<!DOCTYPE html>
+// (that looped "session restored" with no internet). The manual link returns
+// the customer to the portal, where the checkout phone can finish a paid
+// session. HP-14: known RADIUS reject reasons map to actionable copy.
+func HotspotErrorHTML(portalBase, slug string) string {
+	base := NormalizePortalBase(portalBase)
+	slug = strings.Trim(strings.TrimSpace(slug), "/")
+	if slug == "" {
+		slug = "main"
+	}
+	gate := html.EscapeString(base + "/p/" + slug)
+	return fmt.Sprintf(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -291,7 +298,8 @@ func HotspotErrorHTML() string {
     <h1 id="syn-title">Could not start your session</h1>
     <p id="syn-msg">$(error)</p>
     <p class="raw" id="syn-raw"></p>
-    <a class="btn" href="$(link-login-only)">Try again</a>
+    <a class="btn" href="%s">Back to the Wi-Fi page</a>
+    <p><a href="$(link-login-only)">Try the login page again</a></p>
   </div>
   <script>
     (function () {
@@ -321,7 +329,7 @@ func HotspotErrorHTML() string {
   </script>
 </body>
 </html>
-`
+`, gate)
 }
 
 // ServeHotspotFile is GET /hotspot/{slug}/{file} for bootstrap /tool fetch.

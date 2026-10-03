@@ -26,3 +26,16 @@ func TestGraceIdentityOK(t *testing.T) {
 		t.Fatal("ip only ok")
 	}
 }
+
+func TestNormalizeGraceMAC(t *testing.T) {
+	if mac, err := NormalizeGraceMAC(""); err != nil || mac != "" {
+		t.Fatalf("empty: %q %v", mac, err)
+	}
+	mac, err := NormalizeGraceMAC("aa-bb-cc-dd-ee-ff")
+	if err != nil || mac != "AA:BB:CC:DD:EE:FF" {
+		t.Fatalf("mac: %q %v", mac, err)
+	}
+	if _, err := NormalizeGraceMAC("not-a-mac"); err != ErrInvalidInput {
+		t.Fatalf("garbage mac: %v", err)
+	}
+}
