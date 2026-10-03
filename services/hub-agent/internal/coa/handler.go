@@ -212,6 +212,9 @@ func buildPacket(pktCode byte, secret, username, acctSessionID, nasIdent string,
 			binary.BigEndian.PutUint32(buf, n)
 			attrs = append(attrs, encodeAttr(27, buf)...)
 		}
+		if rate := extra["Mikrotik-Rate-Limit"]; rate != "" {
+			attrs = append(attrs, encodeMikrotikRateLimit(rate)...)
+		}
 	}
 	ts := make([]byte, 4)
 	binary.BigEndian.PutUint32(ts, uint32(time.Now().Unix()))
@@ -261,6 +264,20 @@ func attrValue(pkt []byte, typ byte) []byte {
 		i += l
 	}
 	return nil
+}
+
+// encodeMikrotikRateLimit is Vendor-Specific (26), MikroTik vendor 14988, attribute 8 (string).
+func encodeMikrotikRateLimit(rate string) []byte {
+	val := []byte(rate)
+	if len(val) > 247 {
+		val = val[:247]
+	}
+	vendor := make([]byte, 4+2+len(val))
+	binary.BigEndian.PutUint32(vendor[:4], 14988)
+	vendor[4] = 8
+	vendor[5] = byte(2 + len(val))
+	copy(vendor[6:], val)
+	return encodeAttr(26, vendor)
 }
 
 func encodeAttr(typ byte, val []byte) []byte {

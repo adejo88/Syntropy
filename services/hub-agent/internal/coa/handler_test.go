@@ -36,6 +36,27 @@ func TestDisconnectPacketHasMessageAuthenticator(t *testing.T) {
 	}
 }
 
+func TestMikrotikRateLimitCoA(t *testing.T) {
+	pkt := buildPacket(43, "secret", "e_user", "sess-1", "syn-nas", map[string]string{
+		"Mikrotik-Rate-Limit": "512k/512k",
+		"Session-Timeout":     "60",
+	})
+	vsa := attrValue(pkt, 26)
+	if len(vsa) < 6 {
+		t.Fatalf("vsa %v", vsa)
+	}
+	vendor := uint32(vsa[0])<<24 | uint32(vsa[1])<<16 | uint32(vsa[2])<<8 | uint32(vsa[3])
+	if vendor != 14988 || vsa[4] != 8 {
+		t.Fatalf("vendor attr %d type %d", vendor, vsa[4])
+	}
+	if string(vsa[6:]) != "512k/512k" {
+		t.Fatalf("rate %q", vsa[6:])
+	}
+	if !hasAttr(pkt, 27) {
+		t.Fatal("session timeout still required")
+	}
+}
+
 func TestMapRadiusCode(t *testing.T) {
 	if c, ok := mapCode(41); !ok || c != "Disconnect-ACK" {
 		t.Fatal(c)
