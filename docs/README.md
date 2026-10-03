@@ -79,6 +79,7 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | Doc | Path | Authority |
 | :--- | :--- | :--- |
 | **PRD** | [`prd/2026-08-03-syntropy-prd.md`](./prd/2026-08-03-syntropy-prd.md) | Product scope, FR/NFR, journeys, phases |
+| **Pulse mobile PRD** | [`prd/2026-09-30-admin-mobile-prd.md`](./prd/2026-09-30-admin-mobile-prd.md) | Admin phone app: operate the network away from a desk |
 
 ### 3. Architecture & design
 
@@ -92,6 +93,7 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | **Router setup system** | [`design/2026-08-07-router-setup-system.md`](./design/2026-08-07-router-setup-system.md) | Guided MikroTik onboarding: wait-for-online, Phase A/B config, ports/DNS/DHCP/Hotspot/PPPoE |
 | **VPS edge plane + org inventory** | [`design/2026-08-07-vps-edge-plane-org-provisioning.md`](./design/2026-08-07-vps-edge-plane-org-provisioning.md) | Single VPS; host WG; Docker core+edge via deploy script; org create = DB inventory only |
 | **Contabo / VPS install** | [`ops/2026-08-07-contabo-vps-install.md`](./ops/2026-08-07-contabo-vps-install.md) | `deploy/vps/deploy.sh` one-command deploy |
+| **OpenShip VPS** | [`ops/2026-10-03-openship-vps-self-deploy.md`](./ops/2026-10-03-openship-vps-self-deploy.md) | New project on the existing OpenShip server; edge serves `syntropy.com.ng` |
 
 ### 4. Domain language
 
@@ -126,6 +128,7 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | :--- | :--- |
 | Test strategy | [`test/2026-08-03-syntropy-test-strategy.md`](./test/2026-08-03-syntropy-test-strategy.md) |
 | Deployment / environments | [`ops/2026-08-03-syntropy-deployment.md`](./ops/2026-08-03-syntropy-deployment.md) |
+| OpenShip self-deploy | [`ops/2026-10-03-openship-vps-self-deploy.md`](./ops/2026-10-03-openship-vps-self-deploy.md) |
 | Ops runbooks | [`ops/2026-08-03-syntropy-runbook-skeleton.md`](./ops/2026-08-03-syntropy-runbook-skeleton.md) |
 
 ### 8. Engineering standards

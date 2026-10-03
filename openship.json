@@ -1,0 +1,305 @@
+{
+  "$schema": "https://openship.io/openship.schema.json",
+  "runtime": "docker",
+  "rootDirectory": ".",
+  "domains": [
+    {
+      "domain": "www.syntropy.com.ng",
+      "port": 3000,
+      "type": "custom"
+    }
+  ],
+  "services": [
+    {
+      "name": "postgres",
+      "image": "postgres:16-alpine",
+      "exposed": false,
+      "restart": "unless-stopped",
+      "env": {
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_DB": "syntropy",
+        "POSTGRES_APP_USER": "syntropy_app",
+        "POSTGRES_MIGRATE_USER": "syntropy_migrate",
+        "POSTGRES_RADIUS_USER": "syntropy_radius"
+      },
+      "volumes": [
+        "pg_data:/var/lib/postgresql/data"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U postgres -d syntropy"
+        ],
+        "interval": "5s",
+        "timeout": "5s",
+        "retries": 12,
+        "startPeriod": "20s"
+      },
+      "resources": {
+        "memoryMb": 1024
+      },
+      "advanced": {
+        "files": [
+          {
+            "path": "/docker-entrypoint-initdb.d/01-roles.sh",
+            "content": "#!/bin/bash\n# First-boot only (empty volume). Ongoing password sync: ../pg-sync-roles.sh\nset -euo pipefail\n\nAPP_USER=\"${POSTGRES_APP_USER:-syntropy_app}\"\nMIG_USER=\"${POSTGRES_MIGRATE_USER:-syntropy_migrate}\"\nRADIUS_USER=\"${POSTGRES_RADIUS_USER:-syntropy_radius}\"\nAPP_PASSWORD=\"${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}\"\nMIG_PASSWORD=\"${POSTGRES_MIGRATE_PASSWORD:?POSTGRES_MIGRATE_PASSWORD is required}\"\nRADIUS_PASSWORD=\"${POSTGRES_RADIUS_PASSWORD:?POSTGRES_RADIUS_PASSWORD is required}\"\n\ncase \"$APP_USER\" in\n  *[!a-zA-Z0-9_]* | \"\" ) echo \"invalid POSTGRES_APP_USER\" >&2; exit 1 ;;\nesac\ncase \"$MIG_USER\" in\n  *[!a-zA-Z0-9_]* | \"\" ) echo \"invalid POSTGRES_MIGRATE_USER\" >&2; exit 1 ;;\nesac\ncase \"$RADIUS_USER\" in\n  *[!a-zA-Z0-9_]* | \"\" ) echo \"invalid POSTGRES_RADIUS_USER\" >&2; exit 1 ;;\nesac\n\npsql -v ON_ERROR_STOP=1 --username \"$POSTGRES_USER\" --dbname \"$POSTGRES_DB\" \\\n  -v app_user=\"$APP_USER\" \\\n  -v mig_user=\"$MIG_USER\" \\\n  -v radius_user=\"$RADIUS_USER\" \\\n  -v app_password=\"$APP_PASSWORD\" \\\n  -v mig_password=\"$MIG_PASSWORD\" \\\n  -v radius_password=\"$RADIUS_PASSWORD\" <<'EOSQL'\nSELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'app_user', :'app_password')\nWHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'app_user')\n\\gexec\n\nSELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'mig_user', :'mig_password')\nWHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'mig_user')\n\\gexec\n\nSELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'radius_user', :'radius_password')\nWHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'radius_user')\n\\gexec\n\nSELECT format('GRANT ALL PRIVILEGES ON DATABASE %I TO %I', current_database(), :'mig_user')\n\\gexec\nSELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'app_user')\n\\gexec\nSELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'radius_user')\n\\gexec\n\nGRANT ALL ON SCHEMA public TO CURRENT_USER;\nSELECT format('GRANT ALL ON SCHEMA public TO %I', :'mig_user')\n\\gexec\nSELECT format('GRANT USAGE ON SCHEMA public TO %I', :'app_user')\n\\gexec\nSELECT format('GRANT USAGE ON SCHEMA public TO %I', :'radius_user')\n\\gexec\nSELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', :'app_user')\n\\gexec\nSELECT format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', :'app_user')\n\\gexec\nSELECT format(\n  'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I',\n  :'mig_user', :'app_user')\n\\gexec\nSELECT format(\n  'ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %I',\n  :'mig_user', :'app_user')\n\\gexec\nEOSQL\n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "postgres-roles",
+      "image": "postgres:16-alpine",
+      "exposed": false,
+      "restart": "no",
+      "dependsOn": [
+        "postgres"
+      ],
+      "env": {
+        "PGHOST": "postgres",
+        "PGUSER": "postgres",
+        "PGDATABASE": "syntropy",
+        "POSTGRES_APP_USER": "syntropy_app",
+        "POSTGRES_MIGRATE_USER": "syntropy_migrate",
+        "POSTGRES_RADIUS_USER": "syntropy_radius"
+      },
+      "command": "sh /pg-sync-roles.sh",
+      "resources": {
+        "memoryMb": 128
+      },
+      "advanced": {
+        "entrypoint": [
+          "/bin/sh",
+          "-c"
+        ],
+        "files": [
+          {
+            "path": "/pg-sync-roles.sh",
+            "content": "#!/bin/sh\n# Apply app/migrate role passwords on every compose start (initdb only runs on first volume).\nset -eu\n\nAPP_USER=\"${POSTGRES_APP_USER:-syntropy_app}\"\nMIG_USER=\"${POSTGRES_MIGRATE_USER:-syntropy_migrate}\"\nRADIUS_USER=\"${POSTGRES_RADIUS_USER:-syntropy_radius}\"\nAPP_PASSWORD=\"${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}\"\nMIG_PASSWORD=\"${POSTGRES_MIGRATE_PASSWORD:?POSTGRES_MIGRATE_PASSWORD is required}\"\nRADIUS_PASSWORD=\"${POSTGRES_RADIUS_PASSWORD:?POSTGRES_RADIUS_PASSWORD is required}\"\n\ncase \"$APP_USER\" in\n  *[!a-zA-Z0-9_]* | \"\" ) echo \"invalid POSTGRES_APP_USER\" >&2; exit 1 ;;\nesac\ncase \"$MIG_USER\" in\n  *[!a-zA-Z0-9_]* | \"\" ) echo \"invalid POSTGRES_MIGRATE_USER\" >&2; exit 1 ;;\nesac\ncase \"$RADIUS_USER\" in\n  *[!a-zA-Z0-9_]* | \"\" ) echo \"invalid POSTGRES_RADIUS_USER\" >&2; exit 1 ;;\nesac\n\ni=0\nuntil pg_isready -h \"${PGHOST:-postgres}\" -U \"${PGUSER:-postgres}\" -d \"${PGDATABASE:-syntropy}\" >/dev/null 2>&1; do\n  i=$((i + 1))\n  if [ \"$i\" -gt 60 ]; then\n    echo \"postgres not ready\" >&2\n    exit 1\n  fi\n  sleep 1\ndone\n\npsql -v ON_ERROR_STOP=1 \\\n  -v app_user=\"$APP_USER\" \\\n  -v mig_user=\"$MIG_USER\" \\\n  -v radius_user=\"$RADIUS_USER\" \\\n  -v app_password=\"$APP_PASSWORD\" \\\n  -v mig_password=\"$MIG_PASSWORD\" \\\n  -v radius_password=\"$RADIUS_PASSWORD\" <<'EOSQL'\nSELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'app_user', :'app_password')\nWHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'app_user')\n\\gexec\nSELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'mig_user', :'mig_password')\nWHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'mig_user')\n\\gexec\nSELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'radius_user', :'radius_password')\nWHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'radius_user')\n\\gexec\nSELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'app_user', :'app_password')\n\\gexec\nSELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'mig_user', :'mig_password')\n\\gexec\nSELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'radius_user', :'radius_password')\n\\gexec\nSELECT format('GRANT ALL PRIVILEGES ON DATABASE %I TO %I', current_database(), :'mig_user')\n\\gexec\nSELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'app_user')\n\\gexec\nSELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'radius_user')\n\\gexec\nSELECT format('GRANT ALL ON SCHEMA public TO %I', :'mig_user')\n\\gexec\nSELECT format('GRANT USAGE ON SCHEMA public TO %I', :'app_user')\n\\gexec\nSELECT format('GRANT USAGE ON SCHEMA public TO %I', :'radius_user')\n\\gexec\nSELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', :'app_user')\n\\gexec\nSELECT format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', :'app_user')\n\\gexec\nSELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I', :'mig_user', :'app_user')\n\\gexec\nSELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %I', :'mig_user', :'app_user')\n\\gexec\nSELECT format('GRANT SELECT ON nas, radcheck, radreply, radgroupcheck, radgroupreply, radusergroup TO %I', :'radius_user')\nWHERE to_regclass('public.radcheck') IS NOT NULL\n\\gexec\nSELECT format('GRANT SELECT, INSERT, UPDATE ON radacct, radpostauth TO %I', :'radius_user')\nWHERE to_regclass('public.radacct') IS NOT NULL\n\\gexec\nSELECT format('GRANT SELECT, INSERT, UPDATE ON nasreload TO %I', :'radius_user')\nWHERE to_regclass('public.nasreload') IS NOT NULL\n\\gexec\nSELECT format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', :'radius_user')\n\\gexec\nEOSQL\n"
+          }
+        ]
+      }
+    },
+    {
+      "name": "api",
+      "build": "services/api",
+      "dockerfile": "Dockerfile",
+      "exposed": false,
+      "restart": "unless-stopped",
+      "dependsOn": [
+        "postgres",
+        "postgres-roles"
+      ],
+      "command": "/app/api",
+      "commandArgv": [
+        "/app/api"
+      ],
+      "env": {
+        "SYNTROPY_ENV": "production",
+        "SYNTROPY_HTTP_ADDR": ":8080",
+        "SYNTROPY_PUBLIC_API_BASE": "https://syntropy.com.ng",
+        "SYNTROPY_PUBLIC_PORTAL_BASE": "https://syntropy.com.ng",
+        "SYNTROPY_PUBLIC_APP_BASE": "https://syntropy.com.ng",
+        "SYNTROPY_PUBLIC_HOST": "syntropy.com.ng",
+        "SYNTROPY_CORS_ORIGINS": "https://syntropy.com.ng,https://www.syntropy.com.ng",
+        "SYNTROPY_JWT_ACCESS_TTL": "15m",
+        "SYNTROPY_JWT_REFRESH_TTL": "168h",
+        "SYNTROPY_JWT_ISSUER": "syntropy",
+        "SYNTROPY_JWT_AUDIENCE": "syntropy-api",
+        "SYNTROPY_KMS_KEY_ID": "vps/production",
+        "SYNTROPY_KMS_KEY_VERSION": "1",
+        "SYNTROPY_LOG_LEVEL": "info",
+        "SYNTROPY_PAYSTACK_MOCK": "0",
+        "SYNTROPY_COMMS_MOCK": "0",
+        "SYNTROPY_DOCS_PUBLIC": "0",
+        "SYNTROPY_RADIUS_HOST": "syntropy.com.ng",
+        "SYNTROPY_RADIUS_AUTH_PORT": "1812",
+        "SYNTROPY_RADIUS_ACCT_PORT": "1813",
+        "SYNTROPY_WG_HUB_ENDPOINT": "syntropy.com.ng:51820",
+        "SYNTROPY_WG_SUBNET": "10.0.0.0/24",
+        "SYNTROPY_HUB_AGENT_BASE_URL": "http://wireguard:8090",
+        "SYNTROPY_PROVISION_STRICT": "1",
+        "SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK": "0",
+        "SYNTROPY_WORKER_HEALTH_ADDR": "127.0.0.1:8081"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "wget",
+          "-qO-",
+          "http://127.0.0.1:8080/healthz"
+        ],
+        "interval": "10s",
+        "timeout": "3s",
+        "retries": 8,
+        "startPeriod": "20s"
+      },
+      "readiness": {
+        "enabled": true,
+        "path": "/healthz",
+        "port": 8080,
+        "timeoutSeconds": 180,
+        "onFailure": "fail"
+      },
+      "resources": {
+        "memoryMb": 512
+      }
+    },
+    {
+      "name": "worker",
+      "build": "services/api",
+      "dockerfile": "Dockerfile",
+      "exposed": false,
+      "restart": "unless-stopped",
+      "dependsOn": [
+        "postgres",
+        "postgres-roles",
+        "api"
+      ],
+      "command": "/app/worker",
+      "commandArgv": [
+        "/app/worker"
+      ],
+      "env": {
+        "SYNTROPY_ENV": "production",
+        "SYNTROPY_HTTP_ADDR": ":8080",
+        "SYNTROPY_PUBLIC_API_BASE": "https://syntropy.com.ng",
+        "SYNTROPY_PUBLIC_PORTAL_BASE": "https://syntropy.com.ng",
+        "SYNTROPY_PUBLIC_APP_BASE": "https://syntropy.com.ng",
+        "SYNTROPY_PUBLIC_HOST": "syntropy.com.ng",
+        "SYNTROPY_CORS_ORIGINS": "https://syntropy.com.ng,https://www.syntropy.com.ng",
+        "SYNTROPY_JWT_ACCESS_TTL": "15m",
+        "SYNTROPY_JWT_REFRESH_TTL": "168h",
+        "SYNTROPY_JWT_ISSUER": "syntropy",
+        "SYNTROPY_JWT_AUDIENCE": "syntropy-api",
+        "SYNTROPY_KMS_KEY_ID": "vps/production",
+        "SYNTROPY_KMS_KEY_VERSION": "1",
+        "SYNTROPY_LOG_LEVEL": "info",
+        "SYNTROPY_PAYSTACK_MOCK": "0",
+        "SYNTROPY_COMMS_MOCK": "0",
+        "SYNTROPY_DOCS_PUBLIC": "0",
+        "SYNTROPY_RADIUS_HOST": "syntropy.com.ng",
+        "SYNTROPY_RADIUS_AUTH_PORT": "1812",
+        "SYNTROPY_RADIUS_ACCT_PORT": "1813",
+        "SYNTROPY_WG_HUB_ENDPOINT": "syntropy.com.ng:51820",
+        "SYNTROPY_WG_SUBNET": "10.0.0.0/24",
+        "SYNTROPY_HUB_AGENT_BASE_URL": "http://wireguard:8090",
+        "SYNTROPY_PROVISION_STRICT": "1",
+        "SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK": "0",
+        "SYNTROPY_WORKER_HEALTH_ADDR": "127.0.0.1:8081"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "wget",
+          "-qO-",
+          "http://127.0.0.1:8081/healthz"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 6,
+        "startPeriod": "20s"
+      },
+      "resources": {
+        "memoryMb": 512
+      }
+    },
+    {
+      "name": "web",
+      "build": "apps/web",
+      "dockerfile": "Dockerfile",
+      "exposed": true,
+      "exposedPort": "3000",
+      "domain": "syntropy.com.ng",
+      "customDomain": "syntropy.com.ng",
+      "domainType": "custom",
+      "ports": [
+        "127.0.0.1:3100:3000"
+      ],
+      "restart": "unless-stopped",
+      "dependsOn": [
+        "api"
+      ],
+      "buildArgs": {
+        "NEXT_PUBLIC_SYNTROPY_API_BASE": "same-origin",
+        "SYNTROPY_API_PROXY_TARGET": "http://api:8080"
+      },
+      "env": {
+        "NODE_ENV": "production",
+        "NEXT_PUBLIC_SYNTROPY_API_BASE": "same-origin",
+        "SYNTROPY_API_PROXY_TARGET": "http://api:8080"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "wget",
+          "-qO-",
+          "http://127.0.0.1:3000"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "retries": 6,
+        "startPeriod": "40s"
+      },
+      "readiness": {
+        "enabled": true,
+        "path": "/",
+        "port": 3000,
+        "timeoutSeconds": 180,
+        "onFailure": "fail"
+      },
+      "resources": {
+        "memoryMb": 512
+      }
+    },
+    {
+      "name": "radius",
+      "build": "deploy/radius",
+      "dockerfile": "Dockerfile",
+      "exposed": false,
+      "restart": "unless-stopped",
+      "dependsOn": [
+        "postgres",
+        "postgres-roles",
+        "api"
+      ],
+      "ports": [
+        "1812:1812/udp",
+        "1813:1813/udp"
+      ],
+      "env": {
+        "SYNTROPY_RADIUS_DB_HOST": "postgres",
+        "SYNTROPY_RADIUS_DB_PORT": "5432",
+        "SYNTROPY_RADIUS_DB_NAME": "syntropy",
+        "SYNTROPY_RADIUS_DB_USER": "syntropy_radius"
+      },
+      "resources": {
+        "memoryMb": 256
+      }
+    },
+    {
+      "name": "hub-agent-image",
+      "build": "services/hub-agent",
+      "dockerfile": "Dockerfile",
+      "exposed": false,
+      "restart": "no",
+      "advanced": {
+        "entrypoint": ["/bin/true"]
+      }
+    },
+    {
+      "name": "wireguard-ensure",
+      "build": "deploy/openship",
+      "dockerfile": "Dockerfile",
+      "exposed": false,
+      "restart": "no",
+      "dependsOn": ["api", "hub-agent-image"],
+      "env": {
+        "SYNTROPY_PUBLIC_HOST": "syntropy.com.ng"
+      },
+      "volumes": [
+        "/var/run/docker.sock:/var/run/docker.sock"
+      ]
+    }
+  ]
+}
