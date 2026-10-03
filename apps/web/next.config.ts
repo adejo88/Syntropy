@@ -30,6 +30,11 @@ const nextConfig: NextConfig = {
       { source: "/readyz", destination: `${apiTarget}/readyz` },
       { source: "/docs", destination: `${apiTarget}/docs` },
       { source: "/docs/:path*", destination: `${apiTarget}/docs/:path*` },
+      { source: "/bootstrap/:path*", destination: `${apiTarget}/bootstrap/:path*` },
+      { source: "/network-config/:path*", destination: `${apiTarget}/network-config/:path*` },
+      { source: "/hotspot/:path*", destination: `${apiTarget}/hotspot/:path*` },
+      { source: "/openapi.yaml", destination: `${apiTarget}/openapi.yaml` },
+      { source: "/openapi.json", destination: `${apiTarget}/openapi.json` },
       { source: "/openapi/:path*", destination: `${apiTarget}/openapi/:path*` },
     ];
   },

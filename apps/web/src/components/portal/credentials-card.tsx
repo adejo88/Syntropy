@@ -95,6 +95,8 @@ type CredentialsCardProps = {
   autoConnect?: boolean;
   slug?: string;
   mac?: string;
+  /** Fired when the browser is sent to the router login page. */
+  onConnect?: () => void;
 };
 
 export function CredentialsCard({
@@ -112,12 +114,15 @@ export function CredentialsCard({
   autoConnect = true,
   slug,
   mac,
+  onConnect,
 }: CredentialsCardProps) {
   const extraHosts = loginHosts ?? NO_HOSTS;
   const loginURL = resolveHotspotLogin(linkLogin, extraHosts, fallbackLogin);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [countdown, setCountdown] = useState(3);
   const autoOnce = useRef(false);
+  const onConnectRef = useRef(onConnect);
+  onConnectRef.current = onConnect;
 
   function copy(text: string, label: string) {
     void import("@/lib/clipboard")
@@ -138,6 +143,7 @@ export function CredentialsCard({
     }
     try { sessionStorage.removeItem(autoLoginKey()); } catch { /* private mode */ }
     markAutoLoginAttempted();
+    onConnectRef.current?.();
     submitHotspotLogin(loginURL, username, password, dst);
   }
 
@@ -157,6 +163,7 @@ export function CredentialsCard({
           if (!autoOnce.current) {
             autoOnce.current = true;
             markAutoLoginAttempted();
+            onConnectRef.current?.();
             submitHotspotLogin(loginURL, username, password, dst);
           }
           return 0;

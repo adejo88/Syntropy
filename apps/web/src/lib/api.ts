@@ -639,6 +639,7 @@ export async function createIntent(body: {
   link_login?: string;
   dst?: string;
   fulfillment?: "session" | "voucher";
+  promo_code?: string;
 }) {
   const res = await fetch(`${apiBase()}/v1/portal/intents`, {
     method: "POST",
@@ -771,6 +772,49 @@ export async function fetchHotspotLogin(
     throw new Error(`credentials ${res.status}`);
   }
   return res.json();
+}
+
+export type PhoneRecoverResult = {
+  intent_id?: string;
+  entitlement_id?: string;
+  fulfillment?: string;
+  voucher_code?: string;
+  voucher_hint?: string;
+  restore_token?: string;
+  hotspot_login?: { username: string; password: string };
+};
+
+async function postPhoneRecover(url: string, phone: string): Promise<PhoneRecoverResult> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phone }),
+  });
+  if (!res.ok) {
+    let msg = "Could not restore that payment";
+    let code: string | undefined;
+    try {
+      const j = await res.json();
+      code = j?.error?.code;
+      msg = j?.error?.message || j?.message || msg;
+    } catch {
+      /* keep */
+    }
+    const err = new Error(msg) as Error & { code?: string };
+    err.code = code;
+    throw err;
+  }
+  return res.json();
+}
+
+/** Checkout phone fallback when the bank app did not return the handoff token. */
+export function recoverIntentLogin(intentId: string, phone: string) {
+  return postPhoneRecover(`${apiBase()}/v1/portal/intents/${intentId}/recover`, phone);
+}
+
+/** Newest paid session on this hotspot for the phone used at checkout. */
+export function recoverRouterLogin(slug: string, phone: string) {
+  return postPhoneRecover(`${apiBase()}/v1/portal/${slug}/recover`, phone);
 }
 
 export async function getIntent(id: string) {

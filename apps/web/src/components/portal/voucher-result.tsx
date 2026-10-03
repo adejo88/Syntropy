@@ -10,7 +10,12 @@ type VoucherResultProps = {
   hint?: string | null;
   planName?: string | null;
   accent?: string;
+  /** Portal slug — enables the "Use it now" deep link with ?code= prefill. */
+  slug?: string;
 };
+
+/** Splash params that must survive the jump back to the voucher screen. */
+const CARRY_PARAMS = ["mac", "ip", "link-login", "dst", "link-orig"] as const;
 
 function storageKey(codeHint: string) {
   return `syntropy_voucher_${codeHint}`;
@@ -21,9 +26,22 @@ export function VoucherResult({
   hint,
   planName,
   accent = "#18181b",
+  slug,
 }: VoucherResultProps) {
   const [copied, setCopied] = useState(false);
   const [kept, setKept] = useState("");
+  const [connectHref, setConnectHref] = useState("");
+
+  useEffect(() => {
+    if (!slug) return;
+    const q = new URLSearchParams(window.location.search);
+    const carry = CARRY_PARAMS.map((p) =>
+      q.get(p) ? `${p}=${encodeURIComponent(q.get(p)!)}` : null,
+    )
+      .filter(Boolean)
+      .join("&");
+    setConnectHref(`/p/${slug}${carry ? `?${carry}` : ""}`);
+  }, [slug]);
 
   useEffect(() => {
     if (code) {
@@ -125,7 +143,18 @@ export function VoucherResult({
 
       {/* Share / Copy Action Bar */}
       {display ? (
-        <div className="grid grid-cols-3 gap-2 pt-1">
+        <div className="grid gap-2 pt-1">
+          {slug && connectHref && (
+            <a
+              href={`${connectHref}${connectHref.includes("?") ? "&" : "?"}code=${encodeURIComponent(display)}`}
+              className="flex h-12 items-center justify-center gap-2 rounded-none bg-primary px-3 text-sm font-bold uppercase tracking-widest text-primary-foreground shadow-xs transition-colors hover:bg-primary/90"
+            >
+              <Ticket className="size-4" aria-hidden />
+              <span>Use it now</span>
+            </a>
+          )}
+
+          <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => void copy()}
@@ -167,6 +196,7 @@ export function VoucherResult({
             <MessageCircle className="size-3.5" />
             <span>WhatsApp</span>
           </a>
+          </div>
         </div>
       ) : (
         <p className="text-xs text-muted-foreground">
@@ -179,8 +209,8 @@ export function VoucherResult({
         <p className="font-bold uppercase tracking-wider text-foreground">How to connect on your phone or laptop:</p>
         <ol className="list-decimal pl-4 space-y-0.5">
           <li>Connect to this Wi‑Fi network.</li>
-          <li>When the login page opens, select the <strong>Voucher</strong> tab.</li>
-          <li>Enter the code above and tap <strong>Connect to Wi-Fi</strong>.</li>
+          <li>When the login page opens, enter the code above (or tap Use it now).</li>
+          <li>Tap <strong>Connect to Wi‑Fi</strong> and keep this page open until the Wi‑Fi icon goes live.</li>
         </ol>
       </div>
     </div>

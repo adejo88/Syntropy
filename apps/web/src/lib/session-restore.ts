@@ -33,15 +33,14 @@ export function clearRestoreToken(slug: string): void {
 export function sessionErrorMessage(code?: string, fallback?: string): string {
   switch (code) {
     case "SESSION_EXPIRED":
-      return "Your session ended. Buy a plan or redeem a new voucher.";
+      return "Your session ended. Enter your voucher code again, or buy a plan.";
     case "VOUCHER_USED":
-      return "This code is no longer valid.";
+      return "That code has already been used. Ask the attendant for a new one, or buy a plan.";
     case "VOUCHER_NOT_FOUND":
-      return "Invalid code.";
+      return "We can't find that code. Check it against the ticket — O and 0, I and 1 are easy to mix.";
     case "PROOF_INVALID":
-      return "Could not restore that session.";
     case "RESTORE_INVALID":
-      return "Restore code is invalid or expired.";
+      return "That restore code doesn't work any more. Enter your voucher code instead.";
     default:
       return fallback || "Could not restore your session.";
   }

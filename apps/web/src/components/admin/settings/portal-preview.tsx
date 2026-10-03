@@ -5,7 +5,6 @@ import {
   PortalChrome,
   portalAccent,
 } from "@/components/portal/portal-chrome";
-import { PortalTabStrip } from "@/components/portal/portal-tabs";
 import { PackageCard } from "@/components/portal/package-card";
 import { brandingAssetUrl, type PortalBranding } from "@/lib/api";
 import { portalTabs, stripEmoji } from "@/lib/amenities";
@@ -38,8 +37,6 @@ export function PortalPreview({
     branding.primary_color || branding.accent_color,
   );
   const tabs = portalTabs(branding);
-  const tab =
-    !tabs.showPlans || previewState === "voucher" ? "voucher" : "plans";
   const showLogo = branding.show_logo !== false;
   const amenities = (branding.amenities ?? []).map(stripEmoji);
 
@@ -52,7 +49,7 @@ export function PortalPreview({
         <div className="flex border border-border bg-muted/40 p-0.5 text-[10px] font-semibold">
           {(
             [
-              ["plans", "Plans", tabs.showPlans],
+              ["plans", "Buy", tabs.showPlans],
               ["voucher", "Voucher", true],
               ["connected", "Online", true],
             ] as const
@@ -109,13 +106,7 @@ export function PortalPreview({
               </div>
             ) : (
               <div className="space-y-3">
-                <PortalTabStrip
-                  tab={tab}
-                  onChange={(t) => onPreviewState(t)}
-                  accent={accent}
-                  showPlans={tabs.showPlans}
-                />
-                {tab === "voucher" ? (
+                {previewState === "voucher" || !tabs.showPlans ? (
                   <div className="border border-slate-200 bg-white p-4 space-y-2">
                     <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                       Voucher code
@@ -128,14 +119,23 @@ export function PortalPreview({
                       style={{ backgroundColor: accent }}
                     >
                       <Ticket className="size-4" />
-                      Redeem
+                      Connect to Wi‑Fi
                     </div>
+                    {tabs.showPlans && (
+                      <div className="space-y-1 pt-1">
+                        <p className="text-[11px] text-slate-500">
+                          No ticket at the counter?
+                        </p>
+                        <div className="flex h-11 items-center justify-center gap-1.5 border border-slate-300 bg-white text-xs font-bold uppercase tracking-widest text-slate-800">
+                          Buy a Wi‑Fi plan
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <PackageCard
                     pkg={SAMPLE_PACKAGE}
                     buying={false}
-                    featured
                     accent={accent}
                     onBuy={() => undefined}
                     payLabel="Pay & Connect"

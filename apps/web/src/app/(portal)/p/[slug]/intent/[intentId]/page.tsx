@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -19,6 +19,7 @@ import {
   fetchPackages,
   formatNaira,
   getIntent,
+  recoverIntentLogin,
 } from "@/lib/api";
 import { hotspotLoginFallback } from "@/lib/hotspot-login";
 import { loadHandoff } from "@/lib/handoff";
@@ -116,6 +117,12 @@ export default function IntentStatusPage() {
   const [error, setError] = useState<string | null>(null);
   const confirmed = useRef(false);
   const [pollingStopped, setPollingStopped] = useState(false);
+  const [pollNonce, setPollNonce] = useState(0);
+  const [revealBlocked, setRevealBlocked] = useState(false);
+  const [handedOff, setHandedOff] = useState(false);
+  const [recoverPhone, setRecoverPhone] = useState("");
+  const [recoverBusy, setRecoverBusy] = useState(false);
+  const [recoverMsg, setRecoverMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -174,9 +181,12 @@ export default function IntentStatusPage() {
             `${apiBase()}/v1/portal/entitlements/${data.entitlement_id}/hotspot_login`,
             { headers: handoffHeaders(params.intentId) },
           );
-          if (res.ok) {
+          if (res.status === 401) {
+            setRevealBlocked(true);
+          } else if (res.ok) {
             const body = await res.json();
             if (body.hotspot_login?.password) {
+              setRevealBlocked(false);
               const creds = {
                 username: body.hotspot_login.username,
                 password: body.hotspot_login.password,
@@ -226,7 +236,7 @@ export default function IntentStatusPage() {
       clearInterval(id);
       clearTimeout(stop);
     };
-  }, [params.intentId, params.slug]);
+  }, [params.intentId, params.slug, pollNonce]);
 
   const done =
     intent?.status === "fulfilled" ||
@@ -236,6 +246,52 @@ export default function IntentStatusPage() {
     intent?.status === "failed" || intent?.status === "expired";
   const activating =
     intent?.status === "paid" || intent?.status === "fulfillment_pending";
+  const sessionReady = Boolean(login) || intent?.fulfillment === "voucher";
+  const showRecover = Boolean(done && !login && intent?.fulfillment !== "voucher" && (revealBlocked || pollingStopped));
+
+  async function onRecover(e: FormEvent) {
+    e.preventDefault();
+    const digits = recoverPhone.replace(/\D/g, "").slice(0, 11);
+    if (digits.length !== 11) {
+      setRecoverMsg("Enter the 11-digit phone number you paid with.");
+      return;
+    }
+    setRecoverBusy(true);
+    setRecoverMsg(null);
+    try {
+      const body = await recoverIntentLogin(params.intentId, digits);
+      if (body.voucher_code) {
+        setIntent((prev) =>
+          prev
+            ? { ...prev, fulfillment: "voucher", voucher_code: body.voucher_code, voucher_hint: body.voucher_hint }
+            : prev,
+        );
+        return;
+      }
+      const user = body.hotspot_login?.username;
+      const pass = body.hotspot_login?.password;
+      if (user && pass) {
+        const creds = { username: user, password: pass, kind: "hotspot" as const };
+        setLogin(creds);
+        setRevealBlocked(false);
+        if (body.restore_token) setRestore(body.restore_token);
+        try {
+          sessionStorage.setItem(`syntropy_login_${params.intentId}`, JSON.stringify(creds));
+          if (body.restore_token) {
+            sessionStorage.setItem(`syntropy_restore_${params.intentId}`, body.restore_token);
+          }
+        } catch {
+          /* private mode */
+        }
+        return;
+      }
+      setRecoverMsg("Payment found. Access is still activating — try again in a few seconds.");
+    } catch (err) {
+      setRecoverMsg(err instanceof Error ? err.message : "Could not restore that payment");
+    } finally {
+      setRecoverBusy(false);
+    }
+  }
 
   return (
     <PortalChrome
@@ -289,14 +345,14 @@ export default function IntentStatusPage() {
               <span
                 className={cn(
                   "flex size-7 items-center justify-center rounded-none text-xs font-bold transition-all",
-                  done && (login || intent?.fulfillment === "voucher")
+                  sessionReady
                     ? "bg-emerald-600 text-white"
                     : activating || (done && !login)
                       ? "bg-amber-500 text-white"
                       : "bg-muted text-muted-foreground",
                 )}
               >
-                {done && (login || intent?.fulfillment === "voucher") ? (
+                {sessionReady ? (
                   <Check className="size-4" />
                 ) : activating || (done && !login) ? (
                   <Loader2 className="size-3.5 animate-spin" />
@@ -306,7 +362,7 @@ export default function IntentStatusPage() {
               </span>
               <span
                 className={
-                  done && (login || intent?.fulfillment === "voucher")
+                  sessionReady
                     ? "text-emerald-700 font-bold"
                     : activating || (done && !login)
                       ? "text-amber-700 font-bold"
@@ -322,21 +378,25 @@ export default function IntentStatusPage() {
               <span
                 className={cn(
                   "flex size-7 items-center justify-center rounded-none text-xs font-bold transition-all",
-                  done && (login || intent?.fulfillment === "voucher")
+                  handedOff
                     ? "bg-emerald-600 text-white shadow-2xs"
-                    : "bg-muted text-muted-foreground",
+                    : login
+                      ? "bg-amber-500 text-white"
+                      : "bg-muted text-muted-foreground",
                 )}
               >
-                <Wifi className="size-3.5" />
+                {handedOff ? <Check className="size-4" /> : <Wifi className="size-3.5" />}
               </span>
               <span
                 className={
-                  done && (login || intent?.fulfillment === "voucher")
+                  handedOff
                     ? "text-emerald-700 font-bold"
-                    : "text-muted-foreground"
+                    : login
+                      ? "text-amber-700 font-bold"
+                      : "text-muted-foreground"
                 }
               >
-                Connected
+                {handedOff ? "Sent to router" : "Sign in"}
               </span>
             </div>
           </div>
@@ -414,7 +474,7 @@ export default function IntentStatusPage() {
                 className="flex h-10 w-full items-center justify-center gap-2 rounded-none border border-border bg-card text-xs font-bold uppercase tracking-wider text-foreground shadow-2xs hover:bg-muted/40 transition-colors"
                 onClick={() => {
                   setPollingStopped(false);
-                  void getIntent(params.intentId).then((data) => setIntent(data)).catch(() => {});
+                  setPollNonce((n) => n + 1);
                 }}
               >
                 <RefreshCw className="size-3.5" />
@@ -444,20 +504,58 @@ export default function IntentStatusPage() {
             hint={intent.voucher_hint}
             planName={intent.package_snapshot?.name}
             accent={ACCENT}
+            slug={params.slug}
           />
         )}
 
         {/* Session Fulfillment Display with Credentials & Auto-Connect */}
+        {showRecover && (
+          <form
+            onSubmit={onRecover}
+            className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-3"
+          >
+            <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
+              Finish connecting
+            </h3>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Payment is in. This browser does not have the sign-in secret from
+              checkout. Enter the phone number you paid with and we will send
+              this phone to the router.
+            </p>
+            <input
+              type="tel"
+              inputMode="numeric"
+              autoComplete="tel-national"
+              maxLength={11}
+              placeholder="08012345678"
+              value={recoverPhone}
+              onChange={(e) => setRecoverPhone(e.target.value.replace(/\D/g, "").slice(0, 11))}
+              className="h-11 w-full border-0 border-b border-border bg-transparent px-0 font-mono text-base tracking-widest text-foreground placeholder:text-muted-foreground/60 focus:border-foreground focus:outline-none"
+            />
+            {recoverMsg && (
+              <p role="alert" className="text-xs font-medium text-destructive">{recoverMsg}</p>
+            )}
+            <button
+              type="submit"
+              disabled={recoverBusy}
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-none bg-primary text-xs font-bold uppercase tracking-widest text-primary-foreground disabled:opacity-60"
+            >
+              {recoverBusy ? <Loader2 className="size-4 animate-spin" /> : <Wifi className="size-4" />}
+              <span>Connect this phone</span>
+            </button>
+          </form>
+        )}
+
         {login && intent?.fulfillment !== "voucher" && (
           <CredentialsCard
             title={
-              login.kind === "pppoe" ? "PPPoE Credentials" : "You’re Online!"
+              login.kind === "pppoe" ? "PPPoE Credentials" : "Ready to connect"
             }
             description={
               login.kind === "pppoe"
                 ? "Password is shown once. Configure on your router or dialer."
-                : linkLogin
-                  ? "Connecting your phone to high-speed internet…"
+                : linkLogin || fallbackLogin
+                  ? "Sending this phone to the router. Stay on this Wi-Fi."
                   : "Use these details on the hotspot login page."
             }
             username={login.username}
@@ -470,6 +568,7 @@ export default function IntentStatusPage() {
             loginHosts={loginHosts}
             fallbackLogin={fallbackLogin}
             autoConnect={login.kind !== "pppoe"}
+            onConnect={() => setHandedOff(true)}
           />
         )}
       </div>

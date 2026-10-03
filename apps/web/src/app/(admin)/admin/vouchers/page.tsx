@@ -558,7 +558,7 @@ export default function AdminVouchersPage() {
                 <Input
                   id="len"
                   type="number"
-                  min={6}
+                  min={charset === "digits" ? 7 : 6}
                   max={16}
                   value={codeLen}
                   onChange={(e) => setCodeLen(Number(e.target.value) || 10)}
