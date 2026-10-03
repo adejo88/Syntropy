@@ -47,3 +47,5 @@ A single full-stack framework owning both money rules and UI increases blast rad
 
 - Publish OpenAPI for portal + admin routes used by web.
 - CORS and auth headers documented in HLD interface catalog.
+
+**Amendment (2026-09-30):** decision 2 still holds for Gate, the admin control center, and the agent desk. The operator phone app is a second client of the same Go API. See [ADR 0011](./0011-pulse-flutter-client.md).

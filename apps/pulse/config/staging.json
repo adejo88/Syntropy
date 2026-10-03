@@ -1,0 +1,6 @@
+{
+  "API_ORIGIN": "http://127.0.0.1:8088",
+  "SEED_EMAIL": "admin@syntropy.local",
+  "SEED_PASSWORD": "AdminPassword123!"
+}
+

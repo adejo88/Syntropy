@@ -26,6 +26,7 @@
 | :--- | :--- | :--- |
 | 1.0.0 | 2026-08-03 | Initial standard PRD: SDLC structure, Go API + Next.js architecture, research-informed requirements |
 | 1.0.1 | 2026-08-04 | Rebrand **Syntropy** / Salanium Technologies; suite language; hosts `*.syntropy.io` |
+| 1.0.2 | 2026-09-30 | Native admin companion is specified separately: [Pulse mobile PRD](./2026-09-30-admin-mobile-prd.md). Gate and the agent desk stay on the web. |
 
 **Reviewers (suggested):** Product Owner, Tech Lead (Go API), Frontend Lead (Next.js), Network/AAA Lead, Security.
 
@@ -55,7 +56,7 @@ End users self-serve from **Syntropy Gate** (captive portal): pick a package, pa
 **Architectural mandate (this PRD):**
 
 - **All business capabilities** are exposed by **Syntropy Core** (Golang web API), including **Ledger** domain logic.
-- The **Next.js web application** is the sole product UI surface (**Gate**, admin, agent, **Pulse**) and consumes that API.
+- The **Next.js web application** is the product UI for **Gate**, the admin control center, and the agent desk, and it consumes that API. The operator phone app is specified in the [Pulse mobile PRD](./2026-09-30-admin-mobile-prd.md) and is also only a client of this API.
 - Network enforcement uses **Syntropy Radius** (FreeRADIUS, RADIUS-first) with optional RouterOS API socket mode for micro sites.
 - **Syntropy Edge** routers behind **CGNAT** reach the cloud via **WireGuard reverse tunnels**.
 
@@ -105,7 +106,7 @@ A single multi-tenant SaaS (and self-host option) that:
 | G5 | Zero monetary leakage: integer kobo, double-entry ledgers, idempotent webhooks, atomic wallet debit. |
 | G6 | Multi-channel notifications: Termii DND SMS, WhatsApp, Telegram. |
 | G7 | Session resilience: restore access across randomized MAC / browser loss. |
-| G8 | Clean split: **Go API owns all services**; **Next.js owns all product UI**. |
+| G8 | Clean split: **Go API owns all services**. **Next.js** owns Gate, the admin control center, and the agent desk. Pulse on the phone is a second client of the same API. |
 
 ### 3.2 Success metrics (KPIs / SLIs)
 
@@ -129,7 +130,7 @@ A single multi-tenant SaaS (and self-host option) that:
 | Field-worker ticketing / CRM suite | Defer; Telegram alerts sufficient early |
 | WPA3-Enterprise 802.1X campus NAC | Future enterprise phase |
 | Multi-currency / multi-country payments | NGN + Paystack first |
-| Mobile native apps | Responsive Next.js PWA first |
+| Customer or agent native apps | Gate and the agent desk stay on responsive web. The operator phone app is [Pulse](./2026-09-30-admin-mobile-prd.md). |
 | Non-MikroTik NAS as first-class (Cisco, etc.) | MikroTik-first market fit |
 
 ---

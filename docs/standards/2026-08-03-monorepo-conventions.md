@@ -56,7 +56,8 @@
 
 | Path | Suite / owns |
 | :--- | :--- |
-| `apps/web` | **Gate** + admin + **Pulse** UI (KD-HLD-2) |
+| `apps/web` | **Gate** + admin + agent desk (KD-HLD-2). Pulse the phone client is `apps/pulse` (ADR 0011). |
+| `apps/pulse` | **Pulse** Flutter client (`syntropy_pulse`). Calls Core `/v1` only. |
 | `services/api` | **Core** + **Ledger** domain: REST, webhooks, outbox, workers |
 | `services/hub-agent` | **Edge** hub: WG peer ops + CoA egress (may start in `deploy/` stub) |
 | `deploy/radius` | **Radius** config-as-files |

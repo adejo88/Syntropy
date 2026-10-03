@@ -1,0 +1,48 @@
+import 'package:syntropy_pulse/domain/phone.dart';
+import 'package:syntropy_pulse/features/operate/domain/operate_models.dart';
+
+String planLength(int durationSec) {
+  if (durationSec <= 0) return '';
+  if (durationSec % 86400 == 0) {
+    final days = durationSec ~/ 86400;
+    return days == 1 ? '1 day' : '$days days';
+  }
+  if (durationSec % 3600 == 0) {
+    final hours = durationSec ~/ 3600;
+    return hours == 1 ? '1 hour' : '$hours hours';
+  }
+  final minutes = (durationSec / 60).ceil();
+  return minutes == 1 ? '1 minute' : '$minutes minutes';
+}
+
+String clockSpan(int seconds) {
+  final hours = seconds ~/ 3600;
+  final minutes = (seconds % 3600) ~/ 60;
+  if (hours > 0) return '${hours}h ${minutes}m';
+  if (minutes > 0) return '${minutes}m';
+  return '${seconds}s';
+}
+
+/// Customer-facing copy. Core stores WhatsApp and Telegram credentials for the
+/// org's own ops channel, not for handing a code to one customer, so the phone
+/// sends this text through the operator's apps.
+String voucherText({required String planName, required List<IssuedVoucher> vouchers}) {
+  final codes = [for (final voucher in vouchers) voucher.code].where((code) => code.isNotEmpty).toList();
+  final shown = codes.isEmpty ? '' : codes.join('\n');
+  if (codes.length <= 1) {
+    final plan = planName.isEmpty ? '' : ' for $planName';
+    return 'Here is your Wi-Fi voucher$plan: $shown\nOpen the Wi-Fi portal and enter this code under "Voucher".';
+  }
+  final title = planName.isEmpty ? 'Wi-Fi vouchers' : 'Wi-Fi vouchers for $planName';
+  return '$title\n$shown\nOpen the Wi-Fi portal and enter a code under "Voucher".';
+}
+
+Uri whatsappUri({required String text, String phone = ''}) {
+  final local = phone.isEmpty ? '' : normalizePhone(phone);
+  final path = local.isEmpty ? '/' : '/234${local.substring(1)}';
+  return Uri.https('wa.me', path, {'text': text});
+}
+
+Uri telegramUri(String text) {
+  return Uri.https('t.me', '/share/url', {'text': text});
+}

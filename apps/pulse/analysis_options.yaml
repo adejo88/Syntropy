@@ -1,0 +1,23 @@
+include: package:very_good_analysis/analysis_options.yaml
+
+analyzer:
+  exclude:
+    - "**/*.g.dart"
+    - "**/*.freezed.dart"
+    - lib/l10n/app_localizations*.dart
+  errors:
+    discarded_futures: ignore
+    cascade_invocations: ignore
+    avoid_void_async: ignore
+    prefer_constructors_over_static_methods: ignore
+    one_member_abstracts: ignore
+    prefer_initializing_formals: ignore
+    avoid_redundant_argument_values: ignore
+    sort_pub_dependencies: ignore
+    prefer_const_constructors: ignore
+    type_annotate_public_apis: ignore
+
+linter:
+  rules:
+    public_member_api_docs: false
+    lines_longer_than_80_chars: false
