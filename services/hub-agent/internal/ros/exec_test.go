@@ -147,6 +147,10 @@ func TestClientRunOpsFakeConn(t *testing.T) {
 			return [][]string{{"!done"}}
 		case first == "/ip/pool/print":
 			return [][]string{{"!re", "=.id=*A", "=name=hs-pool"}, {"!done"}}
+		case first == "/ip/hotspot/walled-garden/ip/print":
+			return [][]string{{"!re", "=.id=*B", "=comment=syntropy-hs-self"}, {"!done"}}
+		case first == "/ip/hotspot/walled-garden/ip/remove":
+			return [][]string{{"!done"}}
 		case strings.HasPrefix(first, "/ip/pool/set"):
 			if !strings.Contains(words[1], "=.id=*A") {
 				return [][]string{{"!trap", "=message=no such item"}}
@@ -174,21 +178,26 @@ func TestClientRunOpsFakeConn(t *testing.T) {
 	if !ok || errMsg != "" || note != "" {
 		t.Fatalf("find-then-set should pass: %v %s %s", ok, errMsg, note)
 	}
-	// Verify sentence shapes: remove uses ?query words; set did print then set with .id.
+	// Verify sentence shapes: remove does print(?query) then remove(.id=…);
+	// set does print(?query) then set(.id=…).
 	newSents := got[before:]
-	rm := newSents[0]
-	if rm[0] != "/ip/hotspot/walled-garden/ip/remove" || rm[1] != "?comment=syntropy-hs-self" {
-		t.Fatalf("remove sentence wrong: %v", rm)
+	pr := newSents[0]
+	if pr[0] != "/ip/hotspot/walled-garden/ip/print" || pr[1] != "?comment=syntropy-hs-self" {
+		t.Fatalf("remove print sentence wrong: %v", pr)
 	}
-	add := newSents[1]
+	rm := newSents[1]
+	if rm[0] != "/ip/hotspot/walled-garden/ip/remove" || rm[1] != "=.id=*B" {
+		t.Fatalf("remove-by-id sentence wrong: %v", rm)
+	}
+	add := newSents[2]
 	if add[0] != "/ip/pool/add" || add[1] != "=name=hs-pool" || add[2] != "=ranges=10.10.0.10-10.10.0.250" {
 		t.Fatalf("add sentence wrong: %v", add)
 	}
-	pr := newSents[2]
-	if pr[0] != "/ip/pool/print" || pr[1] != "?name=hs-pool" {
-		t.Fatalf("set print sentence wrong: %v", pr)
+	pr2 := newSents[3]
+	if pr2[0] != "/ip/pool/print" || pr2[1] != "?name=hs-pool" {
+		t.Fatalf("set print sentence wrong: %v", pr2)
 	}
-	st := newSents[3]
+	st := newSents[4]
 	if st[0] != "/ip/pool/set" || st[1] != "=.id=*A" {
 		t.Fatalf("set-by-id sentence wrong: %v", st)
 	}
@@ -306,5 +315,24 @@ func TestOpResultJSONShape(t *testing.T) {
 	b, _ := json.Marshal(OpResult{Index: 3, Menu: "/ip/pool", Action: OpAdd, OK: false, Error: "boom"})
 	if !strings.Contains(string(b), `"index":3`) || !strings.Contains(string(b), `"ok":false`) {
 		t.Fatalf("json shape mismatch: %s", b)
+	}
+}
+
+// RB-07: the hardening-pack menus are reachable; RB-08: /user stays closed
+// except through the guarded disable_factory_admin action.
+func TestValidateOpsHardeningMenusAndGuardedAdmin(t *testing.T) {
+	for _, menu := range []string{"/ip/service", "/ip/settings", "/tool/romon", "/ip/proxy", "/ip/socks", "/ip/upnp", "/system/logging", "/system/logging/action"} {
+		if err := ValidateOps([]Op{{Menu: menu, Action: OpSet, Params: map[string]string{"enabled": "no"}}}); err != nil {
+			t.Errorf("hardening menu %s rejected: %v", menu, err)
+		}
+	}
+	if err := ValidateOps([]Op{{Menu: "/user", Action: OpAdd, Params: map[string]string{"name": "x"}}}); err == nil {
+		t.Error("/user add must stay forbidden")
+	}
+	if err := ValidateOps([]Op{{Menu: "/user", Action: OpDisableFactoryAdmin}}); err != nil {
+		t.Errorf("guarded disable_factory_admin rejected: %v", err)
+	}
+	if err := ValidateOps([]Op{{Menu: "/user", Action: OpDisableFactoryAdmin, Params: map[string]string{"x": "y"}}}); err == nil {
+		t.Error("guarded action must refuse params")
 	}
 }

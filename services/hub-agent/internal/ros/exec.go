@@ -26,6 +26,16 @@ const (
 	OpAdd         = "add"
 	OpSet         = "set"
 	OpReboot      = "reboot"
+	// OpDisableFactoryAdmin is a guarded special action (RB-08): hub-agent runs
+	// exactly `/user set [find name=admin] disabled=yes` and refuses every
+	// other /user op. Mirrors fleet.OpActionDisableFactoryAdmin.
+	OpDisableFactoryAdmin = "disable_factory_admin"
+	// OpDisconnectSession is a guarded special action (CoA fallback): hub-agent
+	// removes the hotspot active session for Params["user"] — used when RADIUS
+	// CoA Disconnect gets no ACK (device-verified 2026-10-05: RouterOS 7.24
+	// silently drops CoA for sessions whose acct-session-id it does not
+	// recognize). Mirrors fleet.OpActionDisconnectSession.
+	OpDisconnectSession = "disconnect_session"
 )
 
 // Exec limits (plan §Wire): max 200 ops / 256 KiB body / 8s per-op timeout.
@@ -71,6 +81,27 @@ var allowedMenus = map[string]struct{}{
 	"/system/ntp/client":                    {},
 	"/system/identity":                      {},
 	"/system/reboot":                        {},
+	// Hardening-pack menus (RB-07). Set-only hardening surfaces; /user stays
+	// out of this list on purpose — it is reachable only through the guarded
+	// OpDisableFactoryAdmin action below.
+	"/ip/service":            {},
+	"/ip/settings":           {},
+	"/tool/romon":            {},
+	"/ip/proxy":              {},
+	"/ip/socks":              {},
+	"/ip/upnp":               {},
+	"/system/logging":        {},
+	"/system/logging/action": {},
+	// Device-verified 2026-10-04: the base pack also touches these, and the
+	// first real auto-push failed op 12 (/ip/ssh strong-crypto) with
+	// MENU_FORBIDDEN without them.
+	"/ip/ssh":                         {},
+	"/tool/mac-server":                {},
+	"/tool/mac-server/mac-winbox":     {},
+	"/tool/mac-server/ping":           {},
+	"/ip/neighbor/discovery-settings": {},
+	"/tool/bandwidth-server":          {},
+	"/ip/cloud":                       {},
 }
 
 // OpResult is the honest per-op outcome.
@@ -93,6 +124,21 @@ func ValidateOps(ops []Op) error {
 		return fmt.Errorf("too many ops: %d (max %d)", len(ops), MaxOps)
 	}
 	for i, op := range ops {
+		if op.Action == OpDisconnectSession {
+			// CoA fallback (RB bench): the ONLY way to touch
+			// /ip/hotspot/active through the push plane.
+			if op.Menu != "/ip/hotspot/active" || len(op.Params) != 1 || op.Params["user"] == "" {
+				return fmt.Errorf("op %d: disconnect_session requires params.user", i)
+			}
+			continue
+		}
+		if op.Action == OpDisableFactoryAdmin {
+			// RB-08: the ONLY way to touch /user through the push plane.
+			if op.Menu != "/user" || len(op.Match) != 0 || len(op.Params) != 0 {
+				return fmt.Errorf("op %d: disable_factory_admin takes no match/params", i)
+			}
+			continue
+		}
 		if _, ok := allowedMenus[op.Menu]; !ok {
 			return fmt.Errorf("op %d: menu %q forbidden", i, op.Menu)
 		}
@@ -179,17 +225,83 @@ func runOpsConn(api *apiConn, ops []Op) ([]OpResult, error) {
 
 func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 	switch op.Action {
+	case OpDisconnectSession:
+		user := op.Params["user"]
+		if user == "" {
+			return false, "disconnect_session requires params.user", ""
+		}
+		replies, err := api.talk([]string{"/ip/hotspot/active/print", "?user=" + user})
+		if err != nil {
+			return false, err.Error(), ""
+		}
+		ids := allRowIDs(replies)
+		if len(ids) == 0 {
+			return true, "", "no active session for user; skipped"
+		}
+		words := []string{"/ip/hotspot/active/remove"}
+		for _, id := range ids {
+			words = append(words, "=.id="+id)
+		}
+		if err := expectDone(api, words); err != nil {
+			return false, err.Error(), ""
+		}
+		return true, "", fmt.Sprintf("removed %d session(s)", len(ids))
+	case OpDisableFactoryAdmin:
+		// RB-08: find the factory admin, disable it. Missing account → skip
+		// (already renamed/deleted by the operator) like on-error={} in RSC.
+		// API protocol queries are ?key=value; "=name=admin" is an OUTPUT
+		// attribute (device-verified 2026-10-04: it matched nothing and the
+		// disable silently skipped as OK).
+		replies, err := api.talk([]string{"/user/print", "?name=admin"})
+		if err != nil {
+			return false, err.Error(), ""
+		}
+		id := findRowID(replies)
+		if id == "" {
+			return true, "", "factory admin not found; skipped"
+		}
+		if err := expectDone(api, []string{"/user/set", "=.id=" + id, "=disabled=yes"}); err != nil {
+			return false, err.Error(), ""
+		}
+		return true, "", ""
 	case OpReboot:
 		if err := expectDone(api, []string{"/system/reboot"}); err != nil {
 			return false, err.Error(), ""
 		}
 		return true, "", ""
 	case OpRemoveWhere:
-		words := append([]string{op.Menu + "/remove"}, queryWords(op.Match)...)
+		// Device-verified (L009UiGS, ROS 7.24.4, 2026-10-04): /remove rejects
+		// same-sentence ?queries with "missing =.id=" — resolve ids via print,
+		// then remove them explicitly (remove-by-.id is canonical).
+		replies, err := api.talk(append([]string{op.Menu + "/print"}, queryWords(op.Match)...))
+		if err != nil {
+			return false, err.Error(), ""
+		}
+		// A print trap (unknown menu, bad query) must surface as a failure —
+		// swallowing it would read as "nothing matched, OK".
+		for _, sent := range replies {
+			if len(sent) > 0 && sent[0] == "!trap" {
+				msg := "routeros trap"
+				for _, w := range sent[1:] {
+					if strings.HasPrefix(w, "=message=") {
+						msg = strings.TrimPrefix(w, "=message=")
+					}
+				}
+				return false, msg, ""
+			}
+		}
+		ids := allRowIDs(replies)
+		if len(ids) == 0 {
+			return true, "", "no matching entries; skipped"
+		}
+		words := []string{op.Menu + "/remove"}
+		for _, id := range ids {
+			words = append(words, "=.id="+id)
+		}
 		if err := expectDone(api, words); err != nil {
 			return false, err.Error(), ""
 		}
-		return true, "", ""
+		return true, "", fmt.Sprintf("removed %d", len(ids))
 	case OpAdd:
 		words := append([]string{op.Menu + "/add"}, paramWords(op.Params)...)
 		if err := expectDone(api, words); err != nil {
@@ -225,6 +337,23 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 	default:
 		return false, "unsupported action " + op.Action, ""
 	}
+}
+
+// allRowIDs extracts every .id from the !re sentences of a print reply.
+func allRowIDs(replies [][]string) []string {
+	ids := make([]string, 0, 4)
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		for _, w := range sent[1:] {
+			if strings.HasPrefix(w, "=.id=") {
+				ids = append(ids, strings.TrimPrefix(w, "=.id="))
+				break
+			}
+		}
+	}
+	return ids
 }
 
 // findRowID extracts .id from the first !re sentence of a print reply.

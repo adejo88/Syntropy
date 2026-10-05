@@ -19,7 +19,7 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel(env("SYNTROPY_HUB_AGENT_LOG_LEVEL", "info"))}))
 	slog.SetDefault(logger)
 
 	addr := env("SYNTROPY_HUB_AGENT_ADDR", ":8090")
@@ -135,6 +135,20 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// logLevel maps SYNTROPY_HUB_AGENT_LOG_LEVEL to slog (debug|info|warn|error).
+func logLevel(s string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 func boolJSON(b bool) string {
