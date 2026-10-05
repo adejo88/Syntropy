@@ -74,11 +74,13 @@ export function ExtendEntitlementSheet({
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger>
-        <Button type="button" variant="outline" size="xs">
-          <Clock className="size-3.5" />
-          Extend
-        </Button>
+      <SheetTrigger
+        render={
+          <Button type="button" variant="outline" size="xs" />
+        }
+      >
+        <Clock className="size-3.5" />
+        Extend
       </SheetTrigger>
       <SheetContent
         side="right"

@@ -72,11 +72,9 @@ export function CreateSiteSheet({
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger>
-        <Button size="sm">
-          <Plus className="size-4" />
-          Add Site
-        </Button>
+      <SheetTrigger render={<Button size="sm" />}>
+        <Plus className="size-4" />
+        Add Site
       </SheetTrigger>
       <SheetContent
         side="right"

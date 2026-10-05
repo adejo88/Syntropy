@@ -435,11 +435,13 @@ export function RouterBootstrapDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger>
-        <Button type="button" variant="default" size="xs" className="gap-1.5 shadow-sm">
-          <FileCode2 className="size-3.5" />
-          Router Setup
-        </Button>
+      <DialogTrigger
+        render={
+          <Button type="button" variant="default" size="xs" className="gap-1.5 shadow-sm" />
+        }
+      >
+        <FileCode2 className="size-3.5" />
+        Router Setup
       </DialogTrigger>
       <DialogContent
         className={cn(
@@ -715,7 +717,7 @@ export function RouterBootstrapDialog({
                             Waiting for WireGuard Handshake…
                           </p>
                           <p className="text-[11px] text-muted-foreground leading-relaxed">
-                            Paste the script into MikroTik New Terminal. Status will turn green automatically.
+                            Paste the Zero-Touch command into MikroTik New Terminal. Status will turn green automatically.
                           </p>
                           <div className="pt-1 text-[10px] font-mono text-muted-foreground flex gap-2">
                             <span>Status: {status?.status || "offline"}</span>
@@ -749,7 +751,7 @@ export function RouterBootstrapDialog({
                       <pre className="rounded border border-border bg-[#070A0F] p-2 font-mono text-[10px] text-cyan-300 whitespace-pre-wrap">
 {`/system/device-mode/update routerboard=yes`}
                       </pre>
-                      <p>Or use the <strong>Full .rsc Script</strong> tab to copy the complete inline script directly.</p>
+                      <p>Or if <code className="text-foreground">/tool fetch</code> stays blocked: download the <strong>.rsc</strong> file and drag it into Winbox &rarr; <strong>Files</strong>, then import it (see the Full .rsc Script tab).</p>
                     </div>
                   )}
                 </div>
@@ -877,6 +879,32 @@ export function RouterBootstrapDialog({
                                 Download .rsc
                               </Button>
                             </div>
+                          </div>
+                          <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-[11px] text-muted-foreground space-y-2">
+                            <p className="flex items-start gap-2">
+                              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                              <span>
+                                <strong className="text-foreground">Import this file — don&apos;t paste it.</strong>{" "}
+                                Pasting the script body into the terminal echoes every line (walls of colored text).
+                                Importing prints only the <code className="text-foreground">SYNTROPY:</code> progress lines.
+                              </span>
+                            </p>
+                            <ol className="list-decimal space-y-1 pl-5">
+                              <li>Download .rsc (button above).</li>
+                              <li>
+                                Drag the file into Winbox &rarr; <strong>Files</strong> (or upload via FTP/SFTP).
+                              </li>
+                              <li>
+                                Run in New Terminal:
+                                <pre className="mt-1 rounded border border-border bg-[#070A0F] p-2 font-mono text-[10px] text-cyan-300 whitespace-pre-wrap">
+{`/import file-name=syntropy-${data.portal_slug}-setup.rsc verbose=no`}
+                                </pre>
+                              </li>
+                            </ol>
+                            <p>
+                              Re-run with <code className="text-foreground">verbose=yes</code> only to debug a failed import —
+                              it echoes every command.
+                            </p>
                           </div>
                           <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-[#070A0F] p-3 font-mono text-[10px] leading-relaxed text-emerald-400 select-all">
                             <code>{data.rsc}</code>

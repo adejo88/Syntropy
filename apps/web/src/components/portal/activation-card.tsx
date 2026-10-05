@@ -48,14 +48,17 @@ type ActivationCardProps = {
   accent?: string;
 };
 
-function autoLoginKey(): string {
+function autoLoginKey(target: string, username: string): string {
   if (typeof window === "undefined") return "";
-  return `syntropy_hs_login_${window.location.pathname}`;
+  // Key on WHAT is being attempted: a path-only key suppressed every improved
+  // retry within the same tab (device-verified 2026-10-05 — the bench phone
+  // sat on /p/<slug> all session and new credentials never auto-fired).
+  return `syntropy_hs_login_${window.location.pathname}_${target}_${username}`;
 }
 
-function markAutoLoginAttempted() {
+function markAutoLoginAttempted(target: string, username: string) {
   try {
-    sessionStorage.setItem(autoLoginKey(), "1");
+    sessionStorage.setItem(autoLoginKey(target, username), "1");
   } catch {
     /* private mode */
   }
@@ -157,7 +160,7 @@ export function ActivationCard({
   function connect(via: "auto" | "manual") {
     if (!username || !password || !loginURL) return;
     trackPortalEvent("connect_tapped", { slug, via });
-    markAutoLoginAttempted();
+    markAutoLoginAttempted(loginURL, username);
     const href = buildHotspotConnectHref({
       target: loginURL,
       username,

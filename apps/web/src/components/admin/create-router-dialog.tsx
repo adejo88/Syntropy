@@ -72,11 +72,13 @@ export function CreateRouterDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger>
-        <Button size="sm" disabled={sites.length === 0}>
-          <Plus className="size-4" />
-          Add Router
-        </Button>
+      <DialogTrigger
+        render={
+          <Button size="sm" disabled={sites.length === 0} />
+        }
+      >
+        <Plus className="size-4" />
+        Add Router
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={handleSubmit}>

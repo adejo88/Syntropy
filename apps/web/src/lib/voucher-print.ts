@@ -7,7 +7,59 @@ export type PrintVoucher = {
   duration_label?: string;
   expires_label?: string;
   site_name?: string;
+  /** Devices the code allows at once. Unknown = omitted from the card. */
+  shared_users?: number | null;
+  /** Redemptions the code allows. Unknown = omitted from the card. */
+  max_redemptions?: number | null;
 };
+
+/**
+ * Display grouping for print. Mirrors radiuswriter.GroupVoucherCode so the
+ * printed card matches the code_hint the operator sees in tables.
+ */
+export function groupVoucherCode(raw: string): string {
+  const code = normalizeVoucherCode(raw);
+  const n = code.length;
+  if (n <= 4) return code;
+  if (n === 10) return `${code.slice(0, 5)}-${code.slice(5)}`;
+  if (n % 4 === 0) return joinEvery(code, 4);
+  if (n % 3 === 0) return joinEvery(code, 3);
+  if (n % 2 === 0) return `${code.slice(0, n / 2)}-${code.slice(n / 2)}`;
+  return code;
+}
+
+function normalizeVoucherCode(raw: string): string {
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function joinEvery(code: string, size: number): string {
+  const parts: string[] = [];
+  for (let i = 0; i < code.length; i += size) {
+    parts.push(code.slice(i, i + size));
+  }
+  return parts.join("-");
+}
+
+/**
+ * Card footer. Only asserts what the caller actually knows, so a batch whose
+ * plan allows several devices or redemptions is not labelled "single use".
+ */
+export function voucherFootnote(
+  v: Pick<PrintVoucher, "shared_users" | "max_redemptions">,
+): string {
+  const parts: string[] = [];
+  if (v.shared_users != null) {
+    parts.push(v.shared_users > 1 ? `${v.shared_users} devices` : "One device");
+  }
+  if (v.max_redemptions != null) {
+    parts.push(
+      v.max_redemptions > 1
+        ? `${v.max_redemptions} redemptions`
+        : "Single use",
+    );
+  }
+  return parts.join(" · ") || "Redeem at the login page";
+}
 
 /** Minimal Code128B barcode encoder → SVG path. */
 export function code128Svg(text: string, height = 48): string {
@@ -35,11 +87,11 @@ export function code128Svg(text: string, height = 48): string {
   const check = sum % 103;
   bars += codes[check] + codes[STOP];
 
-  const module = 1.6;
+  const moduleWidth = 1.6;
   let x = 0;
   let path = "";
   for (let i = 0; i < bars.length; i++) {
-    const w = Number(bars[i]) * module;
+    const w = Number(bars[i]) * moduleWidth;
     if (i % 2 === 0) {
       path += `M${x},0h${w}v${height}h-${w}z`;
     }
@@ -86,9 +138,11 @@ export function buildPremiumVoucherPrintHTML(
         : "A4";
   const cards = vouchers
     .map((v) => {
-      const raw = v.code.replace(/[\s-]+/g, "").toUpperCase();
-      const code = raw.length === 10 ? `${raw.slice(0, 5)}-${raw.slice(5)}` : raw;
-      const barcode = code128Svg(code, 44);
+      const raw = normalizeVoucherCode(v.code);
+      const code = groupVoucherCode(raw);
+      // The barcode carries the ungrouped code so a scan yields the exact
+      // value the portal expects, whatever grouping the card prints with.
+      const barcode = code128Svg(raw, 44);
       return `
       <article class="card">
         <header class="top">
@@ -104,8 +158,8 @@ export function buildPremiumVoucherPrintHTML(
           <div><dt>Valid until</dt><dd>${escapeHtml(v.expires_label || "90 days")}</dd></div>
         </dl>
         <footer class="foot">
-          <span>One device · single use</span>
-          <span class="serial">SN ${escapeHtml(code.slice(0, 4))}…${escapeHtml(code.slice(-2))}</span>
+          <span>${escapeHtml(voucherFootnote(v))}</span>
+          <span class="serial">SN ${escapeHtml(raw.slice(0, 4))}…${escapeHtml(raw.slice(-2))}</span>
         </footer>
       </article>`;
     })

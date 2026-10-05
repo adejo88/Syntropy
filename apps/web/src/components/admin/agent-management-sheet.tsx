@@ -101,11 +101,9 @@ export function CreateAgentSheet({
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger>
-        <Button size="sm">
-          <Plus className="size-4" />
-          Add Agent
-        </Button>
+      <SheetTrigger render={<Button size="sm" />}>
+        <Plus className="size-4" />
+        Add Agent
       </SheetTrigger>
       <SheetContent side="right" className="w-full sm:max-w-md flex flex-col justify-between p-8 bg-background border-l border-border overflow-y-auto">
         <form onSubmit={handleSubmit} className="flex flex-col h-full justify-between space-y-6">
@@ -300,11 +298,13 @@ export function TopupAgentWalletSheet({
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger>
-        <Button size="xs" variant="outline" className="h-7 text-xs">
-          <Wallet className="size-3.5" />
-          Top-up Float
-        </Button>
+      <SheetTrigger
+        render={
+          <Button size="xs" variant="outline" className="h-7 text-xs" />
+        }
+      >
+        <Wallet className="size-3.5" />
+        Top-up Float
       </SheetTrigger>
       <SheetContent side="right" className="w-full sm:max-w-md flex flex-col justify-between p-8 bg-background border-l border-border overflow-y-auto">
         <form onSubmit={handleSubmit} className="flex flex-col h-full justify-between space-y-6">

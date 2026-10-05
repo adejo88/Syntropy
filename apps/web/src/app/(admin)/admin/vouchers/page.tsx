@@ -45,6 +45,15 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { cn } from "@/lib/utils";
 import { DataTable } from "@/components/data-table/data-table";
@@ -57,8 +66,11 @@ type Pkg = {
   price_kobo: number;
   duration_sec: number;
   rate_limit?: string;
+  shared_users?: number;
   active?: boolean;
 };
+
+type Charset = "crockford" | "alphanumeric" | "letters" | "digits";
 
 type VoucherRow = {
   id: string;
@@ -75,7 +87,13 @@ type VoucherRow = {
   reprintable?: boolean;
 };
 
-type Issued = { id: string; code: string; code_hint: string; price_kobo: number };
+type Issued = {
+  id: string;
+  code: string;
+  code_hint: string;
+  price_kobo: number;
+  package_name?: string;
+};
 
 const cols = createDataTableColumns<VoucherRow>();
 
@@ -89,9 +107,7 @@ export default function AdminVouchersPage() {
   const [pkgId, setPkgId] = useState("");
   const [qty, setQty] = useState(10);
   const [codeLen, setCodeLen] = useState(10);
-  const [charset, setCharset] = useState<
-    "crockford" | "alphanumeric" | "letters" | "digits"
-  >("crockford");
+  const [charset, setCharset] = useState<Charset>("crockford");
   const [casing, setCasing] = useState<"upper" | "lower">("upper");
   const [prefix, setPrefix] = useState("");
   const [groupCodes, setGroupCodes] = useState(true);
@@ -243,15 +259,29 @@ export default function AdminVouchersPage() {
       toast.message("No full codes to print");
       return;
     }
+    // A reprint carries the plan its own codes were issued against; the
+    // package selected in the create form belongs to the next batch, not this one.
     const pkg = packages.find((p) => p.id === pkgId);
     openVoucherPrintWindow(
-      codes.map((c) => ({
-        code: c.code,
-        price_kobo: c.price_kobo,
-        package_name: pkg?.name,
-        duration_label: pkg ? formatDuration(pkg.duration_sec) : undefined,
-        expires_label: "90 days from issue",
-      })),
+      codes.map((c) => {
+        const fromBatch = Boolean(c.package_name);
+        const row = fromBatch ? items.find((r) => r.id === c.id) : undefined;
+        const durationSec = fromBatch
+          ? row?.duration_sec
+          : pkg?.duration_sec;
+        return {
+          code: c.code,
+          price_kobo: c.price_kobo,
+          package_name: c.package_name || pkg?.name,
+          duration_label: durationSec
+            ? formatDuration(durationSec)
+            : undefined,
+          expires_label: row?.expires_at
+            ? new Date(row.expires_at).toLocaleDateString()
+            : "90 days from issue",
+          shared_users: fromBatch ? undefined : pkg?.shared_users,
+        };
+      }),
       {
         layout: printLayout,
         showPrice: printPrice,
@@ -284,6 +314,7 @@ export default function AdminVouchersPage() {
         code_hint: string;
         price_kobo: number;
         id: string;
+        package_name?: string;
       }>)
         .filter((r) => r.code)
         .map((r) => ({
@@ -291,6 +322,7 @@ export default function AdminVouchersPage() {
           code: r.code as string,
           code_hint: r.code_hint,
           price_kobo: r.price_kobo,
+          package_name: r.package_name,
         }));
       if (codes.length === 0) {
         toast.message(
@@ -318,6 +350,15 @@ export default function AdminVouchersPage() {
       </Badge>
     );
   }
+
+  const pkg = packages.find((p) => p.id === pkgId);
+  const sample = sampleCode({
+    length: codeLen,
+    charset,
+    casing,
+    prefix,
+    group: groupCodes,
+  });
 
   return (
     <AdminShell title="Vouchers" subtitle="Generate, print, and track access codes" onLogout={logout}>
@@ -526,71 +567,58 @@ export default function AdminVouchersPage() {
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>Package</Label>
-              <select
-                className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              <Label htmlFor="gen-pkg">Package</Label>
+              <Dropdown
+                id="gen-pkg"
                 value={pkgId}
-                onChange={(e) => setPkgId(e.target.value)}
-              >
-                {packages.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} · {formatNaira(p.price_kobo)} ·{" "}
-                    {formatDuration(p.duration_sec)}
-                    {p.active === false ? " · unpublished" : ""}
-                  </option>
-                ))}
-              </select>
+                onChange={setPkgId}
+                options={packages.map((p) => ({
+                  value: p.id,
+                  label: p.name,
+                  detail: `${formatDuration(p.duration_sec)} · ${formatNaira(p.price_kobo)}${p.active === false ? " · unpublished" : ""}`,
+                }))}
+              />
+              <p className="text-xs text-muted-foreground">
+                {pkg
+                  ? `${formatNaira(pkg.price_kobo)} per code × ${qty} = ${formatNaira(pkg.price_kobo * qty)} of access sold at list price.`
+                  : "Pick the plan each code unlocks."}
+              </p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="qty">Quantity</Label>
-              <Input
-                id="qty"
-                type="number"
-                min={1}
-                max={200}
-                value={qty}
-                onChange={(e) => setQty(Number(e.target.value) || 1)}
-              />
+              <IntField id="qty" value={qty} min={1} max={500} onCommit={setQty} />
+              <p className="text-xs text-muted-foreground">
+                1–500 codes per batch.
+              </p>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <Label htmlFor="len">Code length</Label>
-                <Input
+                <IntField
                   id="len"
-                  type="number"
+                  value={codeLen}
                   min={charset === "digits" ? 7 : 6}
                   max={16}
-                  value={codeLen}
-                  onChange={(e) => setCodeLen(Number(e.target.value) || 10)}
+                  onCommit={setCodeLen}
                 />
               </div>
               <div className="space-y-2">
-                <Label>Characters</Label>
-                <select
-                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                <Label htmlFor="charset">Characters</Label>
+                <Dropdown
+                  id="charset"
                   value={charset}
-                  onChange={(e) =>
-                    setCharset(e.target.value as typeof charset)
-                  }
-                >
-                  <option value="crockford">Easy (no 0/O/1/I)</option>
-                  <option value="alphanumeric">Letters + digits</option>
-                  <option value="letters">Letters only</option>
-                  <option value="digits">Digits only</option>
-                </select>
+                  onChange={(v) => setCharset(v as Charset)}
+                  options={CHARSET_OPTIONS}
+                />
               </div>
               <div className="space-y-2">
-                <Label>Letter case</Label>
-                <select
-                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                <Label htmlFor="casing">Letter case</Label>
+                <Dropdown
+                  id="casing"
                   value={casing}
-                  onChange={(e) =>
-                    setCasing(e.target.value === "lower" ? "lower" : "upper")
-                  }
-                >
-                  <option value="upper">UPPERCASE</option>
-                  <option value="lower">lowercase</option>
-                </select>
+                  onChange={(v) => setCasing(v === "lower" ? "lower" : "upper")}
+                  options={CASING_OPTIONS}
+                />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="pfx">Prefix</Label>
@@ -604,11 +632,23 @@ export default function AdminVouchersPage() {
                 />
               </div>
             </div>
+            <div className="space-y-1.5 border-b border-b-input pb-2.5">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+                  Example code
+                </span>
+                <span className="font-mono text-sm">{sample}</span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {charset === "digits"
+                  ? "Numeric codes need 7+ characters — shorter ones are guessable. The prefix sits in front of the random part."
+                  : "Length covers the random part only; the prefix is added in front of it."}
+              </p>
+            </div>
             <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={groupCodes}
-                onChange={(e) => setGroupCodes(e.target.checked)}
+                onCheckedChange={(v) => setGroupCodes(v === true)}
               />
               Group with dashes (easier to type)
             </label>
@@ -640,18 +680,17 @@ export default function AdminVouchersPage() {
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>Package</Label>
-              <select
-                className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              <Label htmlFor="sp-pkg">Package</Label>
+              <Dropdown
+                id="sp-pkg"
                 value={pkgId}
-                onChange={(e) => setPkgId(e.target.value)}
-              >
-                {packages.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} · {formatNaira(p.price_kobo)}
-                  </option>
-                ))}
-              </select>
+                onChange={setPkgId}
+                options={packages.map((p) => ({
+                  value: p.id,
+                  label: p.name,
+                  detail: `${formatDuration(p.duration_sec)} · ${formatNaira(p.price_kobo)}`,
+                }))}
+              />
             </div>
             <div className="space-y-2">
               <Label htmlFor="sp-code">Code</Label>
@@ -665,13 +704,12 @@ export default function AdminVouchersPage() {
             </div>
             <div className="space-y-2">
               <Label htmlFor="sp-max">Max redemptions</Label>
-              <Input
+              <IntField
                 id="sp-max"
-                type="number"
+                value={specialMax}
                 min={1}
                 max={10000}
-                value={specialMax}
-                onChange={(e) => setSpecialMax(Number(e.target.value) || 1)}
+                onCommit={setSpecialMax}
               />
             </div>
             <div className="space-y-2">
@@ -718,43 +756,42 @@ export default function AdminVouchersPage() {
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-2">
-              <Label>Layout</Label>
-              <select
-                className="flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+              <Label htmlFor="layout">Layout</Label>
+              <Dropdown
+                id="layout"
                 value={printLayout}
-                onChange={(e) => setPrintLayout(e.target.value as PrintLayout)}
-              >
-                <option value="a4-2x4">A4 · large cards</option>
-                <option value="a4-3x3">A4 · dense grid</option>
-                <option value="roll-58">58mm thermal</option>
-                <option value="roll-80">80mm thermal</option>
-              </select>
+                onChange={(v) => setPrintLayout(v as PrintLayout)}
+                options={LAYOUT_OPTIONS}
+              />
+              <p className="text-xs text-muted-foreground">
+                {printQueue.length} codes · {printCopies} cop
+                {printCopies === 1 ? "y" : "ies"} each.
+              </p>
             </div>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={printPrice}
-                onChange={(e) => setPrintPrice(e.target.checked)}
-              />
-              Show price
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={printBarcode}
-                onChange={(e) => setPrintBarcode(e.target.checked)}
-              />
-              Show barcode
-            </label>
+            <div className="flex flex-wrap gap-x-6 gap-y-2">
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  checked={printPrice}
+                  onCheckedChange={(v) => setPrintPrice(v === true)}
+                />
+                Show price
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  checked={printBarcode}
+                  onCheckedChange={(v) => setPrintBarcode(v === true)}
+                />
+                Show barcode
+              </label>
+            </div>
             <div className="space-y-2">
               <Label htmlFor="copies">Copies</Label>
-              <Input
+              <IntField
                 id="copies"
-                type="number"
+                value={printCopies}
                 min={1}
                 max={5}
-                value={printCopies}
-                onChange={(e) => setPrintCopies(Number(e.target.value) || 1)}
+                onCommit={setPrintCopies}
               />
             </div>
           </div>
@@ -777,4 +814,152 @@ export default function AdminVouchersPage() {
       </Dialog>
     </AdminShell>
   );
+}
+
+// A number input you can actually edit. Coercing on every keystroke
+// (`Number(e.target.value) || 1`) makes the field impossible to clear: an empty
+// input parses to 0, the fallback snaps it back to 1, and the next digit lands
+// *after* that 1, so typing 5 yields 15. The typed text is held while focused
+// and only clamped into the numeric state on blur.
+function IntField({
+  id,
+  value,
+  min,
+  max,
+  onCommit,
+}: {
+  id: string;
+  value: number;
+  min: number;
+  max: number;
+  onCommit: (n: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <Input
+      id={id}
+      type="number"
+      inputMode="numeric"
+      min={min}
+      max={max}
+      value={draft ?? String(value)}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        const n = Number.parseInt(draft ?? "", 10);
+        setDraft(null);
+        if (!Number.isNaN(n)) onCommit(Math.min(max, Math.max(min, n)));
+      }}
+    />
+  );
+}
+
+type DropdownOption = { value: string; label: string; detail?: string };
+
+// One node for both the closed trigger and the open row: the label carries the
+// choice, the muted tail carries what the choice means.
+function dropdownLabel(o: DropdownOption) {
+  if (!o.detail) return o.label;
+  return (
+    <span className="flex w-full items-baseline justify-between gap-2">
+      <span className="truncate">{o.label}</span>
+      <span className="shrink-0 text-xs text-muted-foreground">{o.detail}</span>
+    </span>
+  );
+}
+
+function Dropdown({
+  id,
+  value,
+  onChange,
+  options,
+}: {
+  id: string;
+  value: string;
+  onChange: (v: string) => void;
+  options: DropdownOption[];
+}) {
+  return (
+    <Select
+      value={value}
+      onValueChange={(v) => onChange(String(v))}
+      items={options.map((o) => ({ value: o.value, label: dropdownLabel(o) }))}
+    >
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectGroup>
+          {options.map((o) => (
+            <SelectItem key={o.value} value={o.value}>
+              {dropdownLabel(o)}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  );
+}
+
+const CHARSET_OPTIONS: DropdownOption[] = [
+  { value: "crockford", label: "Easy to read", detail: "no 0 O 1 I" },
+  { value: "alphanumeric", label: "Letters + digits", detail: "A–Z 0–9" },
+  { value: "letters", label: "Letters only", detail: "A–Z" },
+  { value: "digits", label: "Digits only", detail: "0–9" },
+];
+
+const CASING_OPTIONS: DropdownOption[] = [
+  { value: "upper", label: "UPPERCASE", detail: "reads at a distance" },
+  { value: "lower", label: "lowercase", detail: "quieter" },
+];
+
+const LAYOUT_OPTIONS: DropdownOption[] = [
+  { value: "a4-2x4", label: "A4 · large cards", detail: "8 per sheet" },
+  { value: "a4-3x3", label: "A4 · dense grid", detail: "9 per sheet" },
+  { value: "roll-58", label: "58 mm thermal", detail: "receipt roll" },
+  { value: "roll-80", label: "80 mm thermal", detail: "receipt roll" },
+];
+
+// Kept in step with agents.CodeFormat's alphabets so the preview cannot promise
+// a character the generator would never emit.
+const ALPHABETS: Record<Charset, string> = {
+  crockford: "ABCDEFGHJKLMNPQRSTUVWXYZ23456789",
+  alphanumeric: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+  letters: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  digits: "0123456789",
+};
+
+// Mirrors CodeFormat.Generate: `length` random symbols, prefix in front, then
+// grouping over the whole normalised code, then casing. Deterministic on
+// purpose — a random sample would change on every keystroke.
+function sampleCode(f: {
+  length: number;
+  charset: Charset;
+  casing: string;
+  prefix: string;
+  group: boolean;
+}) {
+  const alpha = ALPHABETS[f.charset];
+  const min = f.charset === "digits" ? 7 : 6;
+  const len = Math.min(16, Math.max(min, f.length));
+  let body = "";
+  for (let i = 0; i < len; i++) body += alpha[(i * 7 + 3) % alpha.length];
+  let code = (f.prefix + body).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (f.group) code = groupCode(code);
+  return f.casing === "lower" ? code.toLowerCase() : code;
+}
+
+function groupCode(code: string) {
+  const n = code.length;
+  if (n <= 4) return code;
+  if (n === 10) return `${code.slice(0, 5)}-${code.slice(5)}`;
+  if (n % 4 === 0) return joinEvery(code, 4);
+  if (n % 3 === 0) return joinEvery(code, 3);
+  if (n % 2 === 0) return `${code.slice(0, n / 2)}-${code.slice(n / 2)}`;
+  return code;
+}
+
+function joinEvery(code: string, size: number) {
+  const parts: string[] = [];
+  for (let i = 0; i < code.length; i += size) parts.push(code.slice(i, i + size));
+  return parts.join("-");
 }

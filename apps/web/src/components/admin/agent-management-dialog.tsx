@@ -67,11 +67,9 @@ export function CreateAgentDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger>
-        <Button size="sm">
-          <Plus className="size-4" />
-          Add Agent
-        </Button>
+      <DialogTrigger render={<Button size="sm" />}>
+        <Plus className="size-4" />
+        Add Agent
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={handleSubmit}>
@@ -212,11 +210,13 @@ export function TopupAgentWalletDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger>
-        <Button size="xs" variant="outline" className="h-7 text-xs">
-          <Wallet className="size-3.5" />
-          Top-up Float
-        </Button>
+      <DialogTrigger
+        render={
+          <Button size="xs" variant="outline" className="h-7 text-xs" />
+        }
+      >
+        <Wallet className="size-3.5" />
+        Top-up Float
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={handleSubmit}>

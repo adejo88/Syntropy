@@ -222,7 +222,7 @@ export function LandingPage() {
                   "group min-h-13 w-full sm:w-auto cursor-pointer gap-2.5 px-9 text-base font-medium shadow-lg shadow-primary/25 transition-all duration-200 hover:scale-[1.02] hover:shadow-primary/40 active:scale-[0.98]",
                 )}
               >
-                Start free setup
+                Request access
                 <ArrowRight className="size-4 transition-transform duration-200 group-hover:translate-x-1" aria-hidden />
               </Link>
               <Link
@@ -455,7 +455,7 @@ export function LandingPage() {
                       "mt-10 min-h-12 w-full cursor-pointer justify-center font-medium shadow-sm transition-all duration-200 hover:scale-[1.02] active:scale-[0.98]",
                     )}
                   >
-                    Get started
+                    Request access
                   </Link>
                 </div>
               ))}
@@ -493,7 +493,7 @@ export function LandingPage() {
                       "group min-h-13 w-full sm:w-auto cursor-pointer gap-2.5 px-9 text-base font-medium shadow-lg shadow-primary/25 transition-all duration-200 hover:scale-[1.02] active:scale-[0.98]",
                     )}
                   >
-                    Create organization
+                    Request access
                     <ArrowRight className="size-4 transition-transform duration-200 group-hover:translate-x-1" aria-hidden />
                   </Link>
                   <Link

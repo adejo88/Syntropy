@@ -1,20 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
-import { apiBase } from "@/lib/api";
+import { apiBase, fetchSignupState } from "@/lib/api";
 import {
   getStartedSchema,
   type GetStartedValues,
 } from "@/lib/validation/onboarding";
 import { AuthShell } from "@/components/auth/auth-shell";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { cn } from "@/lib/utils";
 import {
   Form,
   FormControl,
@@ -28,6 +29,9 @@ import {
 export default function GetStartedPage() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
+  // null = still asking the API; false = SYNTROPY_ALLOW_SIGNUP is off and the
+  // onboarding endpoints are not mounted, so the form would only 404 on submit.
+  const [signup, setSignup] = useState<boolean | null>(null);
   const form = useForm<GetStartedValues>({
     resolver: zodResolver(getStartedSchema),
     defaultValues: {
@@ -41,6 +45,16 @@ export default function GetStartedPage() {
       first_site_name: "",
     },
   });
+
+  useEffect(() => {
+    let active = true;
+    void fetchSignupState().then((open) => {
+      if (active) setSignup(open);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const submit = async (values: GetStartedValues) => {
     setError(null);
@@ -77,6 +91,49 @@ export default function GetStartedPage() {
       setError("Network error. Is the API running?");
     }
   };
+
+  if (signup === null) {
+    return (
+      <AuthShell
+        title="Create your organization"
+        description="Checking whether self-serve setup is available…"
+      >
+        <Loader2 className="mx-auto size-6 animate-spin text-muted-foreground" />
+      </AuthShell>
+    );
+  }
+
+  if (!signup) {
+    return (
+      <AuthShell
+        title="Workspaces are set up with us"
+        description="New Syntropy tenants are provisioned by our team instead of self-serve."
+      >
+        <div className="space-y-5">
+          <p className="text-sm text-muted-foreground">
+            We create the organization, its first site and your operator
+            account, then hand you the sign-in. If you already have one, use it
+            below — nothing on this page needs re-doing.
+          </p>
+          <Link
+            href="/login"
+            className={cn(buttonVariants(), "w-full justify-center")}
+          >
+            Sign in
+          </Link>
+          <Link
+            href="/"
+            className={cn(
+              buttonVariants({ variant: "secondary" }),
+              "w-full justify-center",
+            )}
+          >
+            Back to home
+          </Link>
+        </div>
+      </AuthShell>
+    );
+  }
 
   return (
     <AuthShell

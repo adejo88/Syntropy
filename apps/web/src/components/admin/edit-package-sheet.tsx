@@ -1,10 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { Loader2, Pencil, Package as PackageIcon } from "lucide-react";
+import { Loader2, Pencil } from "lucide-react";
 import { z } from "zod";
 import { toast } from "sonner";
-import { authFetch, type PortalPackage } from "@/lib/api";
+import {
+  authFetch,
+  formatDuration,
+  formatNaira,
+  type PortalPackage,
+} from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,6 +20,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -29,9 +35,6 @@ const packageSchema = z.object({
   framedPool: z.string().optional(),
   active: z.boolean(),
 });
-
-const formInputStyle =
-  "h-10 rounded-none border border-border bg-background px-3 text-sm text-foreground focus-visible:border-primary focus-visible:ring-0 focus-visible:ring-offset-0";
 
 function fieldsFromPackage(pkg: PortalPackage) {
   return {
@@ -190,29 +193,29 @@ export function EditPackageSheet({
     }
   };
 
+  const listed = [
+    name.trim() || "Untitled plan",
+    formatNaira(Math.round((parseFloat(priceNaira) || 0) * 100)),
+    formatDuration(Math.round((parseFloat(durationHours) || 0) * 3600)),
+    rateLimit.trim(),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger>
-        <Button type="button" variant="ghost" size="xs">
-          <Pencil className="size-3.5" />
-        </Button>
+      <DialogTrigger render={<Button type="button" variant="ghost" size="xs" />}>
+        <Pencil className="size-3.5" />
+        <span className="sr-only">Edit {pkg.name}</span>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-2xl border border-border bg-background p-6 shadow-2xl">
+      <DialogContent className="sm:max-w-2xl">
         <form onSubmit={handleSubmit} className="space-y-6">
           <DialogHeader className="space-y-1.5 border-b border-border pb-4 text-left">
-            <div className="flex items-center gap-3">
-              <div className="bg-primary/10 p-2.5 text-primary border border-primary/20">
-                <PackageIcon className="size-5" />
-              </div>
-              <div>
-                <DialogTitle className="text-base font-bold tracking-wider uppercase text-foreground">
-                  Edit Package Tariff
-                </DialogTitle>
-                <DialogDescription className="text-xs text-muted-foreground">
-                  Pending payment intents keep immutable snapshots; edits apply to new sales only.
-                </DialogDescription>
-              </div>
-            </div>
+            <DialogTitle>Edit package tariff</DialogTitle>
+            <DialogDescription className="text-xs">
+              Pending payment intents keep immutable snapshots; edits apply to
+              new sales only.
+            </DialogDescription>
           </DialogHeader>
 
           {apiError && (
@@ -221,225 +224,175 @@ export function EditPackageSheet({
             </Alert>
           )}
 
+          <div className="flex items-baseline justify-between gap-3 border-b border-b-input pb-2.5">
+            <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              Portal shows
+            </span>
+            <span className="font-mono text-sm">{listed}</span>
+          </div>
+
           <div className="grid gap-5 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold tracking-wider uppercase text-foreground">
-                Service Type
-              </Label>
-              <div className="flex h-10 items-center border border-border bg-muted/30 px-3 font-mono text-xs uppercase font-semibold text-foreground">
-                {pkg.service_type}
-              </div>
+              <span className="flex items-center gap-2 text-xs font-semibold tracking-wide uppercase">
+                Service type
+              </span>
+              <p className="py-2 font-mono text-sm uppercase">{pkg.service_type}</p>
+              <p className="text-xs text-muted-foreground">
+                Fixed when the router is onboarded. Create a package to sell the
+                other service.
+              </p>
             </div>
 
-            <div className="space-y-1.5">
-              <Label
-                htmlFor="edit-pkg-name"
-                className="text-xs font-semibold tracking-wider uppercase text-foreground"
-              >
-                Package Name *
-              </Label>
-              <Input
-                id="edit-pkg-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className={formInputStyle}
-              />
-              {errors.name && (
-                <p className="text-xs text-destructive">{errors.name}</p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <Label
-                htmlFor="edit-pkg-price"
-                className="text-xs font-semibold tracking-wider uppercase text-foreground"
-              >
-                Price (NGN ₦) *
-              </Label>
-              <Input
-                id="edit-pkg-price"
-                type="number"
-                min={50}
-                step="any"
-                inputMode="decimal"
-                value={priceNaira}
-                onChange={(e) => setPriceNaira(e.target.value)}
-                className={formInputStyle}
-              />
-              {errors.priceNaira && (
-                <p className="text-xs text-destructive">{errors.priceNaira}</p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <Label
-                htmlFor="edit-pkg-dur"
-                className="text-xs font-semibold tracking-wider uppercase text-foreground"
-              >
-                Duration (Hours) *
-              </Label>
-              <Input
-                id="edit-pkg-dur"
-                type="number"
-                min={0.01}
-                step="any"
-                inputMode="decimal"
-                value={durationHours}
-                onChange={(e) => setDurationHours(e.target.value)}
-                className={formInputStyle}
-              />
-              {errors.durationHours && (
-                <p className="text-xs text-destructive">{errors.durationHours}</p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <Label
-                htmlFor="edit-pkg-rate"
-                className="text-xs font-semibold tracking-wider uppercase text-foreground"
-              >
-                Rate Limit *
-              </Label>
-              <Input
-                id="edit-pkg-rate"
-                value={rateLimit}
-                onChange={(e) => setRateLimit(e.target.value)}
-                className={formInputStyle}
-              />
-              {errors.rateLimit && (
-                <p className="text-xs text-destructive">{errors.rateLimit}</p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <Label
-                htmlFor="edit-pkg-data"
-                className="text-xs font-semibold tracking-wider uppercase text-foreground"
-              >
-                Data Quota (GB)
-              </Label>
-              <Input
-                id="edit-pkg-data"
-                type="number"
-                min={0}
-                step="any"
-                inputMode="decimal"
-                placeholder="Unlimited"
-                value={dataLimitGb}
-                onChange={(e) => setDataLimitGb(e.target.value)}
-                className={formInputStyle}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label
-                htmlFor="edit-pkg-users"
-                className="text-xs font-semibold tracking-wider uppercase text-foreground"
-              >
-                Max Concurrent Devices
-              </Label>
-              <Input
-                id="edit-pkg-users"
-                type="number"
-                min={1}
-                max={10}
-                step={1}
-                inputMode="numeric"
-                value={sharedUsers}
-                onChange={(e) => setSharedUsers(e.target.value)}
-                className={formInputStyle}
-              />
-            </div>
-
+            <TextField
+              id="edit-pkg-name"
+              label="Package name"
+              required
+              value={name}
+              onChange={setName}
+              error={errors.name}
+            />
+            <TextField
+              id="edit-pkg-price"
+              label="Price"
+              required
+              type="number"
+              min={50}
+              step="any"
+              inputMode="decimal"
+              value={priceNaira}
+              onChange={setPriceNaira}
+              hint="Naira, charged per code. ₦50 minimum."
+              error={errors.priceNaira}
+            />
+            <TextField
+              id="edit-pkg-dur"
+              label="Duration"
+              required
+              type="number"
+              min={0.01}
+              step="any"
+              inputMode="decimal"
+              value={durationHours}
+              onChange={setDurationHours}
+              hint="Hours. 0.25 gives a 15-minute pass."
+              error={errors.durationHours}
+            />
+            <TextField
+              id="edit-pkg-rate"
+              label="Rate limit"
+              required
+              mono
+              value={rateLimit}
+              onChange={setRateLimit}
+              hint="RouterOS download/upload, e.g. 10M/10M."
+              error={errors.rateLimit}
+            />
+            <TextField
+              id="edit-pkg-data"
+              label="Data quota"
+              type="number"
+              min={0}
+              step="any"
+              inputMode="decimal"
+              placeholder="Unlimited"
+              value={dataLimitGb}
+              onChange={setDataLimitGb}
+              hint="Gigabytes before the pass ends. Empty means unlimited."
+            />
+            <TextField
+              id="edit-pkg-users"
+              label="Max concurrent devices"
+              type="number"
+              min={1}
+              max={10}
+              step={1}
+              inputMode="numeric"
+              value={sharedUsers}
+              onChange={setSharedUsers}
+              hint="1 stops one code being shared across devices."
+            />
             {pkg.service_type === "pppoe" && (
-              <div className="space-y-1.5">
-                <Label
-                  htmlFor="edit-pkg-pool"
-                  className="text-xs font-semibold tracking-wider uppercase text-foreground"
-                >
-                  Framed IP Pool
-                </Label>
-                <Input
-                  id="edit-pkg-pool"
-                  placeholder="e.g. pppoe-pool-1"
-                  value={framedPool}
-                  onChange={(e) => setFramedPool(e.target.value)}
-                  className={formInputStyle}
-                />
-              </div>
+              <TextField
+                id="edit-pkg-pool"
+                label="Framed IP pool"
+                mono
+                placeholder="pppoe-pool-1"
+                value={framedPool}
+                onChange={setFramedPool}
+                hint="Address pool the router assigns from."
+              />
             )}
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 border-t border-border pt-4">
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
-                FUP Rate
-              </Label>
-              <Input
-                value={fupRate}
-                onChange={(e) => setFupRate(e.target.value)}
+          <div className="space-y-4 border-t border-border pt-4">
+            <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              Fair use and promo
+            </span>
+            <div className="grid gap-5 sm:grid-cols-2">
+              <TextField
+                id="edit-pkg-fup-rate"
+                label="FUP rate"
+                mono
                 placeholder="512k/512k"
-                className={formInputStyle}
+                value={fupRate}
+                onChange={setFupRate}
+                hint="Speed after the cap. Empty leaves it uncapped."
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
-                FUP After GB
-              </Label>
-              <Input
+              <TextField
+                id="edit-pkg-fup-gb"
+                label="FUP after GB"
                 type="number"
                 min={0}
                 step="any"
                 inputMode="decimal"
+                placeholder="No cap"
                 value={fupGb}
-                onChange={(e) => setFupGb(e.target.value)}
-                className={formInputStyle}
+                onChange={setFupGb}
+                hint="How much data before the FUP rate applies."
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
-                Promo Code
-              </Label>
-              <Input
+              <TextField
+                id="edit-pkg-promo-code"
+                label="Promo code"
+                mono
+                placeholder="LAUNCH10"
                 value={promoCode}
-                onChange={(e) => setPromoCode(e.target.value)}
-                className={formInputStyle}
+                onChange={setPromoCode}
+                hint="Customers type this at checkout."
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
-                Promo Discount %
-              </Label>
-              <Input
+              <TextField
+                id="edit-pkg-promo-pct"
+                label="Promo discount %"
                 type="number"
                 min={1}
                 max={100}
                 step={1}
                 inputMode="numeric"
+                placeholder="10"
                 value={promoPercent}
-                onChange={(e) => setPromoPercent(e.target.value)}
-                className={formInputStyle}
+                onChange={setPromoPercent}
+                hint="Needs a promo code above to do anything."
               />
             </div>
           </div>
 
-          <div className="flex items-center justify-between border-t border-border pt-3">
-            <Label
-              htmlFor="edit-pkg-active"
-              className="text-xs font-semibold uppercase text-foreground"
-            >
-              Active on portal
-            </Label>
-            <input
-              id="edit-pkg-active"
-              type="checkbox"
-              className="size-4 accent-primary cursor-pointer"
-              checked={active}
-              onChange={(e) => setActive(e.target.checked)}
-            />
+          <div className="border-t border-border pt-4">
+            <label className="flex items-start gap-3 text-sm">
+              <Checkbox
+                checked={active}
+                onCheckedChange={(v) => setActive(v === true)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="block">Active on portal</span>
+                <span className="block text-xs text-muted-foreground">
+                  Unpublishing hides the plan from buyers. Codes already sold
+                  keep working.
+                </span>
+              </span>
+            </label>
           </div>
 
-          <DialogFooter className="flex gap-3 border-t border-border pt-4 sm:justify-end">
+          <DialogFooter className="gap-3 sm:justify-end">
             <Button
               type="button"
               variant="outline"
@@ -449,7 +402,7 @@ export function EditPackageSheet({
             </Button>
             <Button type="submit" disabled={loading}>
               {loading && <Loader2 className="size-4 animate-spin" />}
-              Save Package
+              Save package
             </Button>
           </DialogFooter>
         </form>
@@ -458,6 +411,80 @@ export function EditPackageSheet({
   );
 }
 
+function TextField({
+  id,
+  label,
+  value,
+  onChange,
+  hint,
+  error,
+  required,
+  type = "text",
+  min,
+  max,
+  step,
+  inputMode,
+  placeholder,
+  mono,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  hint?: string;
+  error?: string;
+  required?: boolean;
+  type?: "text" | "number";
+  min?: number;
+  max?: number;
+  step?: number | string;
+  inputMode?: "numeric" | "decimal" | "text";
+  placeholder?: string;
+  mono?: boolean;
+}) {
+  const describedBy = error
+    ? `${id}-error`
+    : hint
+      ? `${id}-hint`
+      : undefined;
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>
+        {label}
+        {required && (
+          <span className="text-destructive" aria-hidden>
+            *
+          </span>
+        )}
+      </Label>
+      <Input
+        id={id}
+        type={type}
+        min={min}
+        max={max}
+        step={step}
+        inputMode={inputMode}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy}
+        className={mono ? "font-mono" : undefined}
+      />
+      {error ? (
+        <p id={`${id}-error`} className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : (
+        hint && (
+          <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+            {hint}
+          </p>
+        )
+      )}
+    </div>
+  );
+}
+
 // Export alias EditPackageModal for semantic usage
 export { EditPackageSheet as EditPackageModal };
-

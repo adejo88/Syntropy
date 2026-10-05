@@ -77,11 +77,9 @@ export function PaystackKeyDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger>
-        <Button size="sm" variant="outline">
-          <Key className="size-4" />
-          Setup Paystack BYOK
-        </Button>
+      <DialogTrigger render={<Button size="sm" variant="outline" />}>
+        <Key className="size-4" />
+        Setup Paystack BYOK
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={handleSubmit}>

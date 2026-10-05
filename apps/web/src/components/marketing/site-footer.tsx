@@ -78,7 +78,7 @@ export function SiteFooter() {
               <li>Salanium Technologies</li>
               <li>
                 <Link href="/get-started" className="hover:text-primary">
-                  Get started
+                  Request access
                 </Link>
               </li>
               <li>

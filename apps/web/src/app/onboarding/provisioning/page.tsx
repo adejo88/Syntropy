@@ -37,7 +37,9 @@ function ProvisioningInner() {
   const poll = useCallback(async () => {
     if (!jobId) return;
     try {
-      const res = await fetch(`${apiBase()}/v1/onboarding/jobs/${jobId}`);
+      const res = await fetch(`${apiBase()}/v1/onboarding/jobs/${jobId}`, {
+        headers: { "X-Onboarding-Token": completeToken },
+      });
       if (!res.ok) {
         setError("Could not load provision status");
         return;
@@ -47,7 +49,7 @@ function ProvisioningInner() {
     } catch {
       setError("Network error while polling provision job");
     }
-  }, [jobId]);
+  }, [jobId, completeToken]);
 
   useEffect(() => {
     if (!jobId) {
@@ -93,7 +95,7 @@ function ProvisioningInner() {
     setError(null);
     const res = await fetch(
       `${apiBase()}/v1/onboarding/jobs/${jobId}/retry`,
-      { method: "POST" },
+      { method: "POST", headers: { "X-Onboarding-Token": completeToken } },
     );
     if (!res.ok) {
       setError("Retry failed");

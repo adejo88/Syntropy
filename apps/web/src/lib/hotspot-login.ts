@@ -9,7 +9,11 @@ export const STATIC_HOTSPOT_LOGIN_HOSTS = [
  * login.hotspot on the hotspot bridge, so this resolves inside the captive
  * network even when the router row has no dns-name configured.
  */
-export const DEFAULT_HOTSPOT_LOGIN_URL = "http://login.hotspot/login";
+// The hotspot's own gateway address needs no DNS and is reachable from every
+// client on the bridge — the most reliable auto-POST target inside a captive
+// network (device-verified 2026-10-05: a dns-name form died on phones whose
+// resolver could not answer the fake .wifi TLD).
+export const DEFAULT_HOTSPOT_LOGIN_URL = "http://10.10.0.1/login";
 
 /** Hostname from a URL, host:port, or bare dns-name. */
 export function normalizeLoginHost(raw: string): string {
@@ -64,13 +68,11 @@ export function allowedHotspotLogin(
 }
 
 export function hotspotLoginFallback(
-  dnsName?: string | null,
-  baseURL?: string | null,
+  _dnsName?: string | null,
+  _baseURL?: string | null,
 ): string | null {
-  const dns = (dnsName ?? "").trim();
-  if (dns) return `http://${normalizeLoginHost(dns)}/login`;
-  const base = (baseURL ?? "").trim();
-  if (base) return base;
+  // Always the hotspot gateway IP: DNS-free by construction. The dns-name and
+  // base URL remain on the router for display and no-JS flows.
   return DEFAULT_HOTSPOT_LOGIN_URL;
 }
 
@@ -80,10 +82,12 @@ export function resolveHotspotLogin(
   extraHosts: readonly string[] = [],
   fallback?: string | null,
 ): string | null {
-  const raw = (linkLogin ?? "").trim();
-  if (raw && allowedHotspotLogin(raw, extraHosts)) return raw;
+  // The IP-form fallback wins when present: the auto-POST must not depend on
+  // the client resolving the NAS dns-name (device-verified 2026-10-05).
   const fb = (fallback ?? "").trim();
   if (fb && allowedHotspotLogin(fb, extraHosts)) return fb;
+  const raw = (linkLogin ?? "").trim();
+  if (raw && allowedHotspotLogin(raw, extraHosts)) return raw;
   return null;
 }
 

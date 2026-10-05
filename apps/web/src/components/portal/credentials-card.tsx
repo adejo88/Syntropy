@@ -23,13 +23,16 @@ import { cn } from "@/lib/utils";
 
 const NO_HOSTS: readonly string[] = [];
 
-function autoLoginKey(): string {
+function autoLoginKey(target: string, username: string): string {
   if (typeof window === "undefined") return "";
-  return `syntropy_hs_login_${window.location.pathname}`;
+  // Key on WHAT is being attempted: a path-only key suppressed every improved
+  // retry within the same tab (device-verified 2026-10-05 — the bench phone
+  // sat on /p/<slug> all session and new credentials never auto-fired).
+  return `syntropy_hs_login_${window.location.pathname}_${target}_${username}`;
 }
 
-function autoLoginAlreadyAttempted(): boolean {
-  const key = autoLoginKey();
+function autoLoginAlreadyAttempted(target: string, username: string): boolean {
+  const key = autoLoginKey(target, username);
   if (!key) return false;
   try {
     return sessionStorage.getItem(key) === "1";
@@ -38,8 +41,8 @@ function autoLoginAlreadyAttempted(): boolean {
   }
 }
 
-function markAutoLoginAttempted() {
-  const key = autoLoginKey();
+function markAutoLoginAttempted(target: string, username: string) {
+  const key = autoLoginKey(target, username);
   if (!key) return;
   try {
     sessionStorage.setItem(key, "1");
@@ -141,8 +144,8 @@ export function CredentialsCard({
       toast.error("Hotspot login URL is not available");
       return;
     }
-    try { sessionStorage.removeItem(autoLoginKey()); } catch { /* private mode */ }
-    markAutoLoginAttempted();
+    try { sessionStorage.removeItem(autoLoginKey(loginURL, username)); } catch { /* private mode */ }
+    markAutoLoginAttempted(loginURL, username);
     onConnectRef.current?.();
     submitHotspotLogin(loginURL, username, password, dst);
   }
@@ -150,7 +153,7 @@ export function CredentialsCard({
   useEffect(() => {
     if (!autoConnect || autoOnce.current) return;
     if (!loginURL || !username || !password) return;
-    if (autoLoginAlreadyAttempted()) {
+    if (autoLoginAlreadyAttempted(loginURL, username)) {
       autoOnce.current = true;
       setCountdown(0);
       return;
@@ -162,7 +165,7 @@ export function CredentialsCard({
           clearInterval(interval);
           if (!autoOnce.current) {
             autoOnce.current = true;
-            markAutoLoginAttempted();
+            markAutoLoginAttempted(loginURL, username);
             onConnectRef.current?.();
             submitHotspotLogin(loginURL, username, password, dst);
           }

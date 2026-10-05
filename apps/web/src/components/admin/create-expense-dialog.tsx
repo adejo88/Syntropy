@@ -84,11 +84,9 @@ export function CreateExpenseDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger>
-        <Button size="sm" variant="outline">
-          <Plus className="size-4" />
-          Log Expense
-        </Button>
+      <DialogTrigger render={<Button size="sm" variant="outline" />}>
+        <Plus className="size-4" />
+        Log Expense
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={handleSubmit}>

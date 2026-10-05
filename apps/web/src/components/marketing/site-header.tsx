@@ -89,7 +89,7 @@ export function SiteHeader() {
             href="/get-started"
             className={cn(buttonVariants({ size: "lg" }), "cursor-pointer")}
           >
-            Get started
+            Request access
           </Link>
         </div>
 
@@ -126,7 +126,7 @@ export function SiteHeader() {
                     "mt-4 min-h-11 cursor-pointer justify-center",
                   )}
                 >
-                  Get started
+                  Request access
                 </Link>
               </nav>
             </SheetContent>

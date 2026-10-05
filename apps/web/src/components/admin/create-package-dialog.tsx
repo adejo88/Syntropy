@@ -78,11 +78,9 @@ export function CreatePackageDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger>
-        <Button size="sm">
-          <Plus className="size-4" />
-          Create Package
-        </Button>
+      <DialogTrigger render={<Button size="sm" />}>
+        <Plus className="size-4" />
+        Create Package
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={handleSubmit}>

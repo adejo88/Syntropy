@@ -226,11 +226,9 @@ export function CreatePackageSheet({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger>
-        <Button size="sm">
-          <Plus className="size-4" />
-          Create Package
-        </Button>
+      <DialogTrigger render={<Button size="sm" />}>
+        <Plus className="size-4" />
+        Create Package
       </DialogTrigger>
       <DialogContent className="sm:max-w-2xl border border-border bg-background p-6 shadow-2xl">
         <form onSubmit={handleSubmit} className="space-y-6">

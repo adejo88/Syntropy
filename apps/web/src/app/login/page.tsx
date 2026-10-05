@@ -42,7 +42,7 @@ export default function LoginPage() {
       if (!res.ok) {
         setApiError(
           body.error?.message ||
-            "Invalid credentials. Need an account? Use Get started.",
+            "Invalid credentials. Need a workspace? Request access.",
         );
         return;
       }
@@ -112,7 +112,7 @@ export default function LoginPage() {
               href="/get-started"
               className="text-primary underline-offset-4 hover:underline"
             >
-              Get started
+              Request access
             </Link>
           </p>
         </form>

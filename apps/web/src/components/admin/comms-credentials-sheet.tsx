@@ -98,11 +98,13 @@ export function CommsCredentialsSheet({
 
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetTrigger>
-        <Button type="button" variant="outline" size="sm">
-          <MessageSquare className="size-4" />
-          Configure comms
-        </Button>
+      <SheetTrigger
+        render={
+          <Button type="button" variant="outline" size="sm" />
+        }
+      >
+        <MessageSquare className="size-4" />
+        Configure comms
       </SheetTrigger>
       <SheetContent
         side="right"

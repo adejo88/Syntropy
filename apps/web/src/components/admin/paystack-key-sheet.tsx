@@ -108,11 +108,9 @@ export function PaystackKeySheet({
 
   return (
     <Sheet open={open} onOpenChange={setOpen}>
-      <SheetTrigger>
-        <Button size="sm" variant="outline">
-          <Key className="size-4" />
-          Setup Paystack BYOK
-        </Button>
+      <SheetTrigger render={<Button size="sm" variant="outline" />}>
+        <Key className="size-4" />
+        Setup Paystack BYOK
       </SheetTrigger>
       <SheetContent side="right" className="w-full sm:max-w-md flex flex-col justify-between p-8 bg-background border-l border-border overflow-y-auto">
         <form onSubmit={handleSubmit} className="flex flex-col h-full justify-between space-y-6">

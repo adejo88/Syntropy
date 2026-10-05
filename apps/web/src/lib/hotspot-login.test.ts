@@ -49,13 +49,15 @@ test("allows only the router dns-name, not *.wifi", () => {
   );
 });
 
-test("resolves captive link-login then configured fallback", () => {
+test("auto-POST prefers the DNS-free hotspot gateway IP", () => {
   const hosts = ["shop.wifi"];
   const fallback = hotspotLoginFallback("shop.wifi", "http://10.10.0.1/login");
-  assert.equal(fallback, "http://shop.wifi/login");
+  assert.equal(fallback, "http://10.10.0.1/login");
+  // The IP-form fallback wins over the dns-name link-login: the auto-POST
+  // must not depend on the client resolving the NAS name (2026-10-05 bench).
   assert.equal(
     resolveHotspotLogin("http://shop.wifi/login", hosts, fallback),
-    "http://shop.wifi/login",
+    "http://10.10.0.1/login",
   );
   assert.equal(
     resolveHotspotLogin("https://evil.example/steal", hosts, fallback),
@@ -66,10 +68,10 @@ test("resolves captive link-login then configured fallback", () => {
 
 test("falls back to the built-in NAS login URL when router config is empty", () => {
   const fallback = hotspotLoginFallback(null, null);
-  assert.equal(fallback, "http://login.hotspot/login");
+  assert.equal(fallback, "http://10.10.0.1/login");
   assert.equal(
     resolveHotspotLogin("", [], fallback),
-    "http://login.hotspot/login",
+    "http://10.10.0.1/login",
   );
 });
 

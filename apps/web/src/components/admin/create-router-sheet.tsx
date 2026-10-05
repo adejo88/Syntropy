@@ -112,15 +112,17 @@ export function CreateRouterSheet({
         if (next && defaultSiteId) setSiteId(defaultSiteId);
       }}
     >
-      <SheetTrigger>
-        <Button
-          size={triggerSize}
-          variant={triggerVariant}
-          disabled={sites.length === 0}
-        >
-          <Plus className="size-4" />
-          {triggerLabel ?? "Add router"}
-        </Button>
+      <SheetTrigger
+        render={
+          <Button
+            size={triggerSize}
+            variant={triggerVariant}
+            disabled={sites.length === 0}
+          />
+        }
+      >
+        <Plus className="size-4" />
+        {triggerLabel ?? "Add router"}
       </SheetTrigger>
       <SheetContent side="right" className="w-full sm:max-w-md flex flex-col justify-between p-8 bg-background border-l border-border overflow-y-auto">
         <form onSubmit={handleSubmit} className="flex flex-col h-full justify-between space-y-6">

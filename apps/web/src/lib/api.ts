@@ -600,6 +600,24 @@ export async function fetchCaptiveState(
 }
 
 /**
+ * Public self-serve signup posture. When the API is closed to signups the
+ * onboarding routes are not mounted at all, so this endpoint answers 404 and
+ * we treat that as "closed" rather than surfacing a fetch error to visitors.
+ */
+export async function fetchSignupState(): Promise<boolean> {
+  try {
+    const res = await fetch(`${apiBase()}/v1/onboarding/signup-state`, {
+      cache: "no-store",
+    });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { signup_enabled?: boolean };
+    return Boolean(body.signup_enabled);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Rich live session stats for connected users (data quota, countdown, active bandwidth).
  */
 export async function fetchSessionStats(

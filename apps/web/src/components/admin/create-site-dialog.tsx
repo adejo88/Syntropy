@@ -60,11 +60,9 @@ export function CreateSiteDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger>
-        <Button size="sm">
-          <Plus className="size-4" />
-          Add Site
-        </Button>
+      <DialogTrigger render={<Button size="sm" />}>
+        <Plus className="size-4" />
+        Add Site
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={handleSubmit}>
