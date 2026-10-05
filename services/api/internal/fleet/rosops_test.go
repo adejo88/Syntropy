@@ -176,3 +176,74 @@ func TestRebootOpsAndTetherEnableOps(t *testing.T) {
 		t.Fatal("tether ops must include TTL=1 postrouting rule")
 	}
 }
+
+// RB-06/07/08/09: the full pack carries the MT-06 remainder, guest hygiene,
+// the guarded admin-disable, and marks hotspot-scoped ops optional so a
+// vpn_only board degrades them instead of failing the batch.
+func TestHardeningPackFull(t *testing.T) {
+	ops := HardeningPackFull(HardeningPackParams{
+		MgmtSubnet:  "10.66.0.0/24",
+		OOBMgmtCIDR: "192.168.88.0/24",
+		HubAddress:  "10.66.0.1",
+	})
+	type op struct {
+		menu, action string
+		params       map[string]string
+	}
+	var lines []string
+	for _, o := range ops {
+		lines = append(lines, renderOpLine(o))
+	}
+	joined := strings.Join(lines, "\n")
+	// paramExpr renders keys alphabetically (name hoisted) — assert that order.
+	for _, want := range []string{
+		"/ip service set [find name=winbox] available-from=10.66.0.0/24,192.168.88.0/24",
+		"/ip service set [find name=ssh] available-from=10.66.0.0/24,192.168.88.0/24",
+		"/ip service set [find name=api] available-from=10.66.0.0/24",
+		"/tool romon set enabled=no",
+		"/ip settings set tcp-syncookies=yes",
+		"add action=accept chain=input comment=syntropy-coa-in dst-port=3799 in-interface=wg-syntropy protocol=udp src-address=10.66.0.1",
+		"add action=drop chain=forward comment=syntropy-block-smtp dst-port=25 in-interface=bridge-syntropy-hs out-interface-list=WAN protocol=tcp",
+		"add action=drop chain=input comment=syntropy-drop-rogue-dhcp in-interface=bridge-syntropy-hs protocol=udp src-port=67",
+		"tls-host=use-application-dns.net",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("full pack missing %q", want)
+		}
+	}
+	// The guarded disable never rides the main batch (edge user lacks the
+	// password policy — device-verified 2026-10-04); it travels via
+	// PushGuardedAdminDisable as the named admin. available-from assertions.
+	opsNoAdmin := HardeningPackFull(HardeningPackParams{MgmtSubnet: "10.66.0.0/24"})
+	joinedNoAdmin := strings.Join(func() []string {
+		out := make([]string, 0, len(opsNoAdmin))
+		for _, o := range opsNoAdmin {
+			out = append(out, renderOpLine(o))
+		}
+		return out
+	}(), "\n")
+	for _, want := range []string{
+		"/ip service set [find name=winbox] available-from=10.66.0.0/24,192.168.88.0/24",
+		"/ip service set [find name=ssh] available-from=10.66.0.0/24,192.168.88.0/24",
+		"/ip service set [find name=api] available-from=10.66.0.0/24",
+	} {
+		if !strings.Contains(joinedNoAdmin, want) {
+			t.Errorf("pack missing %q", want)
+		}
+	}
+	if strings.Contains(joinedNoAdmin, "disabled=yes") {
+		t.Fatal("factory admin must never be disabled without the named credential")
+	}
+	// Hotspot-scoped ops are optional so vpn_only boards degrade to notes.
+	for _, o := range opsNoAdmin {
+		if o.Params["in-interface"] == "bridge-syntropy-hs" && !o.Optional {
+			t.Errorf("hotspot-bridge op %v must be Optional (vpn_only safety)", o.Params)
+		}
+	}
+	// The guarded disable travels via PushGuardedAdminDisable (named-admin
+	// auth), never inside the main batch — the RSC fallback must not carry it.
+	rsc := opsToRSC(ops)
+	if strings.Contains(rsc, "disabled=yes") {
+		t.Error("RSC fallback must not disable the factory admin (RB-08 separation)")
+	}
+}

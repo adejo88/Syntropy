@@ -67,6 +67,68 @@ func (c *HubClient) UpsertPeer(ctx context.Context, publicKey, allowedIP, router
 	return nil
 }
 
+// HubStorePeer is one desired-state peer from the hub-agent store, including
+// the router it belongs to — the key input for rotate-time pruning.
+type HubStorePeer struct {
+	PublicKey string `json:"public_key"`
+	AllowedIP string `json:"allowed_ip"`
+	RouterID  string `json:"router_id,omitempty"`
+}
+
+// ListStorePeers reads the hub-agent desired peer list (GET /internal/v1/peers).
+func (c *HubClient) ListStorePeers(ctx context.Context) ([]HubStorePeer, error) {
+	if !c.Enabled() {
+		return nil, fmt.Errorf("hub-agent not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/internal/v1/peers", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Hub-Token", c.token)
+	res, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return nil, fmt.Errorf("hub peers: status %d: %s", res.StatusCode, stringsTrimSpace(string(body)))
+	}
+	var out struct {
+		Items []HubStorePeer `json:"items"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}
+
+// RemovePeer deletes a hub peer (store entry + wg0 removal) — used by
+// bootstrap rotate to drop this router's superseded keypairs (bench-verified
+// 2026-10-05: 26 orphaned peers accumulated and their allowed-ips kept
+// answering for dead tunnels).
+func (c *HubClient) RemovePeer(ctx context.Context, publicKey string) error {
+	if !c.Enabled() {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete,
+		c.base+"/internal/v1/peers/"+url.PathEscape(publicKey), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Hub-Token", c.token)
+	res, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("hub-agent remove peer: %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 && res.StatusCode != http.StatusNotFound {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 512))
+		return fmt.Errorf("hub-agent remove peer: status %d: %s", res.StatusCode, stringsTrimSpace(string(body)))
+	}
+	return nil
+}
+
 // LivePeer is a host WireGuard peer with handshake metadata.
 type LivePeer struct {
 	PublicKey         string     `json:"public_key"`

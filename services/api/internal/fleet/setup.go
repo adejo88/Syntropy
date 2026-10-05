@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -246,6 +247,14 @@ func (s *Service) PatchRouter(ctx context.Context, orgID, routerID uuid.UUID, ro
 	}
 	if req.HotspotDNSName != nil {
 		v := strings.TrimSpace(*req.HotspotDNSName)
+		// Validated here, not just at bootstrap: the value is stored, then
+		// interpolated into the hotspot profile, so a bad save should fail now.
+		if v != "" && net.ParseIP(v) == nil && !hostnameRe.MatchString(v) {
+			return Router{}, fmt.Errorf(
+				"%w: hotspot_dns_name %q must be a dotted domain such as login.hotspot",
+				ErrInvalidInput, v,
+			)
+		}
 		dns = &v
 	} else {
 		dns = r.HotspotDNSName

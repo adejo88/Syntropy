@@ -21,7 +21,8 @@ make build-api
 | :--- | :--- | :--- |
 | GET | `/healthz` | public |
 | GET | `/readyz` | public |
-| POST | `/v1/orgs` | public (onboarding) |
+| POST | `/v1/onboarding/organizations` | public **only when `SYNTROPY_ALLOW_SIGNUP=1`** — otherwise unmounted, 404 (ADR 0013) |
+| GET | `/v1/onboarding/signup-state` | public (single boolean) |
 | POST | `/v1/auth/login` | public |
 | POST | `/v1/auth/refresh` | public |
 | POST | `/v1/auth/logout` | Bearer |

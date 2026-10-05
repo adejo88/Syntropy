@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/base64"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -48,11 +49,21 @@ type Config struct {
 	// Public host for org network profiles (VPS IP or DNS)
 	PublicHost string
 	WGSubnet   string
+	// WGHubAddress overrides the derived hub tunnel IP (subnet base + ".1").
+	WGHubAddress string
+	// SyslogEnable gates the router remote-syslog emit (RB-07): set only when
+	// a syslog sink listens on the hub's WireGuard interface.
+	SyslogEnable bool
 
 	// Strict: org inventory ready requires public host + WG pubkey
 	ProvisionStrict bool
 	// Lab: allow bootstrap without ready org_network_profiles
 	BootstrapAllowEnvFallback bool
+
+	// AllowSignup gates self-serve tenant creation (POST /v1/onboarding/organizations).
+	// Defaults open on a lab host and closed wherever ProductionLocked applies;
+	// SYNTROPY_ALLOW_SIGNUP=1|0 overrides either direction explicitly.
+	AllowSignup bool
 
 	// Lab seed (optional; both email+password required — empty = no seed)
 	SeedAdminEmail       string
@@ -173,9 +184,16 @@ func Load() (Config, error) {
 		hostOnlyFromURL(cfg.PublicAPIBase),
 	)
 	cfg.WGSubnet = getenv("SYNTROPY_WG_SUBNET", "10.0.0.0/24")
+	cfg.WGHubAddress = strings.TrimSpace(os.Getenv("SYNTROPY_WG_HUB_ADDRESS"))
+	cfg.SyslogEnable = getenv("SYNTROPY_SYSLOG_ENABLE", "0") == "1"
 	// Local `go run` keeps fallback; production policy below forces strict.
 	cfg.ProvisionStrict = getenv("SYNTROPY_PROVISION_STRICT", "0") == "1"
 	cfg.BootstrapAllowEnvFallback = getenv("SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK", "1") == "1"
+	// Self-serve tenant creation (POST /v1/onboarding/organizations). Defaults to
+	// the lab-only posture: open locally, closed on any public host. The value is
+	// read, not forced, by ApplyProductionPolicy so an operator can open the door
+	// deliberately (SYNTROPY_ALLOW_SIGNUP=1) without a code change.
+	cfg.AllowSignup = getenvBool("SYNTROPY_ALLOW_SIGNUP", !ProductionLocked(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase))
 
 	cfg.SeedAdminEmail = strings.TrimSpace(os.Getenv("SYNTROPY_SEED_ADMIN_EMAIL"))
 	cfg.SeedAdminPassword = os.Getenv("SYNTROPY_SEED_ADMIN_PASSWORD")
@@ -228,6 +246,15 @@ func getenv(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// getenvBool reads "1" as true; def applies only when the variable is unset.
+func getenvBool(k string, def bool) bool {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return def
+	}
+	return v == "1"
 }
 
 func getenvInt(k string, def int) int {
@@ -314,7 +341,16 @@ func isLabHost(raw string) bool {
 	if i := strings.IndexAny(u, "/:"); i >= 0 {
 		host = u[:i]
 	}
-	return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0"
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" {
+		return true
+	}
+	// RFC1918 loopback-style benches count as lab too: a private LAN address
+	// is not a public production edge (bench 2026-10-04: the Mac's cable IP
+	// 192.168.88.50 must not trip the production lockdown).
+	if ip := net.ParseIP(host); ip != nil && ip.IsPrivate() {
+		return true
+	}
+	return false
 }
 
 func firstNonEmpty(vals ...string) string {

@@ -142,6 +142,9 @@ func BuildAccessReplyAttrs(p AccessPolicy) [][2]string {
 	replies := [][2]string{
 		{"Session-Timeout", strconv.Itoa(durationSec)},
 		{"Idle-Timeout", "1800"},
+		// RB-15: 60 s interim is intentional — acctsync.CloseStale (4-minute
+		// ghost sweep) and the FreeRADIUS simul_count_query (90-second live
+		// window) both depend on it. The hotspot profile matches (1m).
 		{"Acct-Interim-Interval", "60"},
 		{"Mikrotik-Rate-Limit", rate},
 		{"Port-Limit", strconv.Itoa(sharedUsers)},

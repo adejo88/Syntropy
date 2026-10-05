@@ -575,14 +575,20 @@ func (h *Handler) HardeningPackScript(w http.ResponseWriter, r *http.Request) {
 		"router_id": id,
 		"rsc":       body,
 		"guidance": []string{
-			"Apply to every router bootstrapped before v10 (check the script header).",
-			"Adds the terminal input drop, guest→WireGuard block, OOB mgmt accepts,",
-			"and MAC-server/neighbor-discovery/cloud hardening. Idempotent.",
-			"Push fails safely when the tunnel is down — the paste-once script is the fallback.",
+			"Apply to every router (the auto-push does this once the tunnel is Online).",
+			"Adds the terminal input drop, guest→WireGuard block, side-channel hardening,",
+			"service source restriction, guest hygiene, and disables the factory admin",
+			"once the named admin credential exists. Paste from WG terminal or local console.",
+			"Idempotent. Push fails safely when the tunnel is down.",
 		},
 	}
 	if applyRequested(r) {
-		push, perr := h.svc.PushRouterOps(r.Context(), c.OrgID, id, c.Role, HardeningPackOps())
+		ops, oerr := h.svc.HardeningPackOpsFor(r.Context(), c.OrgID, id)
+		if oerr != nil {
+			writeFleetErr(w, oerr)
+			return
+		}
+		push, perr := h.svc.PushRouterOps(r.Context(), c.OrgID, id, c.Role, ops)
 		if perr != nil {
 			writeFleetErr(w, perr)
 			return
@@ -592,6 +598,19 @@ func (h *Handler) HardeningPackScript(w http.ResponseWriter, r *http.Request) {
 		resp["report"] = push.Results
 		if push.Reason != "" {
 			resp["reason"] = push.Reason
+		}
+		// RB-08: the guarded factory-admin disable needs the named-admin
+		// credential (the edge push user lacks the password policy) — run as
+		// its own authenticated batch when the pack applied.
+		if push.Applied {
+			guarded, gerr := h.svc.PushGuardedAdminDisable(r.Context(), c.OrgID, id)
+			if gerr == nil {
+				resp["admin_disable"] = map[string]any{
+					"attempted": guarded.Attempted,
+					"applied":   guarded.Applied,
+					"reason":    guarded.Reason,
+				}
+			}
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
@@ -697,6 +716,22 @@ func (h *Handler) DeleteRouter(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// telemetryStr bounds a free-text telemetry query param: printable, no control
+// characters, max 64 chars — it is attacker-writable (unauthenticated endpoint).
+func telemetryStr(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) > 64 {
+		v = v[:64]
+	}
+	var b strings.Builder
+	for _, r := range v {
+		if r >= 0x20 && r < 0x7F {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // EdgeTelemetry handles GET/POST /v1/edge/telemetry/{token} from MikroTik scheduler (no JWT).
 func (h *Handler) EdgeTelemetry(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
@@ -724,6 +759,16 @@ func (h *Handler) EdgeTelemetry(w http.ResponseWriter, r *http.Request) {
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			in.DiskUsedPct = &f
 		}
+	}
+	// RB-13: RouterOS identity for the lifecycle view (version staleness).
+	if v := telemetryStr(r.URL.Query().Get("ver")); v != "" {
+		in.OSVersion = &v
+	}
+	if v := telemetryStr(r.URL.Query().Get("board")); v != "" {
+		in.BoardName = &v
+	}
+	if v := telemetryStr(r.URL.Query().Get("fw")); v != "" {
+		in.Firmware = &v
 	}
 	online := true
 	in.Online = &online

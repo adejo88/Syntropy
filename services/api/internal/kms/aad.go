@@ -13,6 +13,10 @@ const (
 	PurposeVoucher         = "voucher"
 	PurposeROSAPI          = "ros_api"
 	PurposeMACAuth         = "mac_auth"
+	// PurposeRouterAdmin binds the per-router named admin password (RB-08).
+	PurposeRouterAdmin = "router_admin"
+	// PurposeBootstrapArtifact seals bootstrap .rsc renders at rest (RB-12).
+	PurposeBootstrapArtifact = "bootstrap_artifact"
 )
 
 // AAD is org_id||purpose. Decrypt fails if either field is swapped.

@@ -58,6 +58,12 @@ func WriteSingleDeviceEnforcement(b *strings.Builder, hotspotBridge string, enab
 	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether6 passthrough=no hop-limit=equal:63%s comment=syntropy-tether6-hl63\"] } on-error={}\n", hotspotBridge, disabled)
 	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall filter add chain=forward action=drop packet-mark=syntropy-tether6%s comment=syntropy-tether6-drop\"] } on-error={}\n", disabled)
 
+	// HP-15 / MT-04: radiuswriter sends Mikrotik-Group=syntropy-1dev for the
+	// default tier (shared_users < 1 ⇒ 1). Before MT-04 a bare `set` was the only
+	// 1dev statement, and a set is a silent no-op on a fresh board — the named
+	// group never existed while `default` stayed at shared-users=unlimited.
+	// add converges a fresh board, set re-tunes an already-provisioned one.
+	b.WriteString(":do { /ip hotspot user profile add name=syntropy-1dev shared-users=1 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}\n")
 	b.WriteString(":do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=1 keepalive-timeout=none status-autorefresh=none } on-error={}\n")
 	b.WriteString(":do { /ip hotspot user profile set [find name=default] shared-users=unlimited } on-error={}\n")
 	b.WriteString(":do { /ip hotspot set [find name=hs-syntropy] addresses-per-mac=1 } on-error={}\n")

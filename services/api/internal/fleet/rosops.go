@@ -27,6 +27,15 @@ const (
 	OpActionAdd         = "add"
 	OpActionSet         = "set"
 	OpActionReboot      = "reboot"
+	// OpActionDisableFactoryAdmin is a guarded special action, not a menu op:
+	// hub-agent executes exactly `/user set [find name=admin] disabled=yes` and
+	// refuses every other /user op (RB-08). Keep the string in sync with
+	// services/hub-agent/internal/ros.
+	OpActionDisableFactoryAdmin = "disable_factory_admin"
+	// OpActionDisconnectSession is the CoA-fallback guarded action: removes the
+	// hotspot active session for Params["user"] via the ROS API channel when
+	// RADIUS CoA gets no ACK (device-verified 2026-10-05).
+	OpActionDisconnectSession = "disconnect_session"
 )
 
 func rmWhere(menu string, match map[string]string) ConfigOp {
@@ -71,6 +80,8 @@ func renderOpLine(op ConfigOp) string {
 		return fmt.Sprintf("%s set %s", cmd, paramExpr(op.Params))
 	case OpActionReboot:
 		return "/system reboot"
+	case OpActionDisableFactoryAdmin:
+		return "/user set [find name=admin] disabled=yes"
 	}
 	return ""
 }
@@ -232,7 +243,97 @@ func HardeningPackOps() []ConfigOp {
 		setOp("/tool/mac-server/ping", nil, map[string]string{"enabled": "no"}),
 		setOp("/ip/neighbor/discovery-settings", nil, map[string]string{"discover-interface-list": "none"}),
 		setOp("/tool/bandwidth-server", nil, map[string]string{"enabled": "no"}),
-		setOp("/ip/cloud", nil, map[string]string{"ddns-enabled": "no", "update-time": "no"}),
+		// ROS 7.24: ddns-enabled accepts only yes|auto (no is gone).
+		setOp("/ip/cloud", nil, map[string]string{"ddns-enabled": "auto", "update-time": "no"}),
 	}
+	// Bridge-scoped ops are Optional (RB-06): a vpn_only board has neither
+	// bridge, and a failed op must degrade to a note, not fail the whole batch.
+	for i := range ops {
+		if ops[i].Params["in-interface"] == "bridge-syntropy-mgmt" ||
+			ops[i].Params["in-interface"] == "bridge-syntropy-hs" {
+			ops[i].Optional = true
+		}
+	}
+	return ops
+}
+
+// HardeningPackParams carries the environment values HardeningPackFull needs.
+// They come from the router's own tunnel assignment plus the fixed bootstrap
+// OOB CIDR — never from operator free-text.
+type HardeningPackParams struct {
+	MgmtSubnet  string // hub mgmt subnet for service available-from= (e.g. 10.66.0.0/24)
+	OOBMgmtCIDR string // bootstrap OOB fallback (192.168.88.0/24)
+	HubAddress  string // hub tunnel IP; non-empty re-pins the CoA accept (RB-03)
+}
+
+// dohBlockHosts mirrors the bootstrap tls-host list (rsc.go). Exact hostnames:
+// these are the resolution endpoints DoH-using browsers actually contact.
+var dohBlockHosts = []string{"cloudflare-dns.com", "dns.google", "dns.quad9.net", "dns.adguard.com", "use-application-dns.net"}
+
+// HardeningPackFull is the complete second-phase pack (RB-06/07/08/09): the
+// base F2/F3 remediation plus the MikroTik checklist remainder (romon/proxy/
+// socks/upnp/syncookies), guest hygiene (SMTP/25, DoH, rogue-DHCP), service
+// source restriction, and — only when the named admin credential exists — the
+// factory-admin disable. Idempotent: every op converges on repeat pushes.
+func HardeningPackFull(p HardeningPackParams) []ConfigOp {
+	ops := HardeningPackOps()
+	if p.OOBMgmtCIDR == "" {
+		p.OOBMgmtCIDR = "192.168.88.0/24"
+	}
+	filter := "/ip/firewall/filter"
+	mgmtSrc := p.MgmtSubnet + "," + p.OOBMgmtCIDR
+	ops = append(ops,
+		// MT-06 remainder: side-channel planes + SYN-flood protection.
+		setOp("/tool/romon", nil, map[string]string{"enabled": "no"}),
+		setOp("/ip/proxy", nil, map[string]string{"enabled": "no"}),
+		setOp("/ip/socks", nil, map[string]string{"enabled": "no"}),
+		setOp("/ip/upnp", nil, map[string]string{"enabled": "no"}),
+		setOp("/ip/settings", nil, map[string]string{"tcp-syncookies": "yes"}),
+		// MT-06: service source restriction. Pack-only by design — bootstrap
+		// must not risk lockout; pushed over the established tunnel (or applied
+		// from a local console) it is lockout-safe by construction.
+		// ROS 7.24 renamed address= to available-from= (device-verified).
+		setOp("/ip/service", map[string]string{"name": "winbox"}, map[string]string{"available-from": mgmtSrc}),
+		setOp("/ip/service", map[string]string{"name": "ssh"}, map[string]string{"available-from": mgmtSrc}),
+		setOp("/ip/service", map[string]string{"name": "api"}, map[string]string{"available-from": p.MgmtSubnet}),
+	)
+	if p.HubAddress != "" {
+		// RB-03: re-pin the CoA accept to the hub's tunnel address.
+		ops = append(ops,
+			rmWhere(filter, map[string]string{"comment": "syntropy-coa-in"}),
+			addOp(filter, map[string]string{
+				"chain": "input", "action": "accept", "protocol": "udp", "dst-port": "3799",
+				"in-interface": "wg-syntropy", "src-address": p.HubAddress, "comment": "syntropy-coa-in",
+			}),
+		)
+	}
+	// RB-09 guest hygiene. Scoped to the hotspot bridge, which exists only on
+	// full-profile boards — the ops are Optional so a vpn_only board degrades
+	// them to notes instead of failing the batch.
+	for _, op := range []ConfigOp{
+		addOp(filter, map[string]string{
+			"chain": "forward", "action": "drop", "protocol": "tcp", "dst-port": "25",
+			"in-interface": "bridge-syntropy-hs", "out-interface-list": "WAN", "comment": "syntropy-block-smtp",
+		}),
+		addOp(filter, map[string]string{
+			"chain": "input", "action": "drop", "protocol": "udp", "src-port": "67",
+			"in-interface": "bridge-syntropy-hs", "comment": "syntropy-drop-rogue-dhcp",
+		}),
+	} {
+		op.Optional = true
+		ops = append(ops, op)
+	}
+	for _, doh := range dohBlockHosts {
+		op := addOp(filter, map[string]string{
+			"chain": "forward", "action": "drop", "protocol": "tcp", "dst-port": "443",
+			"in-interface": "bridge-syntropy-hs", "tls-host": doh, "comment": "syntropy-block-doh",
+		})
+		op.Optional = true
+		ops = append(ops, op)
+	}
+	// NOTE: the guarded factory-admin disable is NOT part of this batch —
+	// /user set disabled needs the `password` policy, which the syntropy-edge
+	// push user deliberately lacks (device-verified 2026-10-04). It travels as
+	// its own batch authenticated as the named admin (PushGuardedAdminDisable).
 	return ops
 }

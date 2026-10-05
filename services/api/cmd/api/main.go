@@ -123,13 +123,15 @@ func main() {
 		HubAgentToken:   cfg.HubAgentToken,
 		RequireComplete: cfg.ProvisionStrict, // only fail signup if platform edge env incomplete
 	})
-	onboardH := onboard.NewHandler(onboardSvc)
+	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup)
 	credSvc := credentials.NewService(pool, kmsProvider, cfg.PublicAPIBase)
 	hubClient := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
 	fleetSvc := fleet.NewService(pool, kmsProvider, hubClient, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).
 		WithRadiusPorts(cfg.RadiusAuthPort, cfg.RadiusAcctPort).
 		WithBootstrapEnvFallback(cfg.BootstrapAllowEnvFallback).
 		WithWGSubnet(cfg.WGSubnet).
+		WithWGHubAddress(cfg.WGHubAddress).
+		WithSyslogEnabled(cfg.SyslogEnable).
 		WithRadiusSecret(cfg.RadiusSecret).
 		WithOutageGaps(compensation.NewService(pool))
 	if err := fleetSvc.EnsurePlatformNAS(ctx); err != nil {
@@ -191,7 +193,21 @@ func main() {
 		MaxAge:           300,
 	}))
 
+	// Browser-friendly root for the dedicated API host: a bare chi 404 at /
+	// read as "the API is down" when the host is opened in a browser.
+	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{
+			"service": "syntropy-api",
+			"status":  "ok",
+			"health":  "/healthz",
+			"docs":    "/openapi.yaml",
+		})
+	})
 	r.Get("/healthz", healthH.Live)
+	// Hotspot captive-portal templates the router fetches at bootstrap —
+	// registered at the ROOT (no /v1) because the emitted fetch URL has no
+	// prefix; device-verified gap 2026-10-04 (handler existed, never wired).
+	r.Get("/hotspot/*", fleet.ServeHotspotFile(cfg.PublicPortalBase))
 	r.Get("/readyz", healthH.Ready)
 	r.Get("/metrics", healthH.Metrics)
 	if cfg.DocsPublic || !config.ProductionLocked(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase) {
@@ -349,11 +365,16 @@ func main() {
 		r.Get("/edge/telemetry/{token}", fleetH.EdgeTelemetry)
 		r.Post("/edge/telemetry/{token}", fleetH.EdgeTelemetry)
 
-		// Public org onboarding (Get started → provision job)
-		r.Post("/onboarding/organizations", onboardH.CreateOrganization)
-		r.Get("/onboarding/jobs/{jobId}", onboardH.GetJob)
-		r.Post("/onboarding/jobs/{jobId}/retry", onboardH.RetryJob)
-		r.Post("/onboarding/jobs/{jobId}/complete", onboardH.Complete)
+		// Public org onboarding (Get started → provision job). Mounted only when
+		// SYNTROPY_ALLOW_SIGNUP allows it; closed means unmounted, so a locked
+		// deployment answers 404 rather than advertising a refusing endpoint.
+		r.Get("/onboarding/signup-state", onboardH.SignupState)
+		if onboardH.SignupEnabled() {
+			r.Post("/onboarding/organizations", onboardH.CreateOrganization)
+			r.Get("/onboarding/jobs/{jobId}", onboardH.GetJob)
+			r.Post("/onboarding/jobs/{jobId}/retry", onboardH.RetryJob)
+			r.Post("/onboarding/jobs/{jobId}/complete", onboardH.Complete)
+		}
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Authenticate(tokenSvc))

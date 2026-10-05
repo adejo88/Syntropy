@@ -146,3 +146,50 @@ func TestApplyProductionPolicyAllowsLab(t *testing.T) {
 		t.Fatal("lab must not force provision strict")
 	}
 }
+
+// A1: self-serve signup defaults to the lab posture — open on a lab host, closed
+// on any public host — and stays explicitly overridable in either direction, so
+// opening the door is an env decision rather than a code change.
+func TestAllowSignupDefaultFollowsProductionLock(t *testing.T) {
+	load := func(overrides map[string]string) Config {
+		t.Setenv("SYNTROPY_DATABASE_URL", "postgres://syn@127.0.0.1:5433/syntropy")
+		t.Setenv("SYNTROPY_JWT_ACCESS_SECRET", "this-is-a-real-jwt-secret-32chars!!")
+		t.Setenv("SYNTROPY_JWT_REFRESH_SECRET", "this-is-also-a-real-secret-32chars!!")
+		t.Setenv("SYNTROPY_KMS_MASTER_KEY_B64", "dGVzdC1rZXktdGVzdC1rZXktdGVzdC1rZXktMzJieXQ=")
+		t.Setenv("SYNTROPY_RADIUS_SECRET", "a-real-radius-secret-32")
+		t.Setenv("SYNTROPY_HUB_AGENT_TOKEN", "a-long-random-hub-token-not-an-example")
+		t.Setenv("SYNTROPY_ENV", "")
+		t.Setenv("SYNTROPY_ALLOW_SIGNUP", "")
+		t.Setenv("SYNTROPY_PUBLIC_API_BASE", "http://localhost")
+		t.Setenv("SYNTROPY_PUBLIC_PORTAL_BASE", "http://localhost")
+		for k, v := range overrides {
+			t.Setenv(k, v)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		return cfg
+	}
+	public := map[string]string{
+		"SYNTROPY_PUBLIC_API_BASE":    "https://api.syntropy.com.ng",
+		"SYNTROPY_PUBLIC_PORTAL_BASE": "https://gate.syntropy.com.ng",
+	}
+
+	if !load(nil).AllowSignup {
+		t.Error("lab host must keep self-serve signup available")
+	}
+	if load(map[string]string{"SYNTROPY_ALLOW_SIGNUP": "0"}).AllowSignup {
+		t.Error("SYNTROPY_ALLOW_SIGNUP=0 must close signup in the lab")
+	}
+	if load(public).AllowSignup {
+		t.Error("public host must default to signup closed")
+	}
+	lock := map[string]string{"SYNTROPY_ALLOW_SIGNUP": "1"}
+	for k, v := range public {
+		lock[k] = v
+	}
+	if !load(lock).AllowSignup {
+		t.Error("SYNTROPY_ALLOW_SIGNUP=1 must open signup even on a public host")
+	}
+}

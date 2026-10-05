@@ -129,6 +129,13 @@ func (s *PGSessions) ByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac s
 		FROM session_bindings sb
 		JOIN entitlements e ON e.id = sb.entitlement_id
 		WHERE sb.mac_address = $1::macaddr AND e.org_id = $2 AND e.router_id = $3
+		  AND EXISTS (
+		    -- "not captive" requires an OPEN RADIUS session: a redeem-time
+		    -- binding alone must not authenticate the device (bench-verified
+		    -- 2026-10-05: the UI trusted this and hid the Connect handoff).
+		    SELECT 1 FROM radacct ra
+		    WHERE ra.username = sb.radius_username AND ra.acctstoptime IS NULL
+		  )
 		ORDER BY e.expires_at DESC
 		LIMIT 8
 	`, mac, orgID, routerID)

@@ -142,6 +142,7 @@ func HotspotLoginHTML(portalBase, slug string) string {
     <p style="font-size:.62rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#64748B;margin:.15rem 0 1rem">WiFi Billing System</p>
     <h1>Get Internet Access</h1>
     <p>Opening the login page. If nothing happens, tap continue.</p>
+    <p style="font-size:.78rem;color:#64748B;margin:.5rem 0 0">Android with <b>Private DNS</b> set to a fixed hostname? Set it to <b>Automatic</b> while using this network &mdash; strict Private DNS cannot resolve on a captive portal.</p>
     <a class="btn" href="%s">Continue</a>
   </div>
 </body>

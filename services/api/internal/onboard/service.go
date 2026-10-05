@@ -312,6 +312,32 @@ func (s *Service) GetJob(ctx context.Context, jobID uuid.UUID) (Job, error) {
 	return j, nil
 }
 
+// VerifyJobCapability checks the provisioning capability handed back by
+// CreateOrganization. A job id is an unguessable UUID, but it is still only an
+// identifier: get/retry were readable by anyone who saw the URL in a browser
+// history, a proxy log, or a support screenshot (signup memo §2.3 IDOR).
+// A wrong or missing token reports not-found so the endpoint cannot be used to
+// probe which job ids exist.
+func (s *Service) VerifyJobCapability(ctx context.Context, jobID uuid.UUID, rawToken string) error {
+	if strings.TrimSpace(rawToken) == "" {
+		return ErrInvalidInput
+	}
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM org_provision_jobs
+			WHERE id = $1 AND complete_token_hash = $2
+		)
+	`, jobID, hashCompleteToken(rawToken)).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // RetryJob re-runs inventory write from platform env (still no docker).
 func (s *Service) RetryJob(ctx context.Context, jobID uuid.UUID) (Job, error) {
 	j, err := s.GetJob(ctx, jobID)

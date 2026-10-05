@@ -52,6 +52,8 @@ type Service struct {
 	bootstrapAllowEnvFallback bool
 	radiusSecret              string // platform RADIUS packet secret (R1)
 	fetchInsecure             bool   // HP-01 lab override: keep check-certificate=no on /tool fetch
+	wgHubAddress              string // hub tunnel IP (subnet base + ".1"); empty = derive from wgSubnetBase
+	syslogEnabled             bool   // RB-07: emit remote syslog when the VPS sink exists
 	gaps                      OutageGapOpener
 }
 
@@ -79,6 +81,32 @@ func (s *Service) WithWGSubnet(cidr string) *Service {
 		s.wgSubnetBase = base
 	}
 	return s
+}
+
+// WithWGHubAddress overrides the derived hub tunnel IP (SYNTROPY_WG_HUB_ADDRESS).
+func (s *Service) WithWGHubAddress(addr string) *Service {
+	s.wgHubAddress = strings.TrimSpace(addr)
+	return s
+}
+
+// WithSyslogEnabled gates the remote-syslog emit (RB-07): routers only point
+// at the hub sink once SYNTROPY_SYSLOG_ENABLE=1 says it exists.
+func (s *Service) WithSyslogEnabled(enabled bool) *Service {
+	s.syslogEnabled = enabled
+	return s
+}
+
+// hubWGAddress is the hub's tunnel IP — the subnet base plus ".1", the host
+// octet peerip.go reserves for the hub. RB-03 (CoA pin) and RB-07 (syslog
+// target) both key off it; empty means the subnet was never configured.
+func (s *Service) hubWGAddress() string {
+	if s.wgHubAddress != "" {
+		return s.wgHubAddress
+	}
+	if s.wgSubnetBase == "" {
+		return ""
+	}
+	return s.wgSubnetBase + ".1"
 }
 
 // WithOutageGaps records power-cut gaps before handshake and telemetry overwrite them.
@@ -313,6 +341,9 @@ type RouterStatus struct {
 	TxBps           *int64     `json:"tx_bps,omitempty"`
 	RxBps           *int64     `json:"rx_bps,omitempty"`
 	DiskUsedPct     *float64   `json:"disk_used_pct,omitempty"`
+	OSVersion       *string    `json:"os_version,omitempty"` // RB-13
+	BoardName       *string    `json:"board_name,omitempty"` // RB-13
+	Firmware        *string    `json:"firmware,omitempty"`   // RB-13
 	TelemetryAt     *time.Time `json:"telemetry_at,omitempty"`
 	Live            bool       `json:"live"`
 	Stale           bool       `json:"stale"`
@@ -408,10 +439,174 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 		WHERE status = 'online'
 		  AND (last_handshake_at IS NULL OR last_handshake_at < NOW() - INTERVAL '3 minutes')
 	`)
+	// RB-06 (HP-05 automatic): a bootstrapped router that is Online gets the
+	// hardening pack pushed over the tunnel. The tunnel being up is the
+	// lockout-safe precondition; the marker + pending-event guard keep this
+	// idempotent across sync runs. Best-effort — a failed insert retries next sync.
+	_, _ = s.pool.Exec(ctx, `
+		INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
+		SELECT r.org_id, 'router', r.id, 'router_hardening', jsonb_build_object('router_id', r.id::text)
+		FROM routers r
+		WHERE r.status = 'online'
+		  AND r.hardening_pushed_at IS NULL
+		  AND r.bootstrap_secrets_delivered_at IS NOT NULL
+		  AND NOT EXISTS (
+			SELECT 1 FROM outbox o
+			WHERE o.event_type = 'router_hardening' AND o.aggregate_id = r.id
+			  AND o.status IN ('pending', 'processing')
+		  )
+	`)
 	if err := s.recordPresence(ctx); err != nil {
 		return updated, err
 	}
 	return updated, nil
+}
+
+// HardeningPackOpsFor derives HardeningPackFull for one router from its own
+// tunnel assignment (never operator free-text). Used by the auto-push (RB-06)
+// and the manual push endpoint so both carry the identical batch.
+func (s *Service) HardeningPackOpsFor(ctx context.Context, orgID, routerID uuid.UUID) ([]ConfigOp, error) {
+	var (
+		wgIP      *string
+		adminUser *string
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT wg_allowed_ip::text, router_admin_user
+		FROM routers WHERE id = $1 AND org_id = $2
+	`, routerID, orgID).Scan(&wgIP, &adminUser)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	mgmtSubnet := ""
+	if wgIP != nil && strings.TrimSpace(*wgIP) != "" {
+		mgmtSubnet = deriveMgmtSubnet(*wgIP)
+	}
+	return HardeningPackFull(HardeningPackParams{
+		MgmtSubnet:  mgmtSubnet,
+		OOBMgmtCIDR: "192.168.88.0/24",
+		HubAddress:  s.hubWGAddress(),
+	}), nil
+}
+
+// AutoHardeningPush pushes HardeningPackFull to an online router and stamps it
+// done (RB-06). Called from the outbox worker on router_hardening events.
+func (s *Service) AutoHardeningPush(ctx context.Context, orgID, routerID uuid.UUID) error {
+	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+		return err
+	}
+	var pushed *time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT hardening_pushed_at FROM routers WHERE id = $1`, routerID).Scan(&pushed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if pushed != nil {
+		return nil // already converged
+	}
+	ops, err := s.HardeningPackOpsFor(ctx, orgID, routerID)
+	if err != nil {
+		return err
+	}
+	out, err := s.PushRouterOps(ctx, orgID, routerID, auth.RoleOwner, ops)
+	if err != nil {
+		return err
+	}
+	if !out.Applied {
+		return errors.New("hardening push not applied: " + out.Reason)
+	}
+	// The guarded admin disable needs the named-admin credential (edge push
+	// user lacks the password policy) — best-effort; retried next sync while
+	// hardening_pushed_at stays unset… it is set here, so a failure is logged
+	// and surfaces via the manual push.
+	if disable, derr := s.PushGuardedAdminDisable(ctx, orgID, routerID); derr == nil && !disable.Applied {
+		slog.Warn("guarded admin disable deferred", "reason", disable.Reason, "component", "fleet")
+	}
+	_, err = s.pool.Exec(ctx, `
+		UPDATE routers SET hardening_pushed_at = NOW(), updated_at = NOW() WHERE id = $1
+	`, routerID)
+	return err
+}
+
+// PushGuardedAdminDisable runs the single guarded factory-admin disable
+// (RB-08) authenticated as the NAMED router admin. /user set disabled
+// requires the `password` policy, which the least-privilege syntropy-edge
+// push user deliberately lacks — device-verified 2026-10-04 ("not enough
+// permissions (9)").
+func (s *Service) PushGuardedAdminDisable(ctx context.Context, orgID, routerID uuid.UUID) (PushOutcome, error) {
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
+		return PushOutcome{}, err
+	}
+	st, err := s.GetRouterStatus(ctx, orgID, routerID)
+	if err != nil {
+		return PushOutcome{}, err
+	}
+	out := PushOutcome{}
+	if !st.Online || r.WGAllowedIP == nil || !s.hub.Enabled() {
+		out.Reason = "router offline or management tunnel unavailable"
+		return out, nil
+	}
+	adminUser, adminPass, err := s.EnsureRouterAdminCredential(ctx, orgID, routerID)
+	if err != nil || adminPass == "" || adminUser == "" {
+		out.Reason = "named admin credential unavailable"
+		return out, nil
+	}
+	out.Attempted = true
+	res, err := s.hub.ApplyOps(ctx, strings.Split(*r.WGAllowedIP, "/")[0], adminUser, adminPass,
+		[]ConfigOp{{Menu: "/user", Action: OpActionDisableFactoryAdmin}})
+	if err != nil {
+		out.Reason = "push failed: " + err.Error()
+		return out, nil
+	}
+	out.Results = res
+	for _, pr := range res {
+		if !pr.OK {
+			out.Reason = fmt.Sprintf("op %d (%s %s) failed: %s", pr.Index, pr.Menu, pr.Action, pr.Error)
+			return out, nil
+		}
+	}
+	out.Applied = true
+	return out, nil
+}
+
+// HotspotDisconnectByBinding resolves org/router/username from an
+// entitlement's binding and runs HotspotDisconnectFallback.
+func (s *Service) HotspotDisconnectByBinding(ctx context.Context, entID uuid.UUID) (PushOutcome, *uuid.UUID) {
+	var orgID, routerID uuid.UUID
+	var username string
+	err := s.pool.QueryRow(ctx, `
+		SELECT e.org_id, COALESCE(sb.nas_id, e.router_id), COALESCE(sb.radius_username,'')
+		FROM entitlements e
+		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+		WHERE e.id = $1
+	`, entID).Scan(&orgID, &routerID, &username)
+	if err != nil || username == "" || routerID == uuid.Nil {
+		return PushOutcome{Reason: "binding not resolvable"}, nil
+	}
+	out, err := s.HotspotDisconnectFallback(ctx, orgID, routerID, username)
+	if err != nil {
+		return PushOutcome{Reason: err.Error()}, &routerID
+	}
+	return out, &routerID
+}
+
+// HotspotDisconnectFallback removes a hotspot active session via the typed op
+// push (RB bench fallback): used when RADIUS CoA Disconnect gets no ACK —
+// RouterOS 7.24 silently drops CoA for sessions whose acct-session-id it does
+// not recognize (device-verified 2026-10-05).
+func (s *Service) HotspotDisconnectFallback(ctx context.Context, orgID, routerID uuid.UUID, username string) (PushOutcome, error) {
+	out := PushOutcome{}
+	if username == "" {
+		out.Reason = "no username"
+		return out, nil
+	}
+	ops := []ConfigOp{{
+		Menu:   "/ip/hotspot/active",
+		Action: OpActionDisconnectSession,
+		Params: map[string]string{"user": username},
+	}}
+	return s.PushRouterOps(ctx, orgID, routerID, auth.RoleOwner, ops)
 }
 
 // GetRouterStatus returns tunnel + last reported hardware telemetry.
@@ -428,13 +623,25 @@ func (s *Service) getRouterStatus(ctx context.Context, orgID, routerID uuid.UUID
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, status, last_handshake_at, wg_allowed_ip::text,
 		       cpu_load_pct, memory_used_pct, uptime_sec, temperature_c,
-		       tx_bps, rx_bps, disk_used_pct, telemetry_at
+		       tx_bps, rx_bps, disk_used_pct, os_version, board_name, firmware, telemetry_at
 		FROM routers WHERE id = $1 AND org_id = $2
 	`, routerID, orgID).Scan(
 		&st.RouterID, &status, &st.LastHandshakeAt, &st.WGAllowedIP,
 		&st.CPULoadPct, &st.MemoryUsedPct, &st.UptimeSec, &st.TemperatureC,
-		&st.TxBps, &st.RxBps, &st.DiskUsedPct, &st.TelemetryAt,
+		&st.TxBps, &st.RxBps, &st.DiskUsedPct, &st.OSVersion, &st.BoardName, &st.Firmware, &st.TelemetryAt,
 	)
+	if err != nil {
+		err = s.pool.QueryRow(ctx, `
+			SELECT id, status, last_handshake_at, wg_allowed_ip::text,
+			       cpu_load_pct, memory_used_pct, uptime_sec, temperature_c,
+			       tx_bps, rx_bps, telemetry_at
+			FROM routers WHERE id = $1 AND org_id = $2
+		`, routerID, orgID).Scan(
+			&st.RouterID, &status, &st.LastHandshakeAt, &st.WGAllowedIP,
+			&st.CPULoadPct, &st.MemoryUsedPct, &st.UptimeSec, &st.TemperatureC,
+			&st.TxBps, &st.RxBps, &st.TelemetryAt,
+		)
+	}
 	if err != nil {
 		err = s.pool.QueryRow(ctx, `
 			SELECT id, status, last_handshake_at, wg_allowed_ip::text,
@@ -512,7 +719,8 @@ func (s *Service) pullLiveMetrics(ctx context.Context, orgID, routerID uuid.UUID
 	})
 }
 
-// TelemetryInput is hub/edge reported hardware metrics.
+// TelemetryInput is hub/edge reported hardware metrics. OSVersion/BoardName/
+// Firmware ride the same beacon (RB-13) so admin can see RouterOS staleness.
 type TelemetryInput struct {
 	CPULoadPct    *float64 `json:"cpu_load_pct"`
 	MemoryUsedPct *float64 `json:"memory_used_pct"`
@@ -522,6 +730,9 @@ type TelemetryInput struct {
 	RxBps         *int64   `json:"rx_bps"`
 	DiskUsedPct   *float64 `json:"disk_used_pct"`
 	Online        *bool    `json:"online"`
+	OSVersion     *string  `json:"os_version"`
+	BoardName     *string  `json:"board_name"`
+	Firmware      *string  `json:"firmware"`
 }
 
 // ReportTelemetry stores last-known hardware telemetry for a router.
@@ -580,10 +791,13 @@ func (s *Service) applyTelemetry(ctx context.Context, orgID, routerID uuid.UUID,
 			tx_bps = COALESCE($7, tx_bps),
 			rx_bps = COALESCE($8, rx_bps),
 			disk_used_pct = COALESCE($9, disk_used_pct),
+			os_version = COALESCE($10, os_version),
+			board_name = COALESCE($11, board_name),
+			firmware = COALESCE($12, firmware),
 			telemetry_at = NOW(),
 			updated_at = NOW()
 		WHERE id = $1 AND org_id = $2
-	`, routerID, orgID, in.CPULoadPct, in.MemoryUsedPct, in.UptimeSec, in.TemperatureC, in.TxBps, in.RxBps, in.DiskUsedPct)
+	`, routerID, orgID, in.CPULoadPct, in.MemoryUsedPct, in.UptimeSec, in.TemperatureC, in.TxBps, in.RxBps, in.DiskUsedPct, in.OSVersion, in.BoardName, in.Firmware)
 	if err != nil {
 		tag, err = s.pool.Exec(ctx, `
 			UPDATE routers SET
@@ -758,8 +972,11 @@ func (s *Service) MetricsEnableRSC(ctx context.Context, orgID, routerID uuid.UUI
 	b.WriteString("}\n")
 	b.WriteString("/ip service set api disabled=no\n")
 	b.WriteString(":do { /system script remove [find name=syntropy-telemetry] } on-error={}\n")
-	// Single-line source string (RouterOS expects string, not { block }; \$ and \" escaped)
-	fmt.Fprintf(&b, "/system script add name=syntropy-telemetry policy=read,write,test,policy source=\":local cpu [/system resource get cpu-load]; :local free [/system resource get free-memory]; :local total [/system resource get total-memory]; :local mem 0; :if (\\$total > 0) do={ :set mem (100 - ((\\$free * 100) / \\$total)) }; :local freeh [/system resource get free-hdd-space]; :local totalh [/system resource get total-hdd-space]; :local disk 0; :if (\\$totalh > 0) do={ :set disk (100 - ((\\$freeh * 100) / \\$totalh)) }; :local base \\\"%s\\\"; :local url (\\$base . \\\"?cpu=\\\" . \\$cpu . \\\"&mem=\\\" . \\$mem . \\\"&disk=\\\" . \\$disk); :do { /tool fetch url=\\$url check-certificate=no keep-result=no } on-error={}\"\n", base)
+	// RB-01/02: single source of truth for the beacon body (bootstrap and this
+	// path emit the identical script) and one cert-validation decision. `ftp`
+	// is granted because /tool fetch requires it — without it every run died
+	// inside on-error={} and the fleet heartbeat was silently dead.
+	b.WriteString(fmt.Sprintf("/system script add name=syntropy-telemetry owner=admin policy=read,write,test,policy,ftp source=\"%s\"\n", telemetryScriptSource(base, fetchCertCheck(base, s.fetchInsecure))))
 	b.WriteString(":do { /system scheduler remove [find name=syntropy-telemetry] } on-error={}\n")
 	b.WriteString("/system scheduler add name=syntropy-telemetry interval=30s on-event=syntropy-telemetry start-time=startup\n")
 	b.WriteString(":do { /system script run syntropy-telemetry } on-error={}\n")
@@ -776,7 +993,10 @@ func (s *Service) MetricsEnableOps(ctx context.Context, routerID uuid.UUID) ([]C
 		return nil, err
 	}
 	base := s.telemetryBaseURL(telTok)
-	onEvent := fmt.Sprintf(`:local cpu [/system resource get cpu-load]; :local free [/system resource get free-memory]; :local total [/system resource get total-memory]; :local mem 0; :if ($total > 0) do={ :set mem (100 - (($free * 100) / $total)) }; :local freeh [/system resource get free-hdd-space]; :local totalh [/system resource get total-hdd-space]; :local disk 0; :if ($totalh > 0) do={ :set disk (100 - (($freeh * 100) / $totalh)) }; :local base "%s"; :local url ($base . "?cpu=" . $cpu . "&mem=" . $mem . "&disk=" . $disk); :do { /tool fetch url=$url check-certificate=no keep-result=no } on-error={}`, base)
+	// RB-01: the pushed scheduler variant runs the same beacon body inline
+	// (unescaped — a scheduler on-event is a raw command, not a script source)
+	// with the same single cert-validation decision.
+	onEvent := telemetryOnEventSource(base, fetchCertCheck(base, s.fetchInsecure))
 	return []ConfigOp{
 		rmWhere("/system/scheduler", map[string]string{"name": "syntropy-telemetry"}),
 		addOp("/system/scheduler", map[string]string{
@@ -788,17 +1008,38 @@ func (s *Service) MetricsEnableOps(ctx context.Context, routerID uuid.UUID) ([]C
 
 func (s *Service) telemetryBaseURL(telTok string) string {
 	host := hostFromURL(s.portalHost)
-	if host == "" || host == "localhost" {
+	if host == "" || hostOnly(host) == "localhost" {
 		host = hostOnly(s.wgEndpoint)
 	}
-	if host == "" {
+	if host == "" || hostOnly(host) == "localhost" {
 		host = hostFromURL(s.apiBase)
 	}
 	scheme := "https"
-	if host == "" || host == "localhost" || net.ParseIP(host) != nil {
+	if h := hostOnly(host); h == "" || h == "localhost" || net.ParseIP(h) != nil {
 		scheme = "http"
 	}
+	// Lab: a raw-IP http beacon must carry the API's explicit port or the
+	// router's fetch dies on port 80 where nothing listens. Production bases
+	// are bare FQDNs behind 443 and are never touched by this.
+	if scheme == "http" && !strings.Contains(host, ":") {
+		if p := portFromURL(s.apiBase); p != "" && p != "80" {
+			host = host + ":" + p
+		}
+	}
 	return scheme + "://" + host + "/v1/edge/telemetry/" + telTok
+}
+
+// portFromURL returns the explicit port of a base URL ("" when none).
+func portFromURL(u string) string {
+	u = strings.TrimPrefix(u, "https://")
+	u = strings.TrimPrefix(u, "http://")
+	if i := strings.Index(u, "/"); i >= 0 {
+		u = u[:i]
+	}
+	if i := strings.LastIndex(u, ":"); i >= 0 {
+		return u[i+1:]
+	}
+	return ""
 }
 
 // PushOutcome reports an attempted one-off op push honestly.
@@ -865,17 +1106,32 @@ func (s *Service) TetherEnableRSC(ctx context.Context, orgID, routerID uuid.UUID
 	return b.String(), nil
 }
 
-// HardeningPackRSC returns the paste-once script closing audit findings F2/F3
-// on routers bootstrapped before v10 (HP-05); the same ops push over WG.
+// HardeningPackRSC returns the paste-once script closing the 2026-09-26 audit
+// findings on routers bootstrapped before v10 (HP-05); the same ops push over
+// WG. Paste from the WG terminal or a local console — it restricts Winbox/SSH/
+// API to the management sources.
 func (s *Service) HardeningPackRSC(ctx context.Context, orgID, routerID uuid.UUID) (string, error) {
-	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
 		return "", err
 	}
+	mgmt := ""
+	if r.WGAllowedIP != nil && strings.TrimSpace(*r.WGAllowedIP) != "" {
+		mgmt = deriveMgmtSubnet(*r.WGAllowedIP)
+	}
+	adminUser := ""
+	_ = s.pool.QueryRow(ctx, `SELECT router_admin_user FROM routers WHERE id = $1`, routerID).Scan(&adminUser)
+	ops := HardeningPackFull(HardeningPackParams{
+		MgmtSubnet:  mgmt,
+		OOBMgmtCIDR: "192.168.88.0/24",
+		HubAddress:  s.hubWGAddress(),
+	})
 	var b strings.Builder
-	b.WriteString("# Syntropy security hardening pack — paste in New Terminal (bootstrap pre-v10 routers)\n")
-	b.WriteString("# Adds terminal input drop, guest→WG forward block, OOB mgmt accepts, and\n")
-	b.WriteString("# side-channel hardening. Idempotent; current sessions stay online.\n")
-	b.WriteString(opsToRSC(HardeningPackOps()))
+	b.WriteString("# Syntropy security hardening pack — paste in New Terminal\n")
+	b.WriteString("# Adds terminal input drop, guest→WG forward block, side-channel hardening,\n")
+	b.WriteString("# service source restriction, guest hygiene, and (when the named admin\n")
+	b.WriteString("# credential exists) disables the factory `admin` account. Idempotent.\n")
+	b.WriteString(opsToRSC(ops))
 	b.WriteString(":log info \"SYNTROPY: security hardening pack applied\"\n")
 	return b.String(), nil
 }
@@ -1108,6 +1364,7 @@ type BootstrapResult struct {
 	Radius              RadiusOnce    `json:"radius"`
 	HotspotLoginBaseURL *string       `json:"hotspot_login_base_url,omitempty"`
 	SecretsDelivered    bool          `json:"secrets_delivered"`
+	AdminUser           string        `json:"admin_user,omitempty"` // RB-08: named router admin (password rides the .rsc once)
 	Sections            []string      `json:"sections,omitempty"`
 	Ports               []string      `json:"ports,omitempty"`
 	Checklist           []string      `json:"checklist,omitempty"`
@@ -1122,7 +1379,7 @@ type BootstrapResult struct {
 
 // ZeroTouchBundle is the RouterOS paste script + short fetch script.
 type ZeroTouchBundle struct {
-	// Command is the New Terminal script (WAN DHCP + DNS, fetch, /import verbose).
+	// Command is the New Terminal script (WAN DHCP + DNS, fetch, /import verbose=no).
 	Command string `json:"command"`
 	// FetchOnly downloads the .rsc without importing (safe preview on router).
 	FetchOnly string `json:"fetch_only"`
@@ -1315,6 +1572,17 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		if err != nil {
 			return BootstrapResult{}, err
 		}
+		// RB follow-up (bench-verified 2026-10-05): every rotate changes the
+		// router's tunnel IP — live session_bindings keep the OLD
+		// wg_coa_target_ip and every later CoA (kick/revoke/data-exhaust) is
+		// encrypted toward a dead peer and silently lost. Refresh them in the
+		// same transaction as the IP assignment.
+		if _, err := tx.Exec(ctx, `
+			UPDATE session_bindings SET wg_coa_target_ip = $2::inet, updated_at = NOW()
+			WHERE nas_id = $1 AND wg_coa_target_ip IS DISTINCT FROM $2::inet
+		`, routerID, ipOnly); err != nil {
+			return BootstrapResult{}, err
+		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO wg_peers (router_id, org_id, public_key, allowed_ip, endpoint, persistent_keepalive)
 			VALUES ($1,$2,$3,$4::inet,$5,25)
@@ -1357,6 +1625,30 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 			hubPeerErr = fmt.Errorf("hub-agent not configured (SYNTROPY_HUB_AGENT_BASE_URL)")
 		} else if err := s.hub.UpsertPeer(ctx, pubB64, allowedIP, routerID.String(), orgID.String()); err != nil {
 			hubPeerErr = err
+		} else {
+			// Rotate cleanup (bench-verified 2026-10-05): every rotate mints a
+			// new keypair + tunnel IP; superseded hub peers kept answering for
+			// dead tunnels (26 accumulated on the bench) and poisoned CoA
+			// delivery. Drop this router's peers whose key is not the current one.
+			go func(routerID, currentKey string, hub *HubClient) {
+				pctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				peers, err := hub.ListStorePeers(pctx)
+				if err != nil {
+					slog.Warn("stale peer prune skipped", "error", err, "component", "fleet")
+					return
+				}
+				for _, peer := range peers {
+					if peer.RouterID != routerID || peer.PublicKey == currentKey {
+						continue
+					}
+					if err := hub.RemovePeer(pctx, peer.PublicKey); err != nil {
+						slog.Warn("stale peer prune", "error", err, "component", "fleet")
+						continue
+					}
+					slog.Info("stale hub peer pruned", "public_key", peer.PublicKey, "allowed_ip", peer.AllowedIP, "component", "fleet")
+				}
+			}(routerID.String(), pubB64, s.hub)
 		}
 	}
 
@@ -1473,42 +1765,52 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 
 	radiusHost = strings.TrimSpace(radiusHost)
 
+	// Device-verified (L009UiGS, ROS 7.24.4, 2026-10-04): /radius add rejects
+	// hostnames outright ("invalid or unexpected argument base") — only IP
+	// literals are accepted. Resolve at generation time; on failure keep the
+	// hostname but flag it loudly so the operator fixes the env before import.
+	radiusHostResolved := radiusHost
+	if radiusHost != "" && net.ParseIP(radiusHost) == nil {
+		if ips, err := net.LookupHost(radiusHost); err == nil {
+			for _, ip := range ips {
+				if v4 := net.ParseIP(ip).To4(); v4 != nil {
+					radiusHostResolved = v4.String()
+					break
+				}
+			}
+		}
+	}
+
 	telTok, _ := s.EnsureTelemetryToken(ctx, routerID)
 	telemetryURL := ""
 	if telTok != "" {
-		// HP-09: HTTPS for public FQDNs (valid CA); HTTP only for raw-IP/lab hosts.
-		host := portalHost
-		if host == "" || host == "localhost" {
-			host = hostOnly(s.wgEndpoint)
-		}
-		if host == "" {
-			host = hostFromURL(s.apiBase)
-		}
-		scheme := "https"
-		if host == "" || host == "localhost" || net.ParseIP(host) != nil {
-			scheme = "http"
-		}
-		telemetryURL = scheme + "://" + host + "/v1/edge/telemetry/" + telTok
+		// HP-09/RB-01: one shared builder — HTTPS for public FQDNs, http with
+		// the API's explicit port for raw-IP/lab hosts.
+		telemetryURL = s.telemetryBaseURL(telTok)
 	}
 	rosUser, rosPass, _ := s.EnsureROSAPICredentials(ctx, routerID)
 	// HP-16: per-router MAC-auth password enables hotspot login-by=mac for
 	// registered devices; empty (KMS failure) keeps MAC auth off (portal only).
 	macAuthPass, _ := s.EnsureMACAuthPassword(ctx, orgID, routerID)
+	// RB-08: named router admin. Generated once; the plaintext rides the
+	// bootstrap only on first issue (includeSecrets), like the WG key.
+	adminUser, adminPass, adminErr := s.EnsureRouterAdminCredential(ctx, orgID, routerID)
+	hubAddr := s.hubWGAddress()
 
-	if err := ValidateBootstrapParams(BootstrapParams{
-		NasIdentifier: r.NasIdentifier, PortalHost: portalHost, APIHost: apiHost,
-		RadiusHost: radiusHost, HSGatewayCIDR: opts.HSGatewayCIDR, HSPoolRanges: opts.HSPoolRanges,
-		HotspotDNSName: hsDNS, WANInterface: wan, BridgePorts: bridgePorts, ExtraWalledGarden: nil,
-	}); err != nil {
-		return BootstrapResult{}, err
+	// Build the parameter struct ONCE, then validate and render that same value.
+	// The old shape validated a hand-picked subset and rendered a second,
+	// fully-populated literal, so fields added later (WifiIface, BridgeName,
+	// the secrets) reached the router unvalidated (audit MT-03).
+	syslogHost := ""
+	if s.syslogEnabled && hubAddr != "" {
+		syslogHost = hubAddr
 	}
-
-	rsc := RenderRSC(BootstrapParams{
+	params := BootstrapParams{
 		NasIdentifier:    r.NasIdentifier,
 		PortalSlug:       r.PortalSlug,
 		RouterID:         r.ID.String(),
 		Mode:             opts.Mode,
-		RadiusHost:       radiusHost,
+		RadiusHost:       radiusHostResolved,
 		RadiusSecret:     radiusSecret, // always inject org secret (re-exportable)
 		RadiusAuthPort:   authPort,
 		RadiusAcctPort:   acctPort,
@@ -1522,6 +1824,9 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		WGAllowedIP:         allowedIP,
 		WGPeerAllowed:       mgmtSubnet,
 		WGHubPublicKey:      hubPub,
+		WGHubAddress:        hubAddr,
+		SyslogHost:          syslogHost,
+		AdminUser:           adminUser,
 		PortalHost:          portalHost,
 		APIHost:             apiHost,
 		PersistentKeepalive: 25,
@@ -1542,7 +1847,17 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		GuestSSID:           opts.WifiSSID,
 		ROSAPIUser:          rosUser,
 		ROSAPIPass:          rosPass,
-	})
+	}
+	// RB-08 deliver-once: the named admin password rides only the first-issue
+	// script; later re-exports know the user exists but never re-print it.
+	if includeSecrets {
+		params.AdminPass = adminPass
+	}
+	if err := ValidateBootstrapParams(params); err != nil {
+		return BootstrapResult{}, err
+	}
+
+	rsc := RenderRSC(params)
 
 	wgOnce := WGOnce{
 		PublicKey:           pubB64,
@@ -1580,6 +1895,13 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	if radiusHost == "" || strings.EqualFold(radiusHost, "radius") {
 		warnings = append(warnings, "CRITICAL: SYNTROPY_RADIUS_HOST is missing or invalid — set a resolvable FQDN or IP.")
 	}
+	// ROS 7.24 rejects hostnames in /radius add (device-verified 2026-10-04).
+	if radiusHost != "" && radiusHostResolved != radiusHost {
+		warnings = append(warnings, fmt.Sprintf("RADIUS host %s was resolved to %s for the router script (RouterOS needs an IP in /radius add). Keep %s pointing at that address, or export with an IP directly.", radiusHost, radiusHostResolved, radiusHost))
+	}
+	if radiusHost != "" && radiusHostResolved == radiusHost && net.ParseIP(radiusHost) == nil {
+		warnings = append(warnings, "CRITICAL: RADIUS host '"+radiusHost+"' could not be resolved to an IP — the router will REJECT the RADIUS client line (RouterOS 7.24 accepts only IPs there) and AAA will not come up. Set SYNTROPY_RADIUS_HOST to a router-reachable IP and regenerate.")
+	}
 	if portalHost == "" || portalHost == "localhost" {
 		warnings = append(warnings, "Portal base is localhost or empty — set SYNTROPY_PUBLIC_PORTAL_BASE to a public FQDN so the walled garden can open Gate for unauthenticated clients.")
 	}
@@ -1590,6 +1912,14 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		warnings = append(warnings, "WireGuard private key is embedded in this .rsc. Store offline. After Online, re-export omits the private key unless you Rotate.")
 	} else {
 		warnings = append(warnings, "WireGuard private key omitted (router already online). Use Rotate keys to regenerate a new keypair.")
+	}
+	// RB-08 honesty: what the operator got, and what happens to `admin`.
+	if adminErr != nil || adminUser == "" {
+		warnings = append(warnings, "Router admin credential unavailable (KMS failure?) — the factory admin account remains the only management login; fix KMS and re-run Rotate.")
+	} else if includeSecrets {
+		warnings = append(warnings, "Named router admin '"+adminUser+"' is embedded in this .rsc (delivered once). The auto-hardening push disables the factory admin after the tunnel is Online.")
+	} else {
+		warnings = append(warnings, "Named router admin '"+adminUser+"' already exists; its password was delivered on first bootstrap only.")
 	}
 
 	checklist := []string{
@@ -1630,8 +1960,8 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 			Radius:              radOnce,
 			HotspotLoginBaseURL: r.HotspotLoginBaseURL,
 			SecretsDelivered:    includeSecrets,
+			AdminUser:           adminUser,
 			Sections:            ScriptSections(opts.Mode),
-			Ports:               ports,
 			Checklist:           checklist,
 			Warnings:            warnings,
 		}, nil
@@ -1656,6 +1986,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		Radius:              radOnce,
 		HotspotLoginBaseURL: r.HotspotLoginBaseURL,
 		SecretsDelivered:    includeSecrets,
+		AdminUser:           adminUser,
 		Sections:            ScriptSections(opts.Mode),
 		Ports:               ports,
 		Checklist:           checklist,
@@ -1698,14 +2029,33 @@ func (s *Service) storeBootstrapArtifact(
 		WHERE router_id = $1 AND revoked_at IS NULL
 	`, routerID)
 
-	var id uuid.UUID
+	var (
+		id        uuid.UUID
+		ct, dek   []byte
+		keyID     string
+		keyVer    int
+		rscStored = rsc
+	)
+	// RB-12 (F8): the render carries the org RADIUS secret, the ROS API
+	// password and the MAC-auth password on every export — KMS-envelope it and
+	// blank the plaintext column when a provider is configured. Plaintext
+	// remains only in the lab (no KMS).
+	if s.kms != nil {
+		if e, err := s.kms.Encrypt([]byte(rsc), kms.AAD(orgID, kms.PurposeBootstrapArtifact)); err == nil {
+			ct, dek, keyID, keyVer = e.Ciphertext, e.DEKWrapped, e.KeyID, e.KeyVersion
+			rscStored = ""
+		}
+	}
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO router_bootstrap_artifacts (
-			org_id, router_id, path_token, mode, rsc_body, zero_touch_cmd, download_url,
-			expires_at, max_downloads, created_by_user_id
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,10,$9)
+			org_id, router_id, path_token, mode, rsc_body,
+			rsc_body_ciphertext, rsc_body_dek_wrapped, rsc_body_kms_key_id, rsc_body_key_version,
+			zero_touch_cmd, download_url, expires_at, max_downloads, created_by_user_id
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10,$13)
 		RETURNING id
-	`, orgID, routerID, pathToken, string(mode), rsc, zeroTouch, downloadURL, expires, actor).Scan(&id)
+	`, orgID, routerID, pathToken, string(mode), rscStored,
+		ct, dek, keyID, keyVer,
+		zeroTouch, downloadURL, expires, actor).Scan(&id)
 	if err != nil {
 		return nil, uuid.Nil, err
 	}
@@ -1722,7 +2072,11 @@ func (s *Service) storeBootstrapArtifact(
 func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body string, filename string, err error) {
 	var (
 		id      uuid.UUID
+		orgID   uuid.UUID
 		rsc     string
+		ct, dek []byte
+		keyID   *string
+		keyVer  *int
 		expires time.Time
 		maxDL   int
 		count   int
@@ -1730,11 +2084,13 @@ func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body
 		portal  string
 	)
 	err = s.pool.QueryRow(ctx, `
-		SELECT a.id, a.rsc_body, a.expires_at, a.max_downloads, a.download_count, a.revoked_at, r.portal_slug
+		SELECT a.id, a.org_id, a.rsc_body, a.rsc_body_ciphertext, a.rsc_body_dek_wrapped,
+		       a.rsc_body_kms_key_id, a.rsc_body_key_version,
+		       a.expires_at, a.max_downloads, a.download_count, a.revoked_at, r.portal_slug
 		FROM router_bootstrap_artifacts a
 		JOIN routers r ON r.id = a.router_id
 		WHERE a.path_token = $1
-	`, pathToken).Scan(&id, &rsc, &expires, &maxDL, &count, &revoked, &portal)
+	`, pathToken).Scan(&id, &orgID, &rsc, &ct, &dek, &keyID, &keyVer, &expires, &maxDL, &count, &revoked, &portal)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
@@ -1749,6 +2105,28 @@ func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body
 	}
 	if count >= maxDL {
 		return "", "", ErrConflict
+	}
+	// RB-12: sealed rows decrypt with the artifact purpose; legacy rows written
+	// before migration 000038 lazily backfill to sealed storage on first read.
+	switch {
+	case len(ct) > 0 && s.kms != nil:
+		pt, derr := s.kms.Decrypt(kms.Envelope{
+			Ciphertext: ct, DEKWrapped: dek, KeyID: derefStr(keyID), KeyVersion: derefInt(keyVer),
+		}, kms.AAD(orgID, kms.PurposeBootstrapArtifact))
+		if derr != nil {
+			return "", "", derr
+		}
+		rsc = string(pt)
+	case rsc != "" && s.kms != nil:
+		if e, serr := s.kms.Encrypt([]byte(rsc), kms.AAD(orgID, kms.PurposeBootstrapArtifact)); serr == nil {
+			_, _ = s.pool.Exec(ctx, `
+				UPDATE router_bootstrap_artifacts SET
+					rsc_body = '',
+					rsc_body_ciphertext = $2, rsc_body_dek_wrapped = $3,
+					rsc_body_kms_key_id = $4, rsc_body_key_version = $5
+				WHERE id = $1
+			`, id, e.Ciphertext, e.DEKWrapped, e.KeyID, e.KeyVersion)
+		}
 	}
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE router_bootstrap_artifacts

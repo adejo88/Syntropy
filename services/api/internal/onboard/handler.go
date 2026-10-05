@@ -3,21 +3,54 @@ package onboard
 import (
 	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
 
+var createLimit = ratelimit.New(10, time.Hour)
+
 // Handler serves onboarding routes.
-type Handler struct{ svc *Service }
+//
+// allowSignup is the SYNTROPY_ALLOW_SIGNUP policy read at startup. When it is
+// false cmd/api does not mount create/retry/get at all (404, not 403), so the
+// only thing left here is telling the web bundle which page to render.
+type Handler struct {
+	svc         *Service
+	allowSignup bool
+}
 
 // NewHandler constructs onboard Handler.
-func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
+func NewHandler(svc *Service, allowSignup bool) *Handler {
+	return &Handler{svc: svc, allowSignup: allowSignup}
+}
+
+// SignupEnabled reports whether the public self-serve routes should be mounted.
+func (h *Handler) SignupEnabled() bool { return h.allowSignup }
+
+// SignupState handles GET /v1/onboarding/signup-state (public, always mounted):
+// one boolean, so /get-started can render "request access" instead of a form
+// that would 404 on submit.
+func (h *Handler) SignupState(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"signup_enabled": h.allowSignup})
+}
 
 // CreateOrganization handles POST /v1/onboarding/organizations (public).
 func (h *Handler) CreateOrganization(w http.ResponseWriter, r *http.Request) {
+	// A2: this call mints an org, an owner, a sealed RADIUS secret and a network
+	// profile from an unauthenticated request, and nothing throttled it — unlike
+	// /auth/login (20/min) and /portal/redeem (two layers). Creating a tenant is a
+	// rare human event, so a per-hour IP budget is generous enough to never
+	// reject a real signup while still making a spray expensive.
+	if !createLimit.Allow("ip:" + httpx.ClientIP(r)) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "ONBOARD_THROTTLED", "Too many organizations created from here. Try again later.")
+		return
+	}
 	var req CreateRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "ONBOARD_INVALID_REQUEST", "invalid json")
@@ -31,11 +64,25 @@ func (h *Handler) CreateOrganization(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, out)
 }
 
-// GetJob handles GET /v1/onboarding/jobs/{jobId} (public — job id is unguessable UUID).
+// jobCapability pulls the provisioning capability out of the request. Header
+// first so the token does not land in access logs on every 1.5 s poll; the
+// query form is kept because /complete has always accepted it.
+func jobCapability(r *http.Request) string {
+	if t := strings.TrimSpace(r.Header.Get("X-Onboarding-Token")); t != "" {
+		return t
+	}
+	return r.URL.Query().Get("complete_token")
+}
+
+// GetJob handles GET /v1/onboarding/jobs/{jobId} (capability-gated).
 func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "jobId"))
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "ONBOARD_INVALID_REQUEST", "invalid job id")
+		return
+	}
+	if err := h.svc.VerifyJobCapability(r.Context(), id, jobCapability(r)); err != nil {
+		writeOnboardErr(w, err)
 		return
 	}
 	job, err := h.svc.GetJob(r.Context(), id)
@@ -46,11 +93,17 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, job)
 }
 
-// RetryJob handles POST /v1/onboarding/jobs/{jobId}/retry.
+// RetryJob handles POST /v1/onboarding/jobs/{jobId}/retry (capability-gated:
+// retry rewrites org network inventory, so an id seen in a screenshot is not
+// enough to trigger it).
 func (h *Handler) RetryJob(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "jobId"))
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "ONBOARD_INVALID_REQUEST", "invalid job id")
+		return
+	}
+	if err := h.svc.VerifyJobCapability(r.Context(), id, jobCapability(r)); err != nil {
+		writeOnboardErr(w, err)
 		return
 	}
 	job, err := h.svc.RetryJob(r.Context(), id)

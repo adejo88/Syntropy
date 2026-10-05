@@ -325,6 +325,31 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 		processErr = r.pushes.Deliver(ctx, orgID, payload, r.fcm)
+	case "router_hardening":
+		if r.fleet == nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'fleet_unconfigured' WHERE id = $1`, id)
+			return true, nil
+		}
+		var p struct {
+			RouterID string `json:"router_id"`
+		}
+		if err := json.Unmarshal(payload, &p); err != nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'dead', last_error = $2 WHERE id = $1`, id, "bad router_hardening payload")
+			return true, nil
+		}
+		rid, err := uuid.Parse(p.RouterID)
+		if err != nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'dead', last_error = $2 WHERE id = $1`, id, "bad router_id")
+			return true, nil
+		}
+		// RB-06: the auto-push re-enqueues itself via the next SyncHandshakes
+		// sweep until it succeeds (hardening_pushed_at stays NULL on failure),
+		// so worker-level retries add little — mark terminal outcomes done.
+		processErr = r.fleet.AutoHardeningPush(ctx, orgID, rid)
+		if processErr != nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = $2 WHERE id = $1`, id, "hardening push deferred: "+processErr.Error())
+			return true, nil
+		}
 	case "verify_and_fulfill":
 		if r.pay == nil {
 			processErr = errors.New("payments fulfiller not configured")
@@ -393,6 +418,20 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	// Device-verified (2026-10-05): the binding's acct_session_id goes stale on
+	// every re-auth (80000015 → 80000016 on the bench) and RouterOS CoA with a
+	// stale id is silently dropped. Prefer the LIVE open-session id from
+	// radacct; fall back to the binding snapshot.
+	if username != "" {
+		var live *string
+		if err := r.pool.QueryRow(ctx, `
+			SELECT acctsessionid FROM radacct
+			WHERE username = $1 AND acctstoptime IS NULL
+			ORDER BY acctstarttime DESC LIMIT 1
+		`, username).Scan(&live); err == nil && live != nil && *live != "" {
+			acct = live
+		}
+	}
 	target := ""
 	if wgIP != nil && *wgIP != "" {
 		target = strings.Split(*wgIP, "/")[0]
@@ -422,6 +461,22 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 			UPDATE entitlements SET status = $2, updated_at = NOW()
 			WHERE id = $1 AND status IN ('active','grace','pending_fulfillment')
 		`, entID, newStatus)
+		// Device-verified (2026-10-05): RouterOS silently ignores CoA for a
+		// session that no longer exists, so a double kick retried until the
+		// poison limit. If nothing is open for this user, the disconnect is
+		// already complete — mark done with the honest note.
+		var openSessions int
+		if username != "" {
+			_ = r.pool.QueryRow(ctx,
+				`SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`,
+				username).Scan(&openSessions)
+		}
+		if openSessions == 0 {
+			_, _ = r.pool.Exec(ctx,
+				`UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'session already closed' WHERE id = $1`,
+				outboxID)
+			return nil
+		}
 	}
 	if r.hub != nil && target != "" && username != "" {
 		attrs := map[string]string{}
@@ -436,6 +491,19 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 			Username: username, Action: action, Secret: secret, Port: 3799,
 			Attributes: attrs,
 		})
+		// RB bench fallback (2026-10-05): RouterOS 7.24 silently drops CoA for
+		// sessions whose acct-session-id it does not recognize. When a
+		// DISCONNECT gets no ACK and the fleet push plane is available, remove
+		// the hotspot session via the guarded ROS op instead — same outcome,
+		// proven channel.
+		if err != nil && action == "disconnect" && r.fleet != nil && target != "" && username != "" {
+			fbOut, _ := r.fleet.HotspotDisconnectByBinding(ctx, entID)
+			if fbOut.Applied {
+				slog.Info("disconnect applied via ros fallback", "target", target, "user", username, "component", "worker")
+				return nil
+			}
+			slog.Warn("disconnect ros fallback did not apply", "reason", fbOut.Reason, "component", "worker")
+		}
 		if err != nil {
 			if action == "upgrade" && upgradeNAKDone(resp.Code) {
 				slog.Info("coa upgrade session already gone", "target", target, "user", username, "code", resp.Code, "component", "worker")

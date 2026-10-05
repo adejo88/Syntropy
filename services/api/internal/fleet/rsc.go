@@ -3,7 +3,9 @@ package fleet
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -38,13 +40,25 @@ type BootstrapParams struct {
 	// RadiusOverWG binds RADIUS client src-address to the tunnel IP.
 	// Default false (KD-HLD-14 hybrid AAA: public Auth/Acct, CoA over WG).
 	// Set true only when FreeRADIUS is reachable strictly via the WG mgmt plane.
-	RadiusOverWG        bool
-	WGPrivateKey        string
-	WGPublicKey         string
-	WGEndpoint          string
-	WGAllowedIP         string // local tunnel address, e.g. 10.66.0.5/32
-	WGPeerAllowed       string // traffic routed via tunnel, e.g. 10.66.0.0/16 (NOT the local /32)
-	WGHubPublicKey      string
+	RadiusOverWG   bool
+	WGPrivateKey   string
+	WGPublicKey    string
+	WGEndpoint     string
+	WGAllowedIP    string // local tunnel address, e.g. 10.66.0.5/32
+	WGPeerAllowed  string // traffic routed via tunnel, e.g. 10.66.0.0/16 (NOT the local /32)
+	WGHubPublicKey string
+	// WGHubAddress is the hub's tunnel IP (subnet base + ".1", the peerip.go
+	// convention). When set, the CoA firewall accept is pinned to it (RB-03).
+	WGHubAddress string
+	// RB-08: named router admin credential, generated once and delivered in the
+	// same script as the WG key. The factory `admin` account is NOT disabled
+	// here - the auto-hardening push does that once the tunnel is Online.
+	AdminUser string
+	AdminPass string
+	// SyslogHost is the hub-side syslog target (hub tunnel IP); empty keeps
+	// logs local-only (RB-07, gated on SYNTROPY_SYSLOG_ENABLE because the sink
+	// must exist on the VPS before routers point at it).
+	SyslogHost          string
 	PortalHost          string
 	APIHost             string
 	PersistentKeepalive int
@@ -87,11 +101,11 @@ type BootstrapParams struct {
 }
 
 // CanonicalWalledGarden is the production pre-auth allowlist (Gate + API + PSPs).
-// Hosts must be bare hostnames/FQDNs — never host:port (RouterOS dst-host rejects ports).
+// Hosts must be bare hostnames/FQDNs - never host:port (RouterOS dst-host rejects ports).
 //
 // OS captive-probe hosts (captive.apple.com, connectivitycheck.*,
 // www.msftconnecttest.com, …) are intentionally omitted. Allowing them lets
-// the phone think it already has internet, so the CNA never opens — that is
+// the phone think it already has internet, so the CNA never opens - that is
 // why old and new devices "don't see the portal". HTTP intercept of those
 // probes is the discovery mechanism.
 func CanonicalWalledGarden(portalHost, apiHost string) []struct{ Host, Comment string } {
@@ -133,7 +147,9 @@ func ScriptSections(mode BootstrapMode) []string {
 		"WAN DHCP client + static DNS + wait-for-lease (clean-router ready)",
 		"WireGuard reverse tunnel (mgmt plane)",
 		"Tunnel IP + hub peer (allowed-address=mgmt subnet)",
-		"Firewall: syntropy rules then move to top (ordering-safe)",
+		"Firewall: bogon drops, syntropy rules (ordering-safe append)",
+		"Hardening: side-channel planes (romon/proxy/socks/upnp/syncookies)",
+		"Guest hygiene: SMTP/25 drop, DoH tls-host block, rogue-DHCP drop",
 		"NTP (idempotent)",
 	}
 	if mode == BootstrapModeVPNOnly {
@@ -194,6 +210,12 @@ func RenderRSC(p BootstrapParams) string {
 	if peerAllowed == "" {
 		peerAllowed = deriveMgmtSubnet(wgLocal)
 	}
+	// RB-03: the hub's tunnel IP (peerip.go reserves .1 for the hub). When the
+	// caller supplies a valid address, the CoA firewall accept is pinned to it.
+	hubAddr := strings.TrimSpace(p.WGHubAddress)
+	if hubAddr != "" && !isV4AddrOrCIDR(hubAddr) {
+		hubAddr = ""
+	}
 	wgPort := portOnly(p.WGEndpoint, "51820")
 	wgHost := hostOnly(p.WGEndpoint)
 	ntp := p.NTPPrimary
@@ -217,7 +239,7 @@ func RenderRSC(p BootstrapParams) string {
 		dnsName = DefaultHotspotDNSName
 	}
 
-	// HP-08: never attach ports by default — an unlisted uplink must not be
+	// HP-08: never attach ports by default - an unlisted uplink must not be
 	// bridged into the customer hotspot. Operators opt in via complete site kit
 	// or attach ports after import (checklist below).
 	safePorts := filterBridgePorts(p.BridgePorts, wan)
@@ -233,7 +255,7 @@ func RenderRSC(p BootstrapParams) string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "# =============================================================================\n")
-	fmt.Fprintf(&b, "# Syntropy bootstrap v10.0 — RouterOS 7+ (%s Profile)\n", mode)
+	fmt.Fprintf(&b, "# Syntropy bootstrap v10.1 - RouterOS 7+ (%s Profile)\n", mode)
 	if mode == BootstrapModeVPNOnly {
 		b.WriteString("# VPN-Only Mode: WireGuard reverse management tunnel only\n")
 	} else {
@@ -254,24 +276,31 @@ func RenderRSC(p BootstrapParams) string {
 	b.WriteString("#   IN  UDP 3799 (RADIUS CoA/DM) on WG only\n")
 	b.WriteString("#   IN  UDP 53 / 67 on Hotspot bridge (DNS + DHCP)\n")
 	b.WriteString("#   MGMT TCP 22/8291/8728 allowed from WG + local OOB only\n")
-	b.WriteString("# Progress: :put to this terminal and :log info tagged SYNTROPY (filter: /log print where message~\"SYNTROPY\")\n\n")
+	b.WriteString("# Terminal output: one clean SYNTROPY: line per step. The import below runs\n")
+	b.WriteString("# with verbose=no so executed commands are NOT echoed over it - re-import\n")
+	b.WriteString("# with verbose=yes only to debug a failure. The device log keeps SYNTROPY\n")
+	b.WriteString("# milestones, warnings and errors:\n")
+	b.WriteString("#   /log print where message~\"SYNTROPY\"\n\n")
 
-	writeProgress(&b, "Starting Syntropy bootstrap — configuring router...")
+	writeMilestone(&b, "Starting Syntropy bootstrap - configuring router...")
 
 	// --- Safety gate: runs before any change; aborts the import on unsupported RouterOS ---
 	b.WriteString("# --- Safety: RouterOS 7 required; config snapshot taken before any change ---\n")
-	b.WriteString(":local synVer [/system resource get version]\n")
-	b.WriteString(":if ([:pick $synVer 0 1] != \"7\") do={\n")
-	b.WriteString("  :put \"SYNTROPY: requires RouterOS 7.x — found $synVer. Aborting, nothing was changed.\"\n")
-	b.WriteString("  :log error \"SYNTROPY: bootstrap requires RouterOS 7.x, found $synVer — aborted\"\n")
+	// Device-verified (L009UiGS, ROS 7.24.4, 2026-10-04): under /import each
+	// line runs as its own job, so a :local on one line is NOT visible to the
+	// next - the old two-line gate saw an empty version and aborted every
+	// import. Read the version inline; nothing crosses a line boundary.
+	b.WriteString(":if ([:pick [/system resource get version] 0 1] != \"7\") do={\n")
+	b.WriteString("  :put \"SYNTROPY: requires RouterOS 7.x - aborting, nothing was changed. (see log for the found version)\"\n")
+	b.WriteString("  :log error (\"SYNTROPY: bootstrap requires RouterOS 7.x, found \" . [/system resource get version] . \" - aborted\")\n")
 	b.WriteString("  :error \"SYNTROPY: requires RouterOS 7.x\"\n")
 	b.WriteString("}\n")
-	b.WriteString(":do { /export compact file=pre-syntropy } on-error={ :log warning \"SYNTROPY: pre-change export failed (flash full?) — continuing without a snapshot\" }\n\n")
+	b.WriteString(":do { /export compact file=pre-syntropy } on-error={ :log warning \"SYNTROPY: pre-change export failed (flash full?) - continuing without a snapshot\" }\n\n")
 
 	// --- 0. WAN + DNS first (clean board has no lease/resolvers; WG endpoint may be a hostname) ---
 	b.WriteString("# --- 0. WAN connectivity + DNS (clean router; before WireGuard) ---\n")
 	fmt.Fprintf(&b, "# Assumes %s is the uplink. Adjust WANInterface if your board differs.\n", wan)
-	writeProgress(&b, "[1/10] Configuring WAN interface ("+wan+") and DNS servers ("+dns1+", "+dns2+")")
+	writeStep(&b, "[1/10] Configuring WAN interface ("+wan+") and DNS servers ("+dns1+", "+dns2+")")
 	b.WriteString(":do { /interface list add name=WAN comment=syntropy-wan } on-error={}\n")
 	fmt.Fprintf(&b, ":do { /interface list member add list=WAN interface=%s comment=syntropy-wan } on-error={}\n", wan)
 	b.WriteString(":do { /interface list add name=LAN comment=syntropy-lan } on-error={}\n")
@@ -286,7 +315,7 @@ func RenderRSC(p BootstrapParams) string {
 	if hubPub == "" || hubPub == "LAB_HUB_PUBLIC_KEY" || hubPub == "HUB_PUBLIC_KEY_CONFIGURE_ME" {
 		hubPub = "INVALID_SET_SYNTROPY_WG_HUB_PUBLIC_KEY"
 	}
-	writeProgress(&b, "[2/10] Configuring WireGuard management tunnel (wg-syntropy)")
+	writeStep(&b, "[2/10] Configuring WireGuard management tunnel (wg-syntropy)")
 	b.WriteString("# --- 1. WireGuard management tunnel ---\n")
 	b.WriteString(":do { /interface wireguard remove [find name=wg-syntropy] } on-error={}\n")
 	b.WriteString("/interface wireguard add listen-port=13231 mtu=1420 name=wg-syntropy comment=syntropy-mgmt\n")
@@ -306,26 +335,30 @@ func RenderRSC(p BootstrapParams) string {
 	fmt.Fprintf(&b, ":do { /ip route add dst-address=%s gateway=wg-syntropy distance=1 comment=syntropy-mgmt-route } on-error={}\n\n", peerAllowed)
 
 	if mode == BootstrapModeVPNOnly {
-		// HP-07: the base hardening (firewall without hotspot-bridge rules — that
-		// bridge does not exist in this profile — plus services and NTP) applies
+		// HP-07: the base hardening (firewall without hotspot-bridge rules - that
+		// bridge does not exist in this profile - plus services and NTP) applies
 		// to vpn_only boards too; a factory defconf firewall would block WG.
-		writeBaseFirewall(&b, firewallArgs{wan: wan, localMgmt: localMgmt, wgPort: wgPort})
+		writeBaseFirewall(&b, firewallArgs{wan: wan, localMgmt: localMgmt, wgPort: wgPort, hubAddr: hubAddr})
 		writeServiceHardening(&b)
 		writeNTPClient(&b, ntp)
+		writeRouterAdmin(&b, p)
+		writeRemoteSyslog(&b, p)
 		fmt.Fprintf(&b, "/system identity set name=\"%s\"\n", escapeRSC(p.NasIdentifier))
-		writeProgress(&b, "VPN-only profile complete — confirm WireGuard last-handshake in Admin")
+		writeMilestone(&b, "VPN-only profile complete - confirm WireGuard last-handshake in Admin")
 		b.WriteString("# VPN-only profile complete.\n")
 		return b.String()
 	}
 
 	// --- 2. Customer Hotspot bridge + Gateway IP + DHCP ---
-	writeProgress(&b, "[3/10] Setting up Hotspot bridge ("+bridge+"), gateway IP ("+hsGW+"), and DHCP pool")
+	writeStep(&b, "[3/10] Setting up Hotspot bridge ("+bridge+"), gateway IP ("+hsGW+"), and DHCP pool")
 	b.WriteString("# --- 2. Hotspot bridge, gateway IP, DHCP (AP uplink ports) ---\n")
-	b.WriteString("# Clean factory DHCP/hotspot that would steal the customer LAN\n")
-	b.WriteString(":do { /ip hotspot remove [find] } on-error={}\n")
-	b.WriteString(":do { /ip hotspot remove [find name=hs-syntropy] } on-error={}\n")
+	b.WriteString("# Clean factory DHCP/hotspot that would steal the customer LAN.\n")
+	b.WriteString("# RB-11: removals are scoped to Syntropy-owned entries - config the script\n")
+	b.WriteString("# did not create is logged and left in place, never destroyed.\n")
+	b.WriteString(":do { /ip hotspot remove [find where name=\"hs-syntropy\" or comment~\"syntropy\"] } on-error={}\n")
+	b.WriteString(":if ([:len [/ip hotspot find where name!=\"hs-syntropy\"]] > 0) do={ :log warning \"SYNTROPY: pre-existing hotspot server(s) left in place - review /ip hotspot print\" }\n")
 	b.WriteString(":do { /ip dhcp-server remove [find name=hs-dhcp] } on-error={}\n")
-	b.WriteString(":do { /ip dhcp-server remove [find interface=bridge] } on-error={}\n")
+	b.WriteString(":if ([:len [/ip dhcp-server find where name!=\"hs-dhcp\"]] > 0) do={ :log warning \"SYNTROPY: pre-existing DHCP server(s) left in place - review /ip dhcp-server print\" }\n")
 	b.WriteString(":do { /ip dhcp-server network remove [find comment=syntropy-lan] } on-error={}\n")
 	b.WriteString(":do { /ip dhcp-server network remove [find comment=syntropy-hs] } on-error={}\n")
 	b.WriteString(":do { /ip pool remove [find name=hs-pool] } on-error={}\n")
@@ -341,8 +374,13 @@ func RenderRSC(p BootstrapParams) string {
 	fmt.Fprintf(&b, "/ip dhcp-server network add address=%s gateway=%s dns-server=%s comment=syntropy-hs\n\n",
 		hsNet, hsGWIP, hsGWIP)
 
-	// RFC 8910 Option 114
-	writeCapportOption(&b, portalFQDN, p.PortalSlug)
+	// RFC 8910 Option 114 (device-verified: keep the explicit port, like the
+	// template fetch - the phone's CNA fetches this URL verbatim).
+	capportHost := portalFQDN
+	if strings.Count(p.PortalHost, ":") == 1 && hostOnlyNoPort(p.PortalHost) == portalFQDN {
+		capportHost = p.PortalHost
+	}
+	writeCapportOption(&b, capportHost, p.PortalSlug)
 
 	// Static DNS record for Hotspot login DNS name
 	if dnsName != "" {
@@ -352,7 +390,7 @@ func RenderRSC(p BootstrapParams) string {
 	}
 
 	// AP / customer LAN ports on bridge (never WAN)
-	writeProgress(&b, "[4/10] Attaching customer LAN & AP uplink ports to Hotspot bridge")
+	writeStep(&b, "[4/10] Attaching customer LAN & AP uplink ports to Hotspot bridge")
 	b.WriteString("# --- 2b. Bridge ports: customer LAN + AP uplinks (Grandstream etc.) ---\n")
 	b.WriteString(":do { /interface bridge port remove [find comment=syntropy-lan-port] } on-error={}\n")
 	b.WriteString(":do { /interface bridge port remove [find comment=syntropy-hs-port] } on-error={}\n")
@@ -364,23 +402,25 @@ func RenderRSC(p BootstrapParams) string {
 	b.WriteString("\n")
 
 	// Management OOB (192.168.88.0/24)
-	writeProgress(&b, "Configuring management OOB (192.168.88.0/24)")
-	b.WriteString("# --- 2c. Management OOB (192.168.88.0/24) — not for customers ---\n")
+	writeStep(&b, "Configuring management OOB (192.168.88.0/24)")
+	b.WriteString("# --- 2c. Management OOB (192.168.88.0/24) - not for customers ---\n")
 	b.WriteString(":do { /interface bridge add name=bridge-syntropy-mgmt comment=syntropy-mgmt } on-error={}\n")
 	b.WriteString(":do { /ip address remove [find comment=syntropy-mgmt-oob] } on-error={}\n")
 	b.WriteString("/ip address add address=192.168.88.1/24 interface=bridge-syntropy-mgmt comment=syntropy-mgmt-oob\n")
-	b.WriteString(":do { /ip address add address=192.168.88.1/24 interface=bridge comment=syntropy-mgmt-oob-factory } on-error={}\n")
+	b.WriteString("# RB-05: the OOB subnet exists on bridge-syntropy-mgmt only. Duplicating it\n")
+	b.WriteString("# on the factory bridge put the same /24 on two L3 interfaces (ARP-flux);\n")
+	b.WriteString("# OOB access = attach a port to the mgmt bridge, or use the WG tunnel.\n")
 	b.WriteString(":do { /ip pool remove [find name=mgmt-pool] } on-error={}\n")
 	b.WriteString("/ip pool add name=mgmt-pool ranges=192.168.88.10-192.168.88.50\n")
 	b.WriteString(":do { /ip dhcp-server remove [find name=mgmt-dhcp] } on-error={}\n")
 	b.WriteString(":do { /ip dhcp-server network remove [find comment=syntropy-mgmt] } on-error={}\n")
 	b.WriteString("/ip dhcp-server add name=mgmt-dhcp interface=bridge-syntropy-mgmt address-pool=mgmt-pool disabled=no lease-time=1h comment=syntropy-mgmt\n")
 	b.WriteString("/ip dhcp-server network add address=192.168.88.0/24 gateway=192.168.88.1 dns-server=192.168.88.1,1.1.1.1 comment=syntropy-mgmt\n")
-	b.WriteString("# Mgmt bridge has no member ports until the operator adds one — the OOB\n")
+	b.WriteString("# Mgmt bridge has no member ports until the operator adds one - the OOB\n")
 	b.WriteString("# fallback needs a physical port or the WG tunnel (see checklist).\n\n")
 
 	// --- 3. FreeRADIUS client & incoming CoA ---
-	writeProgress(&b, "[5/10] Configuring FreeRADIUS AAA client & incoming CoA on UDP 3799")
+	writeStep(&b, "[5/10] Configuring FreeRADIUS AAA client & incoming CoA on UDP 3799")
 	b.WriteString("# --- 3. FreeRADIUS client & incoming CoA ---\n")
 	b.WriteString(":do { /radius remove [find comment~\"syntropy\"] } on-error={}\n")
 	radSrc := ""
@@ -392,19 +432,28 @@ func RenderRSC(p BootstrapParams) string {
 	b.WriteString("/radius incoming set accept=yes port=3799\n\n")
 
 	// --- 4. Hotspot profile + server ---
-	writeProgress(&b, "[6/10] Configuring MikroTik Hotspot server with RADIUS authentication")
+	writeStep(&b, "[6/10] Configuring MikroTik Hotspot server with RADIUS authentication")
 	b.WriteString("# --- 4. Hotspot profile + server ---\n")
 	b.WriteString(":do { /ip hotspot profile remove [find name=syntropy-profile] } on-error={}\n")
-	loginBy := "http-pap,cookie,mac-cookie"
+	// PAP FIRST - device-verified (L009UiGS, 2026-10-05): with mac listed
+	// first, RouterOS consumed every login (including credential-bearing
+	// portal handoffs) as a MAC-auth attempt and the voucher login never
+	// reached RADIUS. PAP first processes ?username=&password= logins; MAC
+	// auth still runs for registered headless devices (HP-16).
+	loginBy := "http-pap,mac,cookie,mac-cookie"
 	macAuth := ""
 	if strings.TrimSpace(p.MacAuthPassword) != "" {
 		// HP-16: registered devices (POS/TV/CCTV) MAC-auth through RADIUS; every
 		// other MAC is Access-Rejected and falls through to the portal flow.
-		loginBy = "http-pap,cookie,mac-cookie,mac"
+		loginBy = "http-pap,mac,cookie,mac-cookie"
 		macAuth = fmt.Sprintf(" \\\n    mac-auth-password=\"%s\"", escapeRSC(p.MacAuthPassword))
 	}
 	fmt.Fprintf(&b, "/ip hotspot profile add name=syntropy-profile use-radius=yes nas-port-type=wireless-802.11 \\\n")
-	fmt.Fprintf(&b, "    radius-accounting=yes radius-interim-update=10m \\\n")
+	// RB-15: 60 s interim is intentional, not aggressive - acctsync.CloseStale
+	// (4-minute ghost sweep) and the FreeRADIUS simul_count_query (90-second
+	// live window) both depend on it. Profile matches the RADIUS attribute so
+	// the two can never disagree.
+	fmt.Fprintf(&b, "    radius-accounting=yes radius-interim-update=1m \\\n")
 	fmt.Fprintf(&b, "    login-by=%s \\\n", loginBy)
 	fmt.Fprintf(&b, "    http-cookie-lifetime=1d html-directory=hotspot%s \\\n", macAuth)
 	fmt.Fprintf(&b, "    hotspot-address=%s dns-name=%s\n", hsGWIP, escapeRSC(dnsName))
@@ -413,18 +462,29 @@ func RenderRSC(p BootstrapParams) string {
 	WriteSingleDeviceEnforcement(&b, bridge, p.AntiSharing)
 
 	// HP-15: per-tier hotspot user profiles so the Mikrotik-Group reply always
-	// names an existing profile — router-side shared-users limit survives even
+	// names an existing profile - router-side shared-users limit survives even
 	// when RADIUS is unreachable (defense in depth for N-user vouchers).
-	// syntropy-1dev is created/tuned by the single-device block above.
-	for _, n := range []int{2, 3, 4, 5, 6, 8, 10} {
+	// The set must match radiuswriter/attrs.go exactly: it emits
+	// syntropy-<N>dev for every N in 1..10, so a sparse list (this once skipped
+	// 1, 7 and 9 - MT-04) names profiles that do not exist. 1dev is created or
+	// tuned by the single-device block above; re-adding it here is harmless.
+	for n := 1; n <= 10; n++ {
 		fmt.Fprintf(&b, ":do { /ip hotspot user profile add name=syntropy-%ddev shared-users=%d transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}\n", n, n)
 	}
 
 	// --- 5. Fetch Captive Portal HTML Templates ---
-	writeHotspotHTMLFetch(&b, portalFQDN, p.PortalSlug, !p.InsecureFetch)
+	// Device-verified bench lesson (2026-10-05): the template fetch must keep
+	// an explicit port (http://192.168.88.50:8088/...) - a stripped raw-IP
+	// base fetches port 80 where nothing listens and the custom login page
+	// silently never lands.
+	htmlFetchHost := portalFQDN
+	if strings.Count(p.PortalHost, ":") == 1 && hostOnlyNoPort(p.PortalHost) == portalFQDN {
+		htmlFetchHost = p.PortalHost
+	}
+	writeHotspotHTMLFetch(&b, htmlFetchHost, p.PortalSlug, !p.InsecureFetch)
 
 	// --- 6. Walled Garden allowlist ---
-	writeProgress(&b, "[7/10] Configuring Walled Garden allowlist for Gate portal & payment providers")
+	writeStep(&b, "[7/10] Configuring Walled Garden allowlist for Gate portal & payment providers")
 	b.WriteString("# --- 6. Walled Garden allowlist (Gate, API, Payment Providers) ---\n")
 	b.WriteString(":do { /ip hotspot walled-garden remove [find comment~\"syntropy\"] } on-error={}\n")
 	b.WriteString(":do { /ip hotspot walled-garden remove [find comment~\"paystack\"] } on-error={}\n")
@@ -440,8 +500,8 @@ func RenderRSC(p BootstrapParams) string {
 	b.WriteString("\n")
 
 	// --- 7. Firewall filter rules & NAT ---
-	writeProgress(&b, "[8/10] Applying firewall filter rules and NAT masquerade")
-	writeBaseFirewall(&b, firewallArgs{wan: wan, localMgmt: localMgmt, bridge: bridge, wgPort: wgPort, hotspotLayout: true})
+	writeStep(&b, "[8/10] Applying firewall filter rules and NAT masquerade")
+	writeBaseFirewall(&b, firewallArgs{wan: wan, localMgmt: localMgmt, bridge: bridge, wgPort: wgPort, hubAddr: hubAddr, hotspotLayout: true})
 	fmt.Fprintf(&b, "/ip firewall nat add chain=srcnat action=masquerade out-interface=%s comment=syntropy-nat\n", wan)
 	fmt.Fprintf(&b, "/ip firewall nat add chain=srcnat action=masquerade out-interface=wg-syntropy comment=syntropy-nat-wg\n\n")
 
@@ -466,60 +526,28 @@ func RenderRSC(p BootstrapParams) string {
 		}
 		guestEsc := escapeRSC(guestSSID)
 		b.WriteString("# --- 10. On-board open Wi-Fi radio SSID (enabled for this site) ---\n")
-		fmt.Fprintf(&b, "# Guest SSID=%s (open) on router radio if present\n", guestEsc)
+		fmt.Fprintf(&b, "# Guest SSID=%s (open). RB-10: the generator touches ONLY the named radio\n", guestEsc)
+		fmt.Fprintf(&b, "# (%s) - never a name-prefix regex, never radios it was not told about.\n", wifiIface)
 		b.WriteString(":do { [:parse \"/interface wireless security-profiles add name=syntropy-guest-open mode=none\"] } on-error={}\n")
 		fmt.Fprintf(&b, ":do { [:parse \"/interface wireless set [find default-name=%s] mode=ap-bridge ssid=\\\"%s\\\" security-profile=syntropy-guest-open disabled=no band=2ghz-b/g/n\"] } on-error={}\n", wifiIface, guestEsc)
 		fmt.Fprintf(&b, ":do { [:parse \"/interface wireless set [find name=%s] mode=ap-bridge ssid=\\\"%s\\\" security-profile=syntropy-guest-open disabled=no\"] } on-error={}\n", wifiIface, guestEsc)
-		fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=%s comment=syntropy-hs-port } on-error={}\n", bridge, wifiIface)
-		b.WriteString(":do { [:parse \"/interface wifi security remove [find name=syntropy-open-sec]\"] } on-error={}\n")
+		fmt.Fprintf(&b, ":do { [:parse \"/interface wifi security remove [find name=syntropy-open-sec]\"] } on-error={}\n")
 		b.WriteString(":do { [:parse \"/interface wifi security remove [find name=syntropy-guest-open]\"] } on-error={}\n")
 		b.WriteString(":do { [:parse \"/interface wifi configuration remove [find name=syntropy-guest-cfg]\"] } on-error={}\n")
 		b.WriteString(":do { [:parse \"/interface wifi security add name=syntropy-open-sec authentication-types=\\\"\\\"\"] } on-error={}\n")
 		fmt.Fprintf(&b, ":do { [:parse \"/interface wifi configuration add name=syntropy-guest-cfg ssid=\\\"%s\\\" security=syntropy-open-sec\"] } on-error={}\n", guestEsc)
-		b.WriteString(":do { [:parse \"/interface wifi set [find name~\\\"^wifi\\\"] configuration=syntropy-guest-cfg disabled=no\"] } on-error={}\n")
 		fmt.Fprintf(&b, ":do { [:parse \"/interface wifi set [find default-name=%s] configuration=syntropy-guest-cfg disabled=no\"] } on-error={}\n", wifiIface)
 		fmt.Fprintf(&b, ":do { [:parse \"/interface wifi set [find name=%s] configuration=syntropy-guest-cfg disabled=no\"] } on-error={}\n", wifiIface)
-		fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=wifi1 comment=syntropy-hs-port } on-error={}\n", bridge)
-		fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=wifi2 comment=syntropy-hs-port } on-error={}\n\n", bridge)
+		fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=%s comment=syntropy-hs-port } on-error={}\n\n", bridge, wifiIface)
 	} else {
 		b.WriteString("# --- 10. Wi-Fi radio left untouched (not enabled for this site) ---\n\n")
 	}
-
-	// --- 10. Optional on-router Wi-Fi radio ---
-	wifiIface := strings.TrimSpace(p.WifiIface)
-	if wifiIface == "" {
-		wifiIface = "wlan1"
-	}
-	guestSSID := strings.TrimSpace(p.GuestSSID)
-	if guestSSID == "" {
-		guestSSID = strings.TrimSpace(p.WifiSSID)
-	}
-	if guestSSID == "" {
-		guestSSID = DefaultGuestSSID
-	}
-	guestEsc := escapeRSC(guestSSID)
-	b.WriteString("# --- 10. Optional on-board open Wi-Fi radio SSID ---\n")
-	fmt.Fprintf(&b, "# Fallback SSID=%s (open) on router radio if present\n", guestEsc)
-	b.WriteString(":do { [:parse \"/interface wireless security-profiles add name=syntropy-guest-open mode=none\"] } on-error={}\n")
-	fmt.Fprintf(&b, ":do { [:parse \"/interface wireless set [find default-name=%s] mode=ap-bridge ssid=\\\"%s\\\" security-profile=syntropy-guest-open disabled=no band=2ghz-b/g/n\"] } on-error={}\n", wifiIface, guestEsc)
-	fmt.Fprintf(&b, ":do { [:parse \"/interface wireless set [find name=%s] mode=ap-bridge ssid=\\\"%s\\\" security-profile=syntropy-guest-open disabled=no\"] } on-error={}\n", wifiIface, guestEsc)
-	fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=%s comment=syntropy-hs-port } on-error={}\n", bridge, wifiIface)
-	b.WriteString(":do { [:parse \"/interface wifi security remove [find name=syntropy-open-sec]\"] } on-error={}\n")
-	b.WriteString(":do { [:parse \"/interface wifi security remove [find name=syntropy-guest-open]\"] } on-error={}\n")
-	b.WriteString(":do { [:parse \"/interface wifi configuration remove [find name=syntropy-guest-cfg]\"] } on-error={}\n")
-	b.WriteString(":do { [:parse \"/interface wifi security add name=syntropy-open-sec authentication-types=\\\"\\\"\"] } on-error={}\n")
-	fmt.Fprintf(&b, ":do { [:parse \"/interface wifi configuration add name=syntropy-guest-cfg ssid=\\\"%s\\\" security=syntropy-open-sec\"] } on-error={}\n", guestEsc)
-	b.WriteString(":do { [:parse \"/interface wifi set [find name~\\\"^wifi\\\"] configuration=syntropy-guest-cfg disabled=no\"] } on-error={}\n")
-	fmt.Fprintf(&b, ":do { [:parse \"/interface wifi set [find default-name=%s] configuration=syntropy-guest-cfg disabled=no\"] } on-error={}\n", wifiIface)
-	fmt.Fprintf(&b, ":do { [:parse \"/interface wifi set [find name=%s] configuration=syntropy-guest-cfg disabled=no\"] } on-error={}\n", wifiIface)
-	fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=wifi1 comment=syntropy-hs-port } on-error={}\n", bridge)
-	fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=wifi2 comment=syntropy-hs-port } on-error={}\n\n", bridge)
 
 	// --- 11. Edge API user ---
 	if strings.TrimSpace(p.ROSAPIUser) != "" && strings.TrimSpace(p.ROSAPIPass) != "" {
 		u := escapeRSC(p.ROSAPIUser)
 		pw := escapeRSC(p.ROSAPIPass)
-		writeProgress(&b, "Edge API user for metrics/config push")
+		writeStep(&b, "Edge API user for metrics/config push")
 		b.WriteString("# --- 11. Edge API user (config push + metrics over WG :8728) ---\n")
 		fmt.Fprintf(&b, ":do { /user remove [find name=%s] } on-error={}\n", u)
 		b.WriteString(":do { /user group add name=syntropy-edge policy=read,write,api,test,reboot,!local,!telnet,!ssh,!ftp,!password,!web } on-error={}\n")
@@ -529,33 +557,32 @@ func RenderRSC(p BootstrapParams) string {
 		b.WriteString("/ip service set api disabled=no\n\n")
 	}
 
-	// --- 12. Telemetry scheduler ---
+	// --- 11b. Named router admin (RB-08) ---
+	writeRouterAdmin(&b, p)
+
+	// --- 11c. Remote syslog over the management tunnel (RB-07) ---
+	writeRemoteSyslog(&b, p)
+
+	// --- 12. Telemetry scheduler (RB-01/02/13: one shared script body with
+	// MetricsEnableRSC so the two emitters can never drift again) ---
 	if strings.TrimSpace(p.TelemetryURL) != "" {
 		telBase := strings.TrimSpace(p.TelemetryURL)
-		telMode := "http"
-		telCheck := ""
-		if strings.HasPrefix(telBase, "https://") {
-			telMode = "https"
-			if p.InsecureFetch {
-				telCheck = " check-certificate=no"
-			}
-		}
-		telBaseEsc := escapeRSC(telBase)
+		certCheck := fetchCertCheck(telBase, p.InsecureFetch)
 		b.WriteString("# --- 12. Push telemetry every 30s ---\n")
 		b.WriteString(":do { /system script remove [find name=syntropy-telemetry] } on-error={}\n")
-		fmt.Fprintf(&b, "/system script add name=syntropy-telemetry owner=admin policy=read,write,test,policy source=\":local cpu [/system resource get cpu-load]; :local free [/system resource get free-memory]; :local total [/system resource get total-memory]; :local mem 0; :if (\\$total > 0) do={ :set mem (100 - ((\\$free * 100) / \\$total)) }; :local base \\\"%s\\\"; :local url (\\$base . \\\"?cpu=\\\" . \\$cpu . \\\"&mem=\\\" . \\$mem); :do { /tool fetch url=\\$url mode=%s%s keep-result=no } on-error={}\"\n", telBaseEsc, telMode, telCheck)
+		fmt.Fprintf(&b, "/system script add name=syntropy-telemetry owner=admin policy=read,write,test,policy,ftp source=\"%s\"\n", telemetryScriptSource(telBase, certCheck))
 		b.WriteString(":do { /system scheduler remove [find name=syntropy-telemetry] } on-error={}\n")
 		b.WriteString("/system scheduler add name=syntropy-telemetry interval=30s on-event=syntropy-telemetry start-time=startup comment=syntropy\n")
 		b.WriteString(":do { /system script run syntropy-telemetry } on-error={}\n\n")
 	}
 
 	// --- 13. Identity ---
-	writeProgress(&b, "[10/10] Setting system identity ("+p.NasIdentifier+") & finalizing")
+	writeStep(&b, "[10/10] Setting system identity ("+p.NasIdentifier+") & finalizing")
 	b.WriteString("# --- 13. System identity = NAS-Identifier ---\n")
 	fmt.Fprintf(&b, "/system identity set name=\"%s\"\n", escapeRSC(p.NasIdentifier))
 	fmt.Fprintf(&b, "# FreeRADIUS nas.shortname MUST equal: %s\n\n", p.NasIdentifier)
 
-	writeProgress(&b, "bootstrap complete — Syntropy Captive Portal is fully configured and ready!")
+	writeMilestone(&b, "bootstrap complete - Syntropy Captive Portal is fully configured and ready!")
 	b.WriteString("# =============================================================================\n")
 	b.WriteString("# HOTSPOT CAPTIVE PORTAL READY\n")
 	b.WriteString("#\n")
@@ -565,7 +592,12 @@ func RenderRSC(p BootstrapParams) string {
 	b.WriteString("#    - DHCP: DISABLED on external APs\n")
 	b.WriteString("#    - Uplink Ethernet → MikroTik ether2 (or ether3–10)\n")
 	fmt.Fprintf(&b, "# 2) Devices join Wi-Fi → get %s / DNS %s → redirected to Gate captive portal\n", hsNet, hsGWIP)
-	b.WriteString("# 3) Debug: /ip hotspot active print ; /ip hotspot host print ; /radius monitor 0\n")
+	b.WriteString("# 3) Debug (see docs/ops/router-debug-runbook.md):\n")
+	b.WriteString("#    /interface wireguard peers print            <- tunnel: last-handshake, rx/tx\n")
+	b.WriteString("#    /ip route print where comment~\"syntropy\"    <- mgmt route via tunnel\n")
+	b.WriteString("#    /ip hotspot active print ; /ip hotspot host print\n")
+	b.WriteString("#    /radius monitor [find comment=\"syntropy-radius\"]   <- NOT index 0 (RB-17)\n")
+	b.WriteString("#    /log print follow where message~\"SYNTROPY\"\n")
 	fmt.Fprintf(&b, "# Mgmt: Winbox via WG (%s) or 192.168.88.1 OOB\n", peerAllowed)
 	b.WriteString("# =============================================================================\n")
 	return b.String()
@@ -577,6 +609,7 @@ type firewallArgs struct {
 	localMgmt     string
 	bridge        string
 	wgPort        string
+	hubAddr       string // hub tunnel IP; non-empty pins the CoA accept (RB-03)
 	hotspotLayout bool
 }
 
@@ -591,12 +624,29 @@ func writeBaseFirewall(b *strings.Builder, a firewallArgs) {
 	b.WriteString(":do { /ip firewall nat remove [find comment=\"defconf\"] } on-error={}\n")
 	b.WriteString(":do { /ip firewall filter remove [find where !dynamic and comment~\"syntropy-\"] } on-error={}\n")
 	b.WriteString(":do { /ip firewall nat remove [find where !dynamic and comment~\"syntropy-\"] } on-error={}\n")
+	// RB-07: RFC1918/bogons are dropped BEFORE the established/related accept so
+	// a spoofed WAN source cannot ride an established-state pass. The input chain
+	// also ends in a terminal drop (input rule is defense in depth); the forward
+	// chain has no terminal drop (hotspot dynamic rules need default-accept), so
+	// the forward bogon rule is the one that earns its keep here.
+	b.WriteString(":do { /ip firewall address-list remove [find list=syntropy-bogons] } on-error={}\n")
+	for _, bogon := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4"} {
+		fmt.Fprintf(b, ":do { /ip firewall address-list add list=syntropy-bogons address=%s comment=syntropy-bogons } on-error={}\n", bogon)
+	}
+	b.WriteString("/ip firewall filter add chain=input action=drop in-interface-list=WAN src-address-list=syntropy-bogons comment=syntropy-drop-wan-bogon\n")
+	b.WriteString("/ip firewall filter add chain=forward action=drop in-interface-list=WAN src-address-list=syntropy-bogons comment=syntropy-drop-wan-fwd-bogon\n")
 	b.WriteString("/ip firewall filter add chain=input action=drop connection-state=invalid comment=syntropy-drop-invalid\n")
 	b.WriteString("/ip firewall filter add chain=forward action=drop connection-state=invalid comment=syntropy-fwd-drop-invalid\n")
 	b.WriteString("/ip firewall filter add chain=input action=accept connection-state=established,related,untracked comment=syntropy-input-est\n")
 	b.WriteString("/ip firewall filter add chain=forward action=accept connection-state=established,related,untracked comment=syntropy-fwd-est\n")
 	b.WriteString("/ip firewall filter add chain=input action=accept protocol=udp dst-port=13231 comment=syntropy-wg-listen\n")
-	b.WriteString("/ip firewall filter add chain=input action=accept protocol=udp dst-port=3799 in-interface=wg-syntropy comment=syntropy-coa-in\n")
+	// RB-03: pin CoA to the hub's tunnel address when it is known - a peer
+	// router that gets compromised must not be able to CoA this board.
+	coaSrc := ""
+	if a.hubAddr != "" {
+		coaSrc = " src-address=" + a.hubAddr
+	}
+	fmt.Fprintf(b, "/ip firewall filter add chain=input action=accept protocol=udp dst-port=3799 in-interface=wg-syntropy%s comment=syntropy-coa-in\n", coaSrc)
 	b.WriteString("/ip firewall filter add chain=input action=accept protocol=icmp in-interface=wg-syntropy comment=syntropy-icmp-wg\n")
 	b.WriteString("/ip firewall filter add chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 in-interface=wg-syntropy comment=syntropy-mgmt-wg\n")
 	fmt.Fprintf(b, "/ip firewall filter add chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 src-address=%s comment=syntropy-mgmt-local\n", a.localMgmt)
@@ -607,6 +657,16 @@ func writeBaseFirewall(b *strings.Builder, a firewallArgs) {
 		fmt.Fprintf(b, "/ip firewall filter add chain=forward action=reject reject-with=tcp-reset protocol=tcp dst-port=853 in-interface=%s comment=syntropy-reject-dot-fwd\n", a.bridge)
 		fmt.Fprintf(b, "/ip firewall filter add chain=input action=accept protocol=udp dst-port=67 in-interface=%s comment=syntropy-lan-dhcp\n", a.bridge)
 		fmt.Fprintf(b, "/ip firewall filter add chain=input action=accept protocol=icmp in-interface=%s comment=syntropy-lan-icmp\n", a.bridge)
+		// RB-09 (§2.2 operator practice): outbound SMTP/25 keeps the venue IP off
+		// blocklists; DoH tls-host rules stop guests bypassing the walled garden
+		// via DNS-over-HTTPS (DoT is already rejected above); the rogue-DHCP drop
+		// only kills src-port=67 offers arriving FROM the bridge - the router's
+		// own offers leave via output, so provisioning is unaffected.
+		fmt.Fprintf(b, "/ip firewall filter add chain=forward action=drop protocol=tcp dst-port=25 in-interface=%s out-interface-list=WAN comment=syntropy-block-smtp\n", a.bridge)
+		for _, doh := range []string{"cloudflare-dns.com", "dns.google", "dns.quad9.net", "dns.adguard.com", "use-application-dns.net"} {
+			fmt.Fprintf(b, ":do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=%s tls-host=%s comment=syntropy-block-doh } on-error={}\n", a.bridge, doh)
+		}
+		fmt.Fprintf(b, "/ip firewall filter add chain=input action=drop protocol=udp src-port=67 in-interface=%s comment=syntropy-drop-rogue-dhcp\n", a.bridge)
 		b.WriteString("# OOB mgmt bridge keeps DHCP/DNS/ICMP so the 192.168.88.x fallback stays usable\n")
 		b.WriteString("/ip firewall filter add chain=input action=accept protocol=udp dst-port=67 in-interface=bridge-syntropy-mgmt comment=syntropy-mgmt-dhcp\n")
 		b.WriteString("/ip firewall filter add chain=input action=accept protocol=udp dst-port=53 in-interface=bridge-syntropy-mgmt comment=syntropy-mgmt-dns-udp\n")
@@ -640,34 +700,139 @@ func writeServiceHardening(b *strings.Builder) {
 	b.WriteString(":do { /tool mac-server ping set enabled=no } on-error={}\n")
 	b.WriteString(":do { /ip neighbor discovery-settings set discover-interface-list=none } on-error={}\n")
 	b.WriteString(":do { /tool bandwidth-server set enabled=no } on-error={}\n")
-	b.WriteString(":do { /ip cloud set ddns-enabled=no update-time=no } on-error={}\n")
-	b.WriteString(":do { /ipv6 settings set disable-ipv6=yes } on-error={}\n")
+	// ROS 7.24 removed ddns-enabled=no (device-verified 2026-10-04: only
+	// yes|auto accepted). auto = DDNS activates only with Back-to-Home VPN,
+	// which is revoked; update-time off keeps us off MikroTik's NTP.
+	b.WriteString(":do { /ip cloud set ddns-enabled=auto update-time=no } on-error={}\n")
+	// F6 posture, device-adjusted (L009UiGS, ROS 7.24.4, 2026-10-04): disabling
+	// IPv6 outright also kills IPv6 link-local management the instant the line
+	// runs - it cut the operator's SSH mid-import on the bench. Firewall v6
+	// instead: no client transit, no v6 internet, ICMPv6 + link-local
+	// management stay alive.
+	b.WriteString(":do { /ipv6 firewall filter add chain=input action=accept protocol=icmpv6 comment=syntropy-v6-icmp } on-error={}\n")
+	b.WriteString(":do { /ipv6 firewall filter add chain=input action=accept src-address=fe80::/10 comment=syntropy-v6-ll-mgmt } on-error={}\n")
+	b.WriteString(":do { /ipv6 firewall filter add chain=input action=drop comment=syntropy-v6-input-drop } on-error={}\n")
+	b.WriteString(":do { /ipv6 firewall filter add chain=forward action=drop comment=syntropy-v6-fwd-drop } on-error={}\n")
+	// RB-07: the remaining MikroTik checklist surfaces - RoMON (L2 remote mgmt),
+	// the web proxy, SOCKS, UPnP, and SYN-flood protection.
+	b.WriteString(":do { /tool romon set enabled=no } on-error={}\n")
+	b.WriteString(":do { /ip proxy set enabled=no } on-error={}\n")
+	b.WriteString(":do { /ip socks set enabled=no } on-error={}\n")
+	b.WriteString(":do { /ip upnp set enabled=no } on-error={}\n")
+	b.WriteString(":do { /ip settings set tcp-syncookies=yes } on-error={}\n")
 	b.WriteString("\n")
 }
 
-// writeNTPClient configures the RouterOS 7 NTP client idempotently.
+// writeNTPClient configures the RouterOS 7 NTP client idempotently. Removals
+// are scoped to Syntropy-commented entries (RB-11): a site-specific internal
+// NTP server an operator added must survive re-bootstrap.
 func writeNTPClient(b *strings.Builder, ntp string) {
 	b.WriteString("# --- NTP Client ---\n")
 	b.WriteString("/system ntp client set enabled=yes\n")
-	b.WriteString(":do { /system ntp client servers remove [find] } on-error={}\n")
-	fmt.Fprintf(b, ":do { /system ntp client servers add address=%s } on-error={}\n\n", ntp)
+	b.WriteString(":do { /system ntp client servers remove [find where comment~\"syntropy\"] } on-error={}\n")
+	fmt.Fprintf(b, ":do { /system ntp client servers add address=%s comment=syntropy-ntp } on-error={}\n\n", ntp)
+}
+
+// writeRouterAdmin creates the named management credential (RB-08). The
+// factory `admin` account is deliberately NOT touched here - disabling it can
+// only happen from the auto-hardening push once the tunnel is proven Online
+// and the named credential exists (see HardeningPackFull).
+func writeRouterAdmin(b *strings.Builder, p BootstrapParams) {
+	if strings.TrimSpace(p.AdminUser) == "" || strings.TrimSpace(p.AdminPass) == "" {
+		return
+	}
+	u := escapeRSC(p.AdminUser)
+	pw := escapeRSC(p.AdminPass)
+	writeStep(b, "Creating named router admin ("+p.AdminUser+")")
+	b.WriteString("# --- 11b. Named router admin - delivered ONCE, store offline ---\n")
+	// group=full, NOT a reduced group: RouterOS refuses to disable the LAST
+	// full-group user, so the named admin must itself be full for the guarded
+	// factory-admin disable to ever succeed (device-verified 2026-10-04).
+	// Device-verified (2026-10-05): RouterOS refuses to REMOVE the user the
+	// import session is logged in as, so a bare re-add fatals the whole import
+	// ("user with the same name already exists") - add-then-set fallback like
+	// the edge user above.
+	fmt.Fprintf(b, ":do { /user remove [find name=%s] } on-error={}\n", u)
+	fmt.Fprintf(b, ":do { /user add name=%s password=\"%s\" group=full comment=syntropy-admin } on-error={ :do { /user set [find name=%s] password=\"%s\" group=full } }\n", u, pw, u, pw)
+	b.WriteString("# The factory `admin` account is disabled by the auto-hardening push\n")
+	b.WriteString("# (RB-06) after the WireGuard tunnel is Online - not by this import.\n\n")
+}
+
+// writeRemoteSyslog ships router logs off the board (RB-07). A hotspot router
+// that is stolen or wiped must not take its logs with it. Target is the hub's
+// tunnel address; the sink must exist on the VPS before routers point at it,
+// which is why the emitter is config-gated (SYNTROPY_SYSLOG_ENABLE).
+func writeRemoteSyslog(b *strings.Builder, p BootstrapParams) {
+	if strings.TrimSpace(p.SyslogHost) == "" || strings.TrimSpace(p.WGAllowedIP) == "" {
+		return
+	}
+	hub := escapeRSC(strings.TrimSpace(p.SyslogHost))
+	src := escapeRSC(strings.Split(strings.TrimSpace(p.WGAllowedIP), "/")[0])
+	b.WriteString("# --- 11c. Remote syslog over the WG management plane ---\n")
+	b.WriteString(":do { /system logging remove [find action=syntropy-syslog] } on-error={}\n")
+	b.WriteString(":do { /system logging action remove [find name=syntropy-syslog] } on-error={}\n")
+	fmt.Fprintf(b, "/system logging action add name=syntropy-syslog target=remote remote=%s:514 src-address=%s\n", hub, src)
+	b.WriteString("/system logging add topics=info,warning,error action=syntropy-syslog\n\n")
+}
+
+// telemetryScriptSource is the single body of the 30-second beacon script.
+// RenderRSC and MetricsEnableRSC render the identical source (RB-01/02/13):
+// same metrics (cpu, mem, disk), same RouterOS identity fields (ver, board,
+// fw), same policy - which now includes ftp because /tool fetch requires it.
+// certCheck is the /tool fetch cert suffix decided once by fetchCertCheck.
+// telemetryScriptBody is the raw RouterOS beacon script - one shared body for
+// the stored script (RB-01) and the pushed scheduler on-event. Device-verified
+// (L009UiGS, 2026-10-04): hand-balanced \" escapes inside the source="…"
+// literal broke the quoting mid-line and aborted the import; the body is now
+// plain RouterOS, escaped exactly once by escapeRSC for the script-source
+// context and used raw for on-event.
+func telemetryScriptBody(base, certCheck string) string {
+	const tpl = `:local cpu [/system resource get cpu-load]; :local free [/system resource get free-memory]; :local total [/system resource get total-memory]; :local mem 0; :if ($total > 0) do={ :set mem (100 - (($free * 100) / $total)) }; :local freeh [/system resource get free-hdd-space]; :local totalh [/system resource get total-hdd-space]; :local disk 0; :if ($totalh > 0) do={ :set disk (100 - (($freeh * 100) / $totalh)) }; :local ver [/system resource get version]; :local sp [:find $ver " "]; :if ([:typeof $sp] != "nil") do={ :set ver [:pick $ver 0 $sp] }; :local board [/system resource get board-name]; :local fw ""; :do { :set fw [/system routerboard get current-firmware] } on-error={}; :local base "@BASE@"; :local url ($base . "?cpu=" . $cpu . "&mem=" . $mem . "&disk=" . $disk . "&ver=" . $ver . "&board=" . $board . "&fw=" . $fw); :do { /tool fetch url=$url@CERT@ keep-result=no } on-error={}`
+	return strings.NewReplacer("@BASE@", base, "@CERT@", certCheck).Replace(tpl)
+}
+
+// telemetryScriptSource embeds the body in a script-source string literal.
+func telemetryScriptSource(base, certCheck string) string {
+	return escapeRSC(telemetryScriptBody(base, certCheck))
+}
+
+// telemetryOnEventSource is the raw twin for scheduler on-event values (a
+// command, not a script source string), so both beacon identically (RB-01).
+func telemetryOnEventSource(base, certCheck string) string {
+	return telemetryScriptBody(base, certCheck)
+}
+
+// fetchCertCheck is the single decision point for /tool fetch certificate
+// validation (HP-01 / RB-01): fail closed on public FQDNs; keep the legacy
+// no-check only for raw-IP/localhost lab hosts and SYNTROPY_FETCH_INSECURE=1.
+// Plain http carries no certificate, so it needs no suffix.
+func fetchCertCheck(rawURL string, insecure bool) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" {
+		return ""
+	}
+	host := hostOnlyNoPort(u.Host)
+	if host == "" || host == "localhost" || net.ParseIP(host) != nil || insecure {
+		return " check-certificate=no"
+	}
+	return ""
 }
 
 // writeCapportOption emits DHCPv4 Option 114 (RFC 8910 §4.1) advertising the
 // per-router RFC 8908 Captive Portal API URL to clients before they associate.
 func writeCapportOption(b *strings.Builder, portalFQDN, portalSlug string) {
 	if portalFQDN == "" || portalFQDN == "localhost" || strings.TrimSpace(portalSlug) == "" {
-		b.WriteString("# RFC 8910 Capport skipped (no public PortalHost) — clearing prior Option 114\n")
+		b.WriteString("# RFC 8910 Capport skipped (no public PortalHost) - clearing prior Option 114\n")
 		b.WriteString(":do { /ip dhcp-server option remove [find comment=syntropy-capport] } on-error={}\n")
 		b.WriteString(":do { /ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-114=\"\" } on-error={}\n")
 		return
 	}
 	scheme := "https"
-	if net.ParseIP(portalFQDN) != nil {
+	if net.ParseIP(hostOnlyNoPort(portalFQDN)) != nil {
 		scheme = "http"
 	}
 	capURL := fmt.Sprintf("%s://%s/v1/captive/%s", scheme, portalFQDN, portalSlug)
-	b.WriteString("# --- 2a. DHCP Option 114 — RFC 8910 Captive Portal API URL ---\n")
+	b.WriteString("# --- 2a. DHCP Option 114 - RFC 8910 Captive Portal API URL ---\n")
 	fmt.Fprintf(b, ":do { /ip dhcp-server option remove [find comment=syntropy-capport] } on-error={}\n")
 	fmt.Fprintf(b, "/ip dhcp-server option add name=syn-capport code=114 value=\"'%s'\" comment=syntropy-capport\n", capURL)
 	fmt.Fprintf(b, ":do { /ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-114=syn-capport } on-error={}\n\n")
@@ -684,11 +849,11 @@ func writeHotspotHTMLFetch(b *strings.Builder, portalFQDN, portalSlug string, va
 	if !validate {
 		extra = " check-certificate=no"
 	}
-	if net.ParseIP(portalFQDN) != nil {
+	if net.ParseIP(hostOnlyNoPort(portalFQDN)) != nil {
 		scheme = "http"
 		extra = ""
 	}
-	writeProgress(b, "Fetching captive portal HTML templates")
+	writeStep(b, "Fetching captive portal HTML templates")
 	b.WriteString("# --- Hotspot HTML Directory fetch from Gate ---\n")
 	var fetches []string
 	for _, file := range []string{"login.html", "connect.html", "alogin.html", "error.html"} {
@@ -780,7 +945,7 @@ func writeWalledGardenEntry(b *strings.Builder, host, comment string) {
 		return
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		// IP-based entry — required when Gate is reached by raw address (not Host header)
+		// IP-based entry - required when Gate is reached by raw address (not Host header)
 		fmt.Fprintf(b, "/ip hotspot walled-garden ip add dst-address=%s comment=\"%s\"\n", host, escapeRSC(comment))
 		return
 	}
@@ -795,7 +960,7 @@ func hostOnlyNoPort(raw string) string {
 	if i := strings.IndexAny(s, "/?"); i >= 0 {
 		s = s[:i]
 	}
-	// host:port → host (IPv6 skipped — lab uses hostnames)
+	// host:port → host (IPv6 skipped - lab uses hostnames)
 	if i := strings.LastIndex(s, ":"); i > 0 && strings.Count(s, ":") == 1 {
 		s = s[:i]
 	}
@@ -827,7 +992,7 @@ func filterBridgePorts(ports []string, wan string) []string {
 
 // escapeRSC makes a value safe inside a double-quoted RouterOS string:
 // backslash (escape char), dollar (variable expansion) and the quote itself.
-// Newlines would break the one-command-per-line script structure — flatten them.
+// Newlines would break the one-command-per-line script structure - flatten them.
 func escapeRSC(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
@@ -844,11 +1009,20 @@ func sanitizeWANIface(wan string) string {
 	return wan
 }
 
-// writeProgress prints to the operator's New Terminal (:put) and the system
-// log (:log info) with a stable SYNTROPY: prefix so they can filter:
+// writeStep prints one progress line to the operator's New Terminal (:put).
+// Import runs with verbose=no, so this :put is the visible progress - no
+// command echo buries it. Steps are deliberately NOT logged: the device log
+// (and the RB-07 syslog stream) carry milestones and failures, not chatter.
+func writeStep(b *strings.Builder, msg string) {
+	fmt.Fprintf(b, ":put \"SYNTROPY: %s\"\n", escapeRSC(msg))
+}
+
+// writeMilestone marks bootstrap start/finish in BOTH places: :put for the
+// watching operator, :log info tagged SYNTROPY so the timeline survives the
+// session and reaches the hub syslog:
 //
 //	/log print where message~"SYNTROPY"
-func writeProgress(b *strings.Builder, msg string) {
+func writeMilestone(b *strings.Builder, msg string) {
 	m := escapeRSC(msg)
 	fmt.Fprintf(b, ":put \"SYNTROPY: %s\"\n", m)
 	fmt.Fprintf(b, ":log info \"SYNTROPY: %s\"\n", m)
@@ -881,12 +1055,12 @@ func writeCleanRouterWANAndDNS(b *strings.Builder, wan, dns1, dns2, resolveHost 
 	if resolveHost == "" || net.ParseIP(resolveHost) != nil {
 		resolveHost = "one.one.one.one"
 	}
-	writeProgress(b, "WAN+DNS: enable "+wan+", static resolvers, DHCP client")
+	writeStep(b, "WAN+DNS: enable "+wan+", static resolvers, DHCP client")
 	fmt.Fprintf(b, ":do { /interface set [find name=%s] disabled=no } on-error={}\n", wan)
 	fmt.Fprintf(b, "/ip dns set servers=%s,%s allow-remote-requests=yes\n", dns1, dns2)
 	fmt.Fprintf(b, ":do { /ip dhcp-client remove [find interface=%s] } on-error={}\n", wan)
 	fmt.Fprintf(b, ":do { /ip dhcp-client add interface=%s disabled=no use-peer-dns=no use-peer-ntp=yes add-default-route=yes comment=syntropy-wan } on-error={}\n", wan)
-	writeProgress(b, "waiting WAN DHCP on "+wan)
+	writeStep(b, "waiting WAN DHCP on "+wan)
 	b.WriteString(":global synWanBound\n")
 	b.WriteString(":set synWanBound false\n")
 	b.WriteString(":global synWanI\n")
@@ -902,9 +1076,8 @@ func writeCleanRouterWANAndDNS(b *strings.Builder, wan, dns1, dns2, resolveHost 
 	b.WriteString("}\n")
 	b.WriteString(":if ($synWanBound) do={\n")
 	fmt.Fprintf(b, "  :put \"SYNTROPY: WAN DHCP bound on %s\"\n", wan)
-	fmt.Fprintf(b, "  :log info \"SYNTROPY: WAN DHCP bound on %s\"\n", wan)
 	b.WriteString("} else={\n")
-	fmt.Fprintf(b, "  :put \"SYNTROPY: WAN DHCP not bound on %s after %ds — continuing\"\n", wan, wanDHCPWaitSeconds)
+	fmt.Fprintf(b, "  :put \"SYNTROPY: WAN DHCP not bound on %s after %ds - continuing\"\n", wan, wanDHCPWaitSeconds)
 	fmt.Fprintf(b, "  :log warning \"SYNTROPY: WAN DHCP not bound on %s after %ds\"\n", wan, wanDHCPWaitSeconds)
 	b.WriteString("}\n")
 	fmt.Fprintf(b, ":global synDnsHost; :set synDnsHost \"%s\"\n", escapeRSC(resolveHost))
@@ -924,9 +1097,8 @@ func writeCleanRouterWANAndDNS(b *strings.Builder, wan, dns1, dns2, resolveHost 
 	b.WriteString("}\n")
 	b.WriteString(":if ($synDnsOK) do={\n")
 	b.WriteString("  :put (\"SYNTROPY: DNS ready (\" . $synDnsHost . \")\")\n")
-	b.WriteString("  :log info (\"SYNTROPY: DNS ready (\" . $synDnsHost . \")\")\n")
 	b.WriteString("} else={\n")
-	b.WriteString("  :put (\"SYNTROPY: DNS resolve failed for \" . $synDnsHost . \" — continuing\")\n")
+	b.WriteString("  :put (\"SYNTROPY: DNS resolve failed for \" . $synDnsHost . \" - continuing\")\n")
 	b.WriteString("  :log warning (\"SYNTROPY: DNS resolve failed for \" . $synDnsHost)\n")
 	b.WriteString("}\n\n")
 }
@@ -936,12 +1108,53 @@ func writeCleanRouterWANAndDNS(b *strings.Builder, wan, dns1, dns2, resolveHost 
 // hostnameRe is the allowlist for anything interpolated into the script as a
 // DNS name or RouterOS identifier (audit §3-L2: validate at the API boundary).
 var hostnameRe = regexp.MustCompile(`^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`)
+// hostnameOrLabelRe also admits a bare single label. The RADIUS server is
+// routinely named that way (compose service "radius", LAN host "freeradius"),
+// so requiring a dot there rejects a working deployment without adding any
+// injection safety.
+var hostnameOrLabelRe = regexp.MustCompile(`^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
 var ifaceRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
 var nasRe = regexp.MustCompile(`^[A-Za-z0-9._-]{2,64}$`)
 var poolRe = regexp.MustCompile(`^\d{1,3}(\.\d{1,3}){3}-\d{1,3}(\.\d{1,3}){3}$`)
 
+// ssidRe bounds the SSID. escapeRSC still quotes it, but a value that needs
+// escaping inside the [:parse "…"] double layer is the wrong input, not
+// something the second parse layer should be asked to survive - so the double
+// quote and the backslash are excluded outright. Non-ASCII SSIDs are rejected
+// too: RouterOS accepts them, but every one seen so far was a mis-paste.
+var ssidRe = regexp.MustCompile(`^[\x20-\x21\x23-\x7E]{1,32}$`)
+
+// secretRe bounds emitted secrets. base64url / hex secrets (what mac_auth.go
+// and EnsureROSAPICredentials produce) always match; whitespace and control
+// characters never do, so a corrupt value fails at validation instead of
+// producing a script with a broken quoting context.
+var secretRe = regexp.MustCompile(`^[\x21-\x7E]{1,128}$`)
+var wgKeyRe = regexp.MustCompile(`^[A-Za-z0-9+/=]{43,44}$`)
+
+// wgKeyOrPlaceholderRe bounds the HUB public key only. Lab deployments ship
+// documented placeholders (LAB_HUB_PUBLIC_KEY, HUB_PUBLIC_KEY_CONFIGURE_ME)
+// that RenderRSC warns about rather than failing, so the hub key gets a
+// metacharacter ban instead of a strict base64 shape check.
+var wgKeyOrPlaceholderRe = regexp.MustCompile(`^[A-Za-z0-9+/=_.:-]{8,64}$`)
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// isV4AddrOrCIDR accepts a bare IPv4 or an IPv4 CIDR - the two shapes the WG
+// and RADIUS src-address knobs are used in.
+func isV4AddrOrCIDR(s string) bool {
+	if ip, _, err := net.ParseCIDR(s); err == nil {
+		return ip.To4() != nil
+	}
+	ip := net.ParseIP(s)
+	return ip != nil && ip.To4() != nil
+}
+
 // ValidateBootstrapParams rejects values that could break or inject into the
 // generated RouterOS script before any of it is rendered or persisted.
+//
+// Callers MUST pass the exact struct they are about to hand to RenderRSC: the
+// original call site built a hand-picked subset, so fields added later
+// (WifiIface, BridgeName) were rendered unvalidated even though a validator
+// existed (audit MT-03).
 func ValidateBootstrapParams(p BootstrapParams) error {
 	if !nasRe.MatchString(strings.TrimSpace(p.NasIdentifier)) {
 		return fmt.Errorf("%w: NasIdentifier must match [A-Za-z0-9._-]{2,64}", ErrInvalidInput)
@@ -956,7 +1169,7 @@ func ValidateBootstrapParams(p BootstrapParams) error {
 		}
 	}
 	if rh := hostOnly(p.RadiusHost); strings.TrimSpace(p.RadiusHost) != "" {
-		if net.ParseIP(rh) == nil && !hostnameRe.MatchString(rh) {
+		if net.ParseIP(rh) == nil && !hostnameOrLabelRe.MatchString(rh) {
 			return fmt.Errorf("%w: invalid RADIUS host %q", ErrInvalidInput, rh)
 		}
 	}
@@ -969,7 +1182,7 @@ func ValidateBootstrapParams(p BootstrapParams) error {
 		return fmt.Errorf("%w: HSPoolRanges must look like a.b.c.d-e.f.g.h", ErrInvalidInput)
 	}
 	if d := strings.TrimSpace(p.HotspotDNSName); d != "" && !hostnameRe.MatchString(d) {
-		return fmt.Errorf("%w: HotspotDNSName %q is not a hostname", ErrInvalidInput, d)
+		return fmt.Errorf("%w: hotspot portal domain %q needs a dot, e.g. login.hotspot or <site>.wifi", ErrInvalidInput, d)
 	}
 	for _, port := range p.BridgePorts {
 		if t := strings.TrimSpace(port); t != "" && !ifaceRe.MatchString(t) {
@@ -980,6 +1193,113 @@ func ValidateBootstrapParams(p BootstrapParams) error {
 		if t := strings.TrimSpace(w); t != "" && net.ParseIP(t) == nil && !hostnameRe.MatchString(t) {
 			return fmt.Errorf("%w: walled-garden entry %q is not a hostname or IP", ErrInvalidInput, t)
 		}
+	}
+
+	// Interface names: every one of these is interpolated into a command line
+	// (some inside a [:parse "…"] double layer), so an unquoted quote ends the
+	// argument and appends a command to a script that imports as admin.
+	for _, ifc := range []struct{ name, val string }{
+		{"BridgeName", p.BridgeName},
+		{"WANInterface", p.WANInterface},
+		{"WifiIface", p.WifiIface},
+		{"ROSAPIUser", p.ROSAPIUser},
+		{"AdminUser", p.AdminUser},
+	} {
+		if t := strings.TrimSpace(ifc.val); t != "" && !ifaceRe.MatchString(t) {
+			return fmt.Errorf("%w: %s %q is not a valid RouterOS name", ErrInvalidInput, ifc.name, t)
+		}
+	}
+	// RB-10: the one radio the generator may touch must never be the WAN port.
+	if w := strings.TrimSpace(p.WifiIface); w != "" && w == strings.TrimSpace(p.WANInterface) {
+		return fmt.Errorf("%w: WifiIface must not be the WAN interface", ErrInvalidInput)
+	}
+	// SSIDs are emitted quoted but nested, so bound the charset instead of
+	// trusting one round of escapeRSC to survive RouterOS's second parse.
+	for _, s := range []struct{ name, val string }{
+		{"GuestSSID", p.GuestSSID},
+		{"WifiSSID", p.WifiSSID},
+	} {
+		if t := strings.TrimSpace(s.val); t != "" && !ssidRe.MatchString(t) {
+			return fmt.Errorf("%w: %s must be 1-32 printable characters (no quotes or backslashes)", ErrInvalidInput, s.name)
+		}
+	}
+	// Resolvers are emitted raw into /ip dns set servers= and the NTP server
+	// list, so they must be a host or an address - not a command fragment.
+	for _, h := range []string{p.DNSPrimary, p.DNSSecondary, p.NTPPrimary} {
+		if t := strings.TrimSpace(h); t != "" && net.ParseIP(t) == nil && !hostnameRe.MatchString(t) {
+			return fmt.Errorf("%w: resolver %q is not a hostname or IP", ErrInvalidInput, t)
+		}
+	}
+	for _, c := range []struct{ name, val string }{
+		{"WGAllowedIP", p.WGAllowedIP},
+		{"WGPeerAllowed", p.WGPeerAllowed},
+		{"WGHubAddress", p.WGHubAddress},
+		{"SyslogHost", p.SyslogHost},
+		{"LocalMgmtCIDR", p.LocalMgmtCIDR},
+		{"RadiusSrcAddress", p.RadiusSrcAddress},
+	} {
+		if t := strings.TrimSpace(c.val); t != "" && !isV4AddrOrCIDR(t) {
+			return fmt.Errorf("%w: %s %q is not an IPv4 address or CIDR", ErrInvalidInput, c.name, t)
+		}
+	}
+	if c := strings.TrimSpace(p.LocalMgmtCIDR); c != "" {
+		if _, _, err := net.ParseCIDR(c); err != nil {
+			return fmt.Errorf("%w: LocalMgmtCIDR %q must be a CIDR", ErrInvalidInput, c)
+		}
+	}
+	if ep := strings.TrimSpace(p.WGEndpoint); ep != "" {
+		host := hostOnly(ep)
+		port := portOnly(ep, "")
+		if net.ParseIP(host) == nil && !hostnameRe.MatchString(host) {
+			return fmt.Errorf("%w: WG endpoint host %q is not a hostname or IP", ErrInvalidInput, host)
+		}
+		if port != "" {
+			n, err := strconv.Atoi(port)
+			if err != nil || n < 1 || n > 65535 {
+				return fmt.Errorf("%w: WG endpoint port %q is out of range", ErrInvalidInput, port)
+			}
+		}
+	}
+	for _, u := range []string{p.TelemetryURL} {
+		if t := strings.TrimSpace(u); t != "" {
+			parsed, err := url.Parse(t)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+				return fmt.Errorf("%w: TelemetryURL %q is not an http(s) URL", ErrInvalidInput, t)
+			}
+		}
+	}
+	// Secrets land inside double-quoted RouterOS strings. escapeRSC neutralises
+	// the metacharacters, but a secret containing a space or a control character
+	// has no legitimate origin and is rejected outright.
+	for _, s := range []struct{ name, val string }{
+		{"RadiusSecret", p.RadiusSecret},
+		{"MacAuthPassword", p.MacAuthPassword},
+		{"ROSAPIPass", p.ROSAPIPass},
+		{"AdminPass", p.AdminPass},
+	} {
+		if s.val == "" {
+			continue
+		}
+		if !secretRe.MatchString(s.val) {
+			return fmt.Errorf("%w: %s must be 1-128 printable, non-space characters", ErrInvalidInput, s.name)
+		}
+	}
+	for _, k := range []struct{ name, val string }{
+		{"WGPrivateKey", p.WGPrivateKey},
+		{"WGPublicKey", p.WGPublicKey},
+	} {
+		if t := strings.TrimSpace(k.val); t != "" && !wgKeyRe.MatchString(t) {
+			return fmt.Errorf("%w: %s is not a base64 WireGuard key", ErrInvalidInput, k.name)
+		}
+	}
+	if t := strings.TrimSpace(p.WGHubPublicKey); t != "" && !wgKeyOrPlaceholderRe.MatchString(t) {
+		return fmt.Errorf("%w: WGHubPublicKey is not a WireGuard key or known placeholder", ErrInvalidInput)
+	}
+	if id := strings.TrimSpace(p.RouterID); id != "" && !uuidRe.MatchString(id) {
+		return fmt.Errorf("%w: RouterID %q is not a UUID", ErrInvalidInput, id)
+	}
+	if slug := strings.TrimSpace(p.PortalSlug); slug != "" && !ifaceRe.MatchString(slug) {
+		return fmt.Errorf("%w: PortalSlug %q is not a valid slug", ErrInvalidInput, slug)
 	}
 	return nil
 }
@@ -1012,12 +1332,23 @@ func fetchCommand(downloadURL, dstFile, wan string, https, fetchOnly bool) strin
 			extra = " check-certificate=no"
 		}
 	}
-	tail := fmt.Sprintf(`:delay 2s; /import file-name=%s verbose=yes`, dstFile)
+	// RB-18: import only when a file actually landed - a failed download must
+	// end in the one honest error above, not a follow-up "could not read file".
+	tail := fmt.Sprintf(`:if ([:len [/file find where name~"%s"]] > 0) do={ :delay 2s; /import file-name=%s verbose=no } else={ :put "SYNTROPY: no file downloaded - import skipped" }`, dstFile, dstFile)
 	if fetchOnly {
-		tail = fmt.Sprintf(`:delay 2s; :put "Downloaded %s — run: /import file-name=%s verbose=yes"`, dstFile, dstFile)
+		tail = fmt.Sprintf(`:if ([:len [/file find where name~"%s"]] > 0) do={ :put "Downloaded %s - run: /import file-name=%s verbose=no" } else={ :put "SYNTROPY: no file downloaded" }`, dstFile, dstFile, dstFile)
 	}
+	// Device-verified bench lessons (2026-10-04): a stale file from a previous
+	// attempt must be removed or the guard imports it (attempt 6 imported the
+	// OLD script after a failed fetch), and the fixed :delay raced the WAN
+	// DHCP rebind - wait for status=bound before fetching (single-line loop:
+	// one console job, so :local is safe here).
+	head := fmt.Sprintf(
+		`:do { /interface set [find name=%s] disabled=no } on-error={}; /ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes; :do { /ip dhcp-client remove [find interface=%s] } on-error={}; :do { /ip dhcp-client add interface=%s disabled=no use-peer-dns=no add-default-route=yes comment=syntropy-wan } on-error={}; :do { /file remove [find where name~"%s"] } on-error={}; :local wi 0; :while ($wi < 15) do={ :if ([:len [/ip dhcp-client find where interface=%s status=bound]] > 0) do={ :set wi 15 } else={ :delay 1s; :set wi ($wi + 1) } }`,
+		wan, wan, wan, dstFile, wan,
+	)
 	return fmt.Sprintf(
-		`:do { /interface set [find name=%s] disabled=no } on-error={}; /ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes; :do { /ip dhcp-client remove [find interface=%s] } on-error={}; :do { /ip dhcp-client add interface=%s disabled=no use-peer-dns=no add-default-route=yes comment=syntropy-wan } on-error={}; :delay 3s; :do { /tool fetch url="%s" mode=%s dst-path=%s%s } on-error={ :put "SYNTROPY: Download failed — check internet uplink, DNS, and certificate validity" }; `+tail,
-		wan, wan, wan, downloadURL, mode, dstFile, extra,
+		head+`; :do { /tool fetch url="%s" mode=%s dst-path=%s%s } on-error={ :put "SYNTROPY: Download failed - check internet uplink, DNS, and certificate validity" }; `+tail,
+		downloadURL, mode, dstFile, extra,
 	)
 }
