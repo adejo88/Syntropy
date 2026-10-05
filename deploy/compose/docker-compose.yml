@@ -58,6 +58,10 @@ x-api-env: &api-env
   SYNTROPY_SEED_ADMIN_NAME: ${SYNTROPY_SEED_ADMIN_NAME:-}
   SYNTROPY_PROVISION_STRICT: ${SYNTROPY_PROVISION_STRICT:-1}
   SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK: ${SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK:-0}
+  # Public self-serve tenant creation (POST /v1/onboarding/organizations).
+  # 0 means the route is not mounted at all; use the provision-admin one-shot
+  # service to create a tenant instead. Set 1 only for a deliberate relaunch.
+  SYNTROPY_ALLOW_SIGNUP: ${SYNTROPY_ALLOW_SIGNUP:-0}
 
 services:
   caddy:
@@ -217,6 +221,28 @@ services:
       timeout: 3s
       retries: 6
       start_period: 20s
+    networks: [syntropy]
+
+  # One-shot operator tenant creation. Never started by `up` (profile "tools"):
+  #   docker compose --profile tools run --rm provision-admin -email ops@example.com -org "Salanium"
+  # Signups are closed on a public host by default (SYNTROPY_ALLOW_SIGNUP), and
+  # SYNTROPY_SEED_ADMIN_* is forbidden there, so this is the first-account path.
+  provision-admin:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    image: ${SYNTROPY_API_IMAGE:-syntropy/core:${SYNTROPY_IMAGE_TAG:-production}}
+    container_name: syntropy-provision-admin
+    profiles: ["tools"]
+    entrypoint: ["/app/provision-admin"]
+    environment:
+      <<: *api-env
+    logging: *default-logging
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks: [syntropy]
 
   web:

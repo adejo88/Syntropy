@@ -22,10 +22,13 @@ x-api-env: &api-env
   SYNTROPY_DATABASE_MIGRATE_URL: postgres://${POSTGRES_MIGRATE_USER:-syntropy_migrate}:${POSTGRES_MIGRATE_PASSWORD:-syntropy_migrate_dev_secret}@postgres:5432/${POSTGRES_DB:-syntropy}?sslmode=disable
   SYNTROPY_HTTP_ADDR: ":8080"
   SYNTROPY_ENV: development
-  SYNTROPY_PUBLIC_APP_BASE: http://localhost:3000
-  SYNTROPY_PUBLIC_PORTAL_BASE: http://localhost:3000
-  SYNTROPY_PUBLIC_API_BASE: http://localhost:8088
-  SYNTROPY_PUBLIC_HOST: localhost
+  # Lab keeps self-serve signup on so the /get-started → provisioning → /admin
+  # flow stays testable end to end.
+  SYNTROPY_ALLOW_SIGNUP: ${SYNTROPY_ALLOW_SIGNUP:-1}
+  SYNTROPY_PUBLIC_APP_BASE: http://192.168.88.2:3000
+  SYNTROPY_PUBLIC_PORTAL_BASE: http://192.168.88.2:3000
+  SYNTROPY_PUBLIC_API_BASE: http://192.168.88.2:8088
+  SYNTROPY_PUBLIC_HOST: 192.168.88.2
   SYNTROPY_CORS_ORIGINS: http://localhost:3000,http://localhost:8080,http://localhost:8088
   SYNTROPY_JWT_ACCESS_SECRET: ${SYNTROPY_JWT_ACCESS_SECRET:-dev_jwt_access_secret_must_be_32_chars_long!}
   SYNTROPY_JWT_REFRESH_SECRET: ${SYNTROPY_JWT_REFRESH_SECRET:-dev_jwt_refresh_secret_must_be_32_chars_long!}
@@ -34,19 +37,26 @@ x-api-env: &api-env
   SYNTROPY_KMS_MASTER_KEY_B64: ${SYNTROPY_KMS_MASTER_KEY_B64:-nsEGetn3Ru/BB043ufmuedeO8zOeJ8QPdWg/9NjXv3g=}
   SYNTROPY_KMS_KEY_ID: local/dev
   SYNTROPY_KMS_KEY_VERSION: "1"
-  SYNTROPY_LOG_LEVEL: info
+  # Local bench defaults to debug so the operator sees request/CoA/accounting
+  # detail; override with SYNTROPY_LOG_LEVEL in deploy/compose/.env to quiet it.
+  SYNTROPY_LOG_LEVEL: ${SYNTROPY_LOG_LEVEL:-debug}
   SYNTROPY_PAYSTACK_MOCK: "1"
   SYNTROPY_COMMS_MOCK: "1"
   SYNTROPY_DOCS_PUBLIC: "1"
   SYNTROPY_JWT_ISSUER: syntropy
   SYNTROPY_JWT_AUDIENCE: syntropy-api
   SYNTROPY_WORKER_HEALTH_ADDR: 0.0.0.0:8081
-  SYNTROPY_RADIUS_HOST: radius
+  # Must equal the Mac en8 address (direct cable to router ether4) — DHCP moves
+  # it; when the router can't fetch or reach AAA, re-check `ifconfig en8` first.
+  SYNTROPY_RADIUS_HOST: 192.168.88.2
   SYNTROPY_RADIUS_AUTH_PORT: "1812"
   SYNTROPY_RADIUS_ACCT_PORT: "1813"
   SYNTROPY_RADIUS_SECRET: ${SYNTROPY_RADIUS_SECRET:-testing123}
-  SYNTROPY_WG_HUB_ENDPOINT: localhost:51820
-  SYNTROPY_WG_HUB_PUBLIC_KEY: ${SYNTROPY_WG_HUB_PUBLIC_KEY:-DOodFbE1TMnlWGd8oxoDFYM6097IvielhkgVGReDol8=}
+  # Literal, not ${VAR}: deploy/compose/.env carries the production hub address
+  # and would silently win here. Must be an address the router can reach —
+  # localhost makes the tunnel dial the router itself and it never comes online.
+  SYNTROPY_WG_HUB_ENDPOINT: 192.168.88.2:51820
+  SYNTROPY_WG_HUB_PUBLIC_KEY: ${SYNTROPY_WG_HUB_PUBLIC_KEY:-odZV81Q+lZPL//lhRpT2CA2g7crSlUTOKrq9jZxwKkE=}
   SYNTROPY_WG_SUBNET: 10.0.0.0/24
   SYNTROPY_HUB_AGENT_BASE_URL: http://wireguard:8090
   SYNTROPY_HUB_AGENT_TOKEN: ${SYNTROPY_HUB_AGENT_TOKEN:-b64b07fb25fcb54a446833352f64f8c5eb005d49e4b57e9e066439111bbbf8e1}
@@ -143,6 +153,24 @@ services:
     networks: [syntropy]
     logging: *default-logging
 
+  # One-shot operator tenant creation: docker compose --profile tools run --rm provision-admin -email … -org …
+  # Not started by `up`; signups are closed by default on a public host, so this
+  # is the supported way to mint the first (or any internal) tenant.
+  provision-admin:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: syntropy-provision-admin
+    profiles: ["tools"]
+    entrypoint: ["/app/provision-admin"]
+    environment:
+      <<: *api-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [syntropy]
+    logging: *default-logging
+
   web:
     build:
       context: ../../apps/web
@@ -203,18 +231,23 @@ services:
     container_name: syntropy-dev-hub-agent
     restart: unless-stopped
     network_mode: "service:wireguard"
+    # Shares the wireguard container's netns, but capabilities are
+    # per-container: wg set inside that namespace still needs NET_ADMIN here.
+    cap_add:
+      - NET_ADMIN
     depends_on:
       wireguard:
         condition: service_started
     environment:
       SYNTROPY_HUB_AGENT_ADDR: "0.0.0.0:8090"
+      SYNTROPY_HUB_AGENT_LOG_LEVEL: ${SYNTROPY_HUB_AGENT_LOG_LEVEL:-debug}
       SYNTROPY_HUB_AGENT_TOKEN: ${SYNTROPY_HUB_AGENT_TOKEN:-dev_hub_secret_token_1234567890}
-      SYNTROPY_HUB_AGENT_INSECURE_LAB: "1"
+      SYNTROPY_HUB_AGENT_INSECURE_LAB: "0"
       SYNTROPY_ENV: lab
       SYNTROPY_WG_APPLY_HOST: "1"
       SYNTROPY_WG_INTERFACE: "wg0"
-      SYNTROPY_WG_HUB_PUBLIC_KEY_FILE: /config/server/publickey
-      SYNTROPY_WG_HUB_PRIVATE_KEY_FILE: /config/server/privatekey
+      SYNTROPY_WG_HUB_PUBLIC_KEY_FILE: /config/server/publickey-server
+      SYNTROPY_WG_HUB_PRIVATE_KEY_FILE: /config/server/privatekey-server
       SYNTROPY_PEERS_PERSIST_PATH: /var/lib/syntropy/hub-agent/peers.json
     volumes:
       - wireguard_config:/config:ro

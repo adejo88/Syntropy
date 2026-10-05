@@ -469,4 +469,5 @@ else
 fi
 echo "  Hub-agent:    http://127.0.0.1:8090/healthz (loopback; not public)"
 echo "  WG iface:     ${SYNTROPY_WG_INTERFACE:-unknown}"
-echo "  Next:         Get started → create org (DB inventory only)"
+echo "  Next:         ${COMPOSE[*]} --profile tools run --rm provision-admin -email ops@example.com -org \"Your org\""
+echo "                (self-serve signup is closed on a public host — ADR 0013; SYNTROPY_ALLOW_SIGNUP=1 to open it)"

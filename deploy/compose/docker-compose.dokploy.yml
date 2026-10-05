@@ -56,6 +56,9 @@ x-api-env: &api-env
   SYNTROPY_SEED_ADMIN_ORG: ${SYNTROPY_SEED_ADMIN_ORG:-}
   SYNTROPY_SEED_ADMIN_NAME: ${SYNTROPY_SEED_ADMIN_NAME:-}
   SYNTROPY_PROVISION_STRICT: "1"
+  # Self-serve tenant creation is closed on a public host (ADR 0013); the first
+  # owner comes from the provision-admin one-shot below.
+  SYNTROPY_ALLOW_SIGNUP: ${SYNTROPY_ALLOW_SIGNUP:-0}
 
 services:
   postgres:
@@ -223,8 +226,8 @@ services:
       SYNTROPY_ENV: production
       SYNTROPY_WG_APPLY_HOST: "1"
       SYNTROPY_WG_INTERFACE: "wg0"
-      SYNTROPY_WG_HUB_PUBLIC_KEY_FILE: /config/server/publickey
-      SYNTROPY_WG_HUB_PRIVATE_KEY_FILE: /config/server/privatekey
+      SYNTROPY_WG_HUB_PUBLIC_KEY_FILE: /config/server/publickey-server
+      SYNTROPY_WG_HUB_PRIVATE_KEY_FILE: /config/server/privatekey-server
       SYNTROPY_PEERS_PERSIST_PATH: /var/lib/syntropy/hub-agent/peers.json
     volumes:
       - syntropy_wireguard_config:/config:ro
@@ -254,6 +257,24 @@ services:
       postgres-roles:
         condition: service_completed_successfully
       api:
+        condition: service_healthy
+    networks: [syntropy]
+    logging: *default-logging
+
+  # One-shot operator tenant mint (ADR 0013). Not started by `up`; run it with:
+  #   docker compose -f deploy/compose/docker-compose.dokploy.yml --profile tools \
+  #     run --rm provision-admin -email ops@example.com -org "Salanium Technologies"
+  provision-admin:
+    profiles: ["tools"]
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    entrypoint: ["/app/provision-admin"]
+    restart: "no"
+    environment:
+      <<: *api-env
+    depends_on:
+      postgres:
         condition: service_healthy
     networks: [syntropy]
     logging: *default-logging

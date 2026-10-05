@@ -97,11 +97,11 @@
       "env": {
         "SYNTROPY_ENV": "production",
         "SYNTROPY_HTTP_ADDR": ":8080",
-        "SYNTROPY_PUBLIC_API_BASE": "https://syntropy.com.ng",
+        "SYNTROPY_PUBLIC_API_BASE": "https://api.syntropy.com.ng",
         "SYNTROPY_PUBLIC_PORTAL_BASE": "https://syntropy.com.ng",
         "SYNTROPY_PUBLIC_APP_BASE": "https://syntropy.com.ng",
         "SYNTROPY_PUBLIC_HOST": "syntropy.com.ng",
-        "SYNTROPY_CORS_ORIGINS": "https://syntropy.com.ng,https://www.syntropy.com.ng",
+        "SYNTROPY_CORS_ORIGINS": "https://syntropy.com.ng,https://www.syntropy.com.ng,https://api.syntropy.com.ng",
         "SYNTROPY_JWT_ACCESS_TTL": "15m",
         "SYNTROPY_JWT_REFRESH_TTL": "168h",
         "SYNTROPY_JWT_ISSUER": "syntropy",
@@ -120,6 +120,7 @@
         "SYNTROPY_HUB_AGENT_BASE_URL": "http://wireguard:8090",
         "SYNTROPY_PROVISION_STRICT": "1",
         "SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK": "0",
+        "SYNTROPY_ALLOW_SIGNUP": "0",
         "SYNTROPY_WORKER_HEALTH_ADDR": "127.0.0.1:8081"
       },
       "healthcheck": {
@@ -163,11 +164,11 @@
       "env": {
         "SYNTROPY_ENV": "production",
         "SYNTROPY_HTTP_ADDR": ":8080",
-        "SYNTROPY_PUBLIC_API_BASE": "https://syntropy.com.ng",
+        "SYNTROPY_PUBLIC_API_BASE": "https://api.syntropy.com.ng",
         "SYNTROPY_PUBLIC_PORTAL_BASE": "https://syntropy.com.ng",
         "SYNTROPY_PUBLIC_APP_BASE": "https://syntropy.com.ng",
         "SYNTROPY_PUBLIC_HOST": "syntropy.com.ng",
-        "SYNTROPY_CORS_ORIGINS": "https://syntropy.com.ng,https://www.syntropy.com.ng",
+        "SYNTROPY_CORS_ORIGINS": "https://syntropy.com.ng,https://www.syntropy.com.ng,https://api.syntropy.com.ng",
         "SYNTROPY_JWT_ACCESS_TTL": "15m",
         "SYNTROPY_JWT_REFRESH_TTL": "168h",
         "SYNTROPY_JWT_ISSUER": "syntropy",
@@ -186,6 +187,7 @@
         "SYNTROPY_HUB_AGENT_BASE_URL": "http://wireguard:8090",
         "SYNTROPY_PROVISION_STRICT": "1",
         "SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK": "0",
+        "SYNTROPY_ALLOW_SIGNUP": "0",
         "SYNTROPY_WORKER_HEALTH_ADDR": "127.0.0.1:8081"
       },
       "healthcheck": {

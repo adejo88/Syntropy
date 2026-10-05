@@ -150,5 +150,6 @@ if [[ "$CADDY_SITE" == *.* && "$CADDY_SITE" != :* ]]; then
 fi
 echo "  App:     ${SCHEME}://${PUBLIC_HOST}/"
 echo "  Health:  ${SCHEME}://${PUBLIC_HOST}/healthz"
-echo "  Next:    Get started → create org (DB inventory only)"
+echo "  Next:    First org from the shell (signup is closed on a public host — ADR 0013):"
+echo "           ssh $TARGET \"cd $REMOTE_DIR && docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml --profile tools run --rm provision-admin -email ops@… -org '…'\""
 echo "  Re-run:  $0 $TARGET"
