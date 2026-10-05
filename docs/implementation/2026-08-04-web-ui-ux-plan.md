@@ -80,7 +80,7 @@ Do **not** load Google Fonts via `<link>` (CLS); use `next/font` only.
 
 ### 2.5 Landing structure (Feature-rich + Enterprise gateway)
 
-1. **Nav** — Logo, Suite, Docs, Login, **Get started** (primary)
+1. **Nav** — Logo, Suite, Docs, Login, **Request access** (primary; href `/get-started`) — label changed by [ADR 0013](../adr/0013-tenant-provisioning-posture.md), route unchanged
 2. **Hero** — “Order in the network.” + one-liner + dual CTA (Start free / View docs)
 3. **Problem** — Fragmented edge, RADIUS, payments (before → after lattice)
 4. **Suite** — 6 product cards: Core, Edge, Gate, Radius, Ledger, Pulse
@@ -89,7 +89,7 @@ Do **not** load Google Fonts via `<link>` (CLS); use `next/font` only.
 7. **CTA band** — Deploy with Compose / Talk to us
 8. **Footer** — Salanium Technologies, suite links, legal placeholders
 
-Primary CTA: **Get started** → `/admin` (or docs). Secondary: **Login**.
+Primary CTA: **Request access** → `/get-started` (create form when `SYNTROPY_ALLOW_SIGNUP=1`, otherwise an explanation + **Sign in** — ADR 0013). Secondary: **Login**.
 
 ---
 
@@ -165,7 +165,7 @@ Optional: `src/styles/tokens.ts` or only CSS vars (prefer CSS vars per shadcn).
 
 | Component | Notes |
 | :--- | :--- |
-| `SiteHeader` | Sticky, blur, Login + Get started |
+| `SiteHeader` | Sticky, blur, Login + Request access (→ `/get-started`; ADR 0013) |
 | `Hero` | Lattice/node accent SVG, CTAs 44px min |
 | `ProblemSection` | Fragmented vs unified |
 | `SuiteGrid` | 6 cards, icons Lucide, hover 200ms |

@@ -27,6 +27,8 @@ ADRs record **accepted** technical and product architecture choices. Interface d
 | [0010](./0010-local-bypass-emergency-profile.md) | Constrained 10-minute emergency access (not type=bypassed) | Accepted | 2026-08-22 |
 | [0011](./0011-pulse-flutter-client.md) | Pulse admin mobile is a Flutter client of the Go API | Accepted | 2026-09-30 |
 | [0012](./0012-voucher-code-not-aaa-secret.md) | Voucher code redeems, it does not authenticate | Accepted | 2026-10-03 |
+| [0013](./0013-tenant-provisioning-posture.md) | Tenant provisioning closed by default; CLI bootstrap path | Accepted | 2026-10-03 |
+| [0014](./0014-hotspot-pap-open-wifi-posture.md) | Hotspot PAP over the open LAN: accepted risk with named compensating controls | Accepted | 2026-10-04 |
 
 ---
 
@@ -42,6 +44,15 @@ ADRs record **accepted** technical and product architecture choices. Interface d
 | 0006 | KD-HLD-11, KD-HLD-15 |
 | 0007 | KD-HLD-6, KD-HLD-7, KD-HLD-8 |
 | 0012 | KD-HLD-11 (entitlement as access identity); corrects a false citation of 0006 |
+| 0013 | KD-HLD-1 (tenant-minting rule enforced in the Go API façade, not the web bundle) |
+
+---
+
+## Reversals recorded in ADRs
+
+| ADR | Reverses (doc prescriptions that no longer hold) |
+| :--- | :--- |
+| 0013 | `docs/design/2026-08-07-vps-edge-plane-org-provisioning.md` — public Get-started as *the* first-owner path; `docs/ops/2026-08-07-contabo-vps-install.md` — first real owner signs up through `/get-started`; `docs/implementation/2026-08-04-web-ui-ux-plan.md` — "Get started" as primary nav CTA |
 
 ---
 

@@ -6,7 +6,7 @@
 | :--- | :--- | :--- |
 | Host WireGuard | Before/with deploy | **Native** on the VPS; deploy verifies (`--install-wg` if missing) |
 | Docker stack | Platform deploy | `deploy/vps/deploy.sh` → Caddy (TLS) + web + api + worker + postgres + FreeRADIUS + hub-agent |
-| Organization | Get started | **DB only** — inventory from env (no Docker from API) |
+| Organization | provision-admin CLI | **DB only** — inventory from env (no Docker from API) |
 | Routers | Admin wizard | hub-agent + FreeRADIUS SQL + `.rsc` from inventory |
 
 Public HTTP(S) is **only** Caddy on **80/443**. API and web are internal; FreeRADIUS UDP **1812/1813** and WireGuard UDP **51820** stay on the host.
@@ -30,6 +30,7 @@ cp deploy/vps/env.example deploy/compose/.env
 #   JWT, KMS, hub token, DB passwords
 #   SYNTROPY_PROVISION_STRICT=1
 #   SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK=0
+#   SYNTROPY_ALLOW_SIGNUP=0   # default on a public host — visitors cannot mint tenants (ADR 0013)
 #   seed fields empty
 
 # 2) DNS A syntropy.com.ng + www → VPS IPv4; open 80/443 TCP, 443/1812/1813/51820 UDP
@@ -55,12 +56,22 @@ Full details: [deploy/vps/README.md](../../deploy/vps/README.md).
 docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build
 ```
 
-6. Open `https://syntropy.com.ng/` → **Get started**
+6. Create the first operator workspace from the shell (self-serve signup is closed on a public host — see [ADR 0013](../adr/0013-tenant-provisioning-posture.md)):
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env \
+  --profile tools run --rm provision-admin \
+  -email ops@syntropy.com.ng -org "Salanium Technologies" -name "Adejo" -site "Main campus"
+# password is prompted on stdin — never in argv, shell history, or docker inspect
+```
+
+   The container prints the org/owner/job ids and the provision-step table. Re-running with the
+   same email reports a conflict and changes nothing.
 
 ## Product path after deploy
 
-1. Homepage → Get started (workspace + inventory)  
-2. Control center  
+1. provision-admin (or `SYNTROPY_ALLOW_SIGNUP=1` + `/get-started`) → workspace + inventory
+2. Sign in at `/login` → control center
 3. Add router → Setup (uses `org_network_profiles`)  
 4. Plans / vouchers when online  
 

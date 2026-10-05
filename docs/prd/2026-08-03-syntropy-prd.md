@@ -16,7 +16,7 @@
 | **Related research** | `docs/research/2026-08-03-syntropy-domain-research.md` |
 | **Brand** | **Syntropy** by **Salanium Technologies** (ADR-0001); tagline *Order in the network.* · [Brand identity](../brand/syntropy-brand-identity.md) |
 | **Primary market** | Nigeria — WISPs, estates, campuses, cybercafés, hotels, transport hubs |
-| **Deployment modes** | (A) Multi-tenant Cloud SaaS · (B) Single-tenant Self-Host |
+| **Deployment modes** | (A) Multi-tenant Cloud SaaS · (B) Single-tenant Self-Host — operator tenant minting is closed by default on any public host and re-opened with `SYNTROPY_ALLOW_SIGNUP=1` ([ADR 0013](../adr/0013-tenant-provisioning-posture.md)); the customer portal is public in both |
 
 ---
 
@@ -386,7 +386,7 @@ Priority: **P0** = launch critical · **P1** = soon after · **P2** = later in r
 
 | ID | Priority | Requirement |
 | :--- | :--- | :--- |
-| FR-UI-01 | P0 | Org onboarding: create org, invite members, paste Paystack keys (secret never re-displayed plaintext). |
+| FR-UI-01 | P0 | Org onboarding: create org, invite members, paste Paystack keys (secret never re-displayed plaintext). **Create-org entry point is posture-gated:** `/get-started` offers the form only when `SYNTROPY_ALLOW_SIGNUP=1`, otherwise ops mints the tenant with `provision-admin` ([ADR 0013](../adr/0013-tenant-provisioning-posture.md)). |
 | FR-UI-02 | P0 | Package, site, router management screens. |
 | FR-UI-03 | P0 | Live payment/entitlement lists with status filters. |
 | FR-UI-04 | P0 | Agent management + wallet top-up (owner/admin). |

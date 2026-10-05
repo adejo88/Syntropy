@@ -121,6 +121,11 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | ADR-0006 Entitlement ID | [`adr/0006-entitlement-identity.md`](./adr/0006-entitlement-identity.md) |
 | ADR-0007 WireGuard fleet | [`adr/0007-wireguard-cgnat-fleet.md`](./adr/0007-wireguard-cgnat-fleet.md) |
 | ADR-0008 VPS edge plane (UDP) | [`adr/0008-vps-edge-plane-udp.md`](./adr/0008-vps-edge-plane-udp.md) |
+| ADR-0009 Postgres HA | [`adr/0009-postgres-ha-not-multimaster.md`](./adr/0009-postgres-ha-not-multimaster.md) |
+| ADR-0010 Emergency access | [`adr/0010-local-bypass-emergency-profile.md`](./adr/0010-local-bypass-emergency-profile.md) |
+| ADR-0011 Pulse = Flutter client | [`adr/0011-pulse-flutter-client.md`](./adr/0011-pulse-flutter-client.md) |
+| ADR-0012 Voucher code is not an AAA secret | [`adr/0012-voucher-code-not-aaa-secret.md`](./adr/0012-voucher-code-not-aaa-secret.md) |
+| ADR-0013 Tenant provisioning posture | [`adr/0013-tenant-provisioning-posture.md`](./adr/0013-tenant-provisioning-posture.md) |
 
 ### 7. Quality & operations
 

@@ -5,9 +5,10 @@
 | **Status** | Active draft — implementation authority (MVP scope locked) |
 | **Date** | 2026-08-07 (updated: two-stage core/edge + host WG + inventory) |
 | **Type** | Breaking architecture + product flow redesign |
-| **Related** | ADR 0007, ADR 0008, router-setup system, bootstrap v6, HixNet feature map |
+| **Related** | ADR 0007, ADR 0008, ADR 0013 (signup posture), router-setup system, bootstrap v6, HixNet feature map |
 | **Drivers** | Railway lacks UDP; WG + RADIUS require a real host; product must go live like [HixNet](https://hixwifi.com/) |
 | **MVP scope** | **Platform deploy (script):** core + edge Docker; **host WG pre-installed**. **Org create = DB + inventory only** (no Docker from API). **No seed org.** |
+| **Amendment 2026-10-03** | [ADR 0013](../adr/0013-tenant-provisioning-posture.md): on a public host `POST /v1/onboarding/organizations` is **unmounted by default** (`SYNTROPY_ALLOW_SIGNUP=0`), so the first owner is minted with `docker compose --profile tools run --rm provision-admin`. Every "Get started creates the org" step below still describes the flow, but only applies when signup is deliberately opened. Stage 1/Stage 2 architecture, the no-seed rules, and the customer-facing portal are unchanged. |
 
 ---
 
@@ -151,13 +152,13 @@ Contabo Ubuntu VPS
 1. **One Contabo VPS** (Ubuntu + public IPv4): host WireGuard + Docker.  
 2. **Stage 1 — Core (Docker):** web, api, worker, postgres, provisioner. Deployed before any organization exists.  
 3. **Stage 2 — Edge (per org):** Docker FreeRADIUS + hub-agent; host WireGuard already present; **inventory written to DB**.  
-4. **No seed organization** — first real owner uses **Get started**.  
+4. **No seed organization** — first real owner comes from `provision-admin` on a public host, or **Get started** when `SYNTROPY_ALLOW_SIGNUP=1` (ADR 0013).  
 5. **User journey** mirrors HixNet:
 
 | Step | What the user sees |
 | :--- | :--- |
 | 1 | Marketing homepage |
-| 2 | **Get started** → create organization **or** login |
+| 2 | **Get started** → create organization **or** login *(create only when signup open — ADR 0013)* |
 | 3 | Submit → **wait UI** while Stage 2 edge is provisioned for **this org** |
 | 4 | Endpoints/keys stored in **database** |
 | 5 | Auto **login** → **org dashboard** |
@@ -194,21 +195,21 @@ Inspired by HixNet:
 - Hero: turn WiFi into revenue  
 - Pillars: payments, fleet, white-label portal, zero-touch  
 - Stack badges: MikroTik · FreeRADIUS · Mobile Money · WireGuard  
-- Primary CTA: **Get started**  
+- Primary CTA: **Request access** (→ `/get-started`; form or panel depends on signup state — ADR 0013)  
 - Secondary: **Sign in** / Chat  
 
 ### 2.2 Auth vs org create
 
 | User state | “Get started” behavior |
 | :--- | :--- |
-| No session | Show **Create organization** form (owner account + org in one flow) |
-| Session, no org | Show **Create organization** (attach as owner) |
+| No session | Show **Create organization** form (owner account + org in one flow) when `signup-state` reports open; otherwise a "workspaces are set up with us" panel + **Sign in** (ADR 0013) |
+| Session, no org | Show **Create organization** (attach as owner) — same signup-state gate |
 | Session + org membership | Redirect to **org dashboard** (or org switcher later) |
 | “Sign in” / account found | Show **Login** page |
 
 “If not found present create; if found present login” is implemented as:
 
-- **Get started** = primary onboarding path (create org + first owner).  
+- **Get started** = primary onboarding path (create org + first owner) **when signup is open**; closed by default on a public host, where `provision-admin` mints the first owner (ADR 0013).  
 - **Sign in** = existing users.  
 - Login failure / unknown email offers link to **Get started**.
 
@@ -251,7 +252,7 @@ Inspired by HixNet:
 #### A. Homepage
 
 - Public marketing site (Next.js).  
-- CTAs: **Get started**, **Sign in**.
+- CTAs: **Request access** (label; href `/get-started`), **Sign in** (ADR 0013).
 
 #### B. Create organization form
 
@@ -422,7 +423,7 @@ Docker Compose **optional** for FR/WG/hub-agent; web+api may be bare metal or co
 
 | Rule | Detail |
 | :--- | :--- |
-| **No seed organization** | Migrations and deploy must **not** insert a lab/demo org, owner, site, router, or package. Empty tenant tables until first **Get started**. |
+| **No seed organization** | Migrations and deploy must **not** insert a lab/demo org, owner, site, router, or package. Empty tenant tables until the first provisioned tenant (`provision-admin`, or **Get started** when signup is open). |
 | **No seed admin org** | Remove/disable `SYNTROPY_SEED_ADMIN_*` path for production VPS (lab-only optional flag off by default). |
 | First successful signup | Creates the **only** production org for that deployment path we optimize first |
 | No multi-VPS scheduler | One host |
@@ -804,7 +805,7 @@ Dashboard
 | Route | Auth | Purpose |
 | :--- | :--- | :--- |
 | `/` | Public | Homepage (HixNet-like) |
-| `/get-started` | Public | Create organization form |
+| `/get-started` | Public | Create organization form when `SYNTROPY_ALLOW_SIGNUP=1`; request-access panel otherwise (ADR 0013) |
 | `/login` | Public | Login |
 | `/onboarding/provisioning` | Progress token / session | Wait UI |
 | `/admin` … | Owner/admin JWT | Control center |
@@ -832,7 +833,7 @@ SYNTROPY_RADIUS_ACCT_PORT=1813
 
 4. `syntropy-host-init`: create WG interface, generate hub keys, write public key to env.  
 5. Start compose/systemd stack; TLS via Caddy.  
-6. Open homepage → Get started → first org.
+6. `docker compose --profile tools run --rm provision-admin` → first org (Get started only when signup is open — ADR 0013).
 
 ---
 
@@ -854,7 +855,7 @@ SYNTROPY_RADIUS_ACCT_PORT=1813
 ## 14. Success criteria (MVP)
 
 1. Fresh VPS deploy has **zero** organizations (no seed).  
-2. Homepage → **Get started** creates the first org.  
+2. First org created by `provision-admin` on a locked host, or **Get started** when signup is open (ADR 0013).  
 3. Progress UI completes with **FreeRADIUS installed/running**, **WireGuard hub up**, **hub-agent healthy**.  
 4. `org_network_profiles.status=ready` with real endpoints + hub public key.  
 5. Owner lands in **dashboard** authenticated.  
@@ -924,7 +925,7 @@ When a second org or second region is needed, revive L2 containers + orchestrato
 
 **One VPS. No seed organization. Provisioning = real install + configure.**
 
-1. Owner opens **homepage** → **Get started**.  
+1. Owner opens **homepage** → **Get started** (locked host: ops runs **provision-admin** instead — ADR 0013).  
 2. Creates **their** organization (empty platform until then).  
 3. **UI waits** while the provisioner **installs and configures FreeRADIUS, WireGuard hub (with dashboard status via hub-agent), hub-agent, AAA SQL, secrets, firewall**.  
 4. Results are **recorded in Postgres** (`org_network_profiles`) for the router wizard.  
