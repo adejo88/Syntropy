@@ -58,8 +58,11 @@ func TestHotspotLoginHTMLNoJSUsesEscapedVars(t *testing.T) {
 	if !strings.Contains(html, `content="1;url=`) {
 		t.Fatal("unauthenticated splash meta refresh must send the CNA to Gate")
 	}
-	if strings.Contains(html, "$(if ") {
-		t.Fatal("login.html must not use $(if) — nested hotspot conditionals break CNA splash")
+	// One guard only. A login that already has a username and is shown this
+	// page again must not refresh back to Gate — that looped "session restored"
+	// with "connecting". Nested $(if) still breaks the CNA splash.
+	if strings.Count(html, "$(if ") != 1 || !strings.Contains(html, `$(if username == "")`) {
+		t.Fatal("login.html must guard the Gate refresh with a single username check")
 	}
 }
 
@@ -195,4 +198,3 @@ func TestNormalizePortalBase(t *testing.T) {
 		}
 	}
 }
-

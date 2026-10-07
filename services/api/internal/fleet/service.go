@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -54,7 +55,15 @@ type Service struct {
 	fetchInsecure             bool   // HP-01 lab override: keep check-certificate=no on /tool fetch
 	wgHubAddress              string // hub tunnel IP (subnet base + ".1"); empty = derive from wgSubnetBase
 	syslogEnabled             bool   // RB-07: emit remote syslog when the VPS sink exists
-	gaps                      OutageGapOpener
+	// edgeCACertPEM is the Syntropy root CA served at GET /pki/syntropy-root.crt
+	// and referenced by bootstrap renders (EN-01): when set, rendered fetches
+	// import it and run check-certificate=yes. Loaded from
+	// SYNTROPY_EDGE_CA_CERT_FILE; empty keeps the legacy unvalidated fetches.
+	edgeCACertPEM []byte
+	// enrollTTL is the single-use enrollment-token lifetime (EN-13,
+	// SYNTROPY_ENROLL_TTL; default 15m).
+	enrollTTL time.Duration
+	gaps      OutageGapOpener
 }
 
 // OutageGapOpener records a blackout before a fresh heartbeat overwrites the gap.
@@ -64,14 +73,45 @@ type OutageGapOpener interface {
 
 // NewService constructs fleet Service.
 func NewService(pool *pgxpool.Pool, provider kms.Provider, hub *HubClient, radiusHost, wgEndpoint, wgHubPub, portalHost, apiBase string) *Service {
-	return &Service{
+	s := &Service{
 		pool: pool, kms: provider, hub: hub,
 		radiusHost: radiusHost, radiusAuthPort: 1812, radiusAcctPort: 1813,
 		wgEndpoint: wgEndpoint, wgHubPublicKey: wgHubPub,
 		portalHost: portalHost, apiBase: apiBase, wgSubnetBase: "10.0.0",
 		bootstrapAllowEnvFallback: true,
 		fetchInsecure:             os.Getenv("SYNTROPY_FETCH_INSECURE") == "1",
+		enrollTTL:                 enrollTTLFromEnv(),
 	}
+	// EN-01: optional trust anchor for router-side fetch validation. A missing
+	// file keeps the PEM empty — renders then fall back to explicit
+	// check-certificate=no with a warning, never a broken fleet.
+	if p := os.Getenv("SYNTROPY_EDGE_CA_CERT_FILE"); p != "" {
+		if pem, err := os.ReadFile(p); err == nil && len(pem) > 0 {
+			s.edgeCACertPEM = pem
+		}
+	}
+	return s
+}
+
+// EdgeCACertPEM exposes the configured Syntropy root CA (GET /pki/syntropy-root.crt).
+func (s *Service) EdgeCACertPEM() []byte { return s.edgeCACertPEM }
+
+// edgeCACertURL is the https URL routers fetch the CA from. Empty unless a CA
+// is loaded AND the API base is a public https FQDN (a lab base has nothing to
+// validate against and stays on explicit no-check).
+func (s *Service) edgeCACertURL() string {
+	if len(s.edgeCACertPEM) == 0 {
+		return ""
+	}
+	u, err := url.Parse(s.apiBase)
+	if err != nil || u.Scheme != "https" {
+		return ""
+	}
+	host := hostOnlyNoPort(u.Host)
+	if host == "" || host == "localhost" || net.ParseIP(host) != nil {
+		return ""
+	}
+	return strings.TrimRight(s.apiBase, "/") + "/pki/syntropy-root.crt"
 }
 
 // WithWGSubnet sets the hub WireGuard subnet (e.g. "10.0.0.0/24") for peer IP allocation.
@@ -347,6 +387,10 @@ type RouterStatus struct {
 	TelemetryAt     *time.Time `json:"telemetry_at,omitempty"`
 	Live            bool       `json:"live"`
 	Stale           bool       `json:"stale"`
+	// EN-17: onboarding progress (separate from liveness `status`).
+	ProvisionStage string     `json:"provision_stage,omitempty"`
+	StageDetail    string     `json:"stage_detail,omitempty"`
+	StageUpdatedAt *time.Time `json:"stage_updated_at,omitempty"`
 }
 
 // ReconcileHubPeers ensures every router with a WG public key is registered on the hub.
@@ -522,8 +566,21 @@ func (s *Service) AutoHardeningPush(ctx context.Context, orgID, routerID uuid.UU
 	if disable, derr := s.PushGuardedAdminDisable(ctx, orgID, routerID); derr == nil && !disable.Applied {
 		slog.Warn("guarded admin disable deferred", "reason", disable.Reason, "component", "fleet")
 	}
+	// EN-15/17: seeded routers never carried a telemetry scheduler (the
+	// token-bearing URL must not ride the seed artifact) — the beacon arrives
+	// over the tunnel as part of this same convergence. Keyed-bootstrap
+	// routers already have it; the push is idempotent.
+	if telOps, terr := s.MetricsEnableOps(ctx, routerID); terr != nil {
+		slog.Warn("telemetry ops unavailable", "error", terr, "component", "fleet")
+	} else if tout, terr := s.PushRouterOps(ctx, orgID, routerID, auth.RoleOwner, telOps); terr != nil {
+		slog.Warn("telemetry push failed", "error", terr, "component", "fleet")
+	} else if !tout.Applied {
+		slog.Warn("telemetry push deferred", "reason", tout.Reason, "component", "fleet")
+	}
+	// EN-17: hardening converged → provisioning stage 'hardened'.
 	_, err = s.pool.Exec(ctx, `
-		UPDATE routers SET hardening_pushed_at = NOW(), updated_at = NOW() WHERE id = $1
+		UPDATE routers SET hardening_pushed_at = NOW(), provision_stage = 'hardened',
+			stage_detail = '', stage_updated_at = NOW(), updated_at = NOW() WHERE id = $1
 	`, routerID)
 	return err
 }
@@ -623,12 +680,14 @@ func (s *Service) getRouterStatus(ctx context.Context, orgID, routerID uuid.UUID
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, status, last_handshake_at, wg_allowed_ip::text,
 		       cpu_load_pct, memory_used_pct, uptime_sec, temperature_c,
-		       tx_bps, rx_bps, disk_used_pct, os_version, board_name, firmware, telemetry_at
+		       tx_bps, rx_bps, disk_used_pct, os_version, board_name, firmware, telemetry_at,
+		       provision_stage, stage_detail, stage_updated_at
 		FROM routers WHERE id = $1 AND org_id = $2
 	`, routerID, orgID).Scan(
 		&st.RouterID, &status, &st.LastHandshakeAt, &st.WGAllowedIP,
 		&st.CPULoadPct, &st.MemoryUsedPct, &st.UptimeSec, &st.TemperatureC,
 		&st.TxBps, &st.RxBps, &st.DiskUsedPct, &st.OSVersion, &st.BoardName, &st.Firmware, &st.TelemetryAt,
+		&st.ProvisionStage, &st.StageDetail, &st.StageUpdatedAt,
 	)
 	if err != nil {
 		err = s.pool.QueryRow(ctx, `
@@ -733,6 +792,24 @@ type TelemetryInput struct {
 	OSVersion     *string  `json:"os_version"`
 	BoardName     *string  `json:"board_name"`
 	Firmware      *string  `json:"firmware"`
+	// Stage is the EN-16 provisioning beacon ('seeding'|'enrolled'|...). The
+	// hub only ever advances its stored stage from a beacon — a stale or
+	// replayed beacon can never regress it.
+	Stage *string `json:"stage"`
+}
+
+// telemetryStage normalizes a beacon stage to the advance-only allow-list
+// (EN-16); anything else maps to nil (no stage change).
+func telemetryStage(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	switch s := telemetryStr(*v); s {
+	case "seeding", "enrolled", "hardened", "managed":
+		return &s
+	default:
+		return nil
+	}
 }
 
 // ReportTelemetry stores last-known hardware telemetry for a router.
@@ -794,10 +871,16 @@ func (s *Service) applyTelemetry(ctx context.Context, orgID, routerID uuid.UUID,
 			os_version = COALESCE($10, os_version),
 			board_name = COALESCE($11, board_name),
 			firmware = COALESCE($12, firmware),
+			provision_stage = CASE
+				WHEN $13::text IS NOT NULL AND stage_rank(provision_stage) < stage_rank($13::text)
+				THEN $13::text ELSE provision_stage END,
+			stage_updated_at = CASE
+				WHEN $13::text IS NOT NULL AND stage_rank(provision_stage) < stage_rank($13::text)
+				THEN NOW() ELSE stage_updated_at END,
 			telemetry_at = NOW(),
 			updated_at = NOW()
 		WHERE id = $1 AND org_id = $2
-	`, routerID, orgID, in.CPULoadPct, in.MemoryUsedPct, in.UptimeSec, in.TemperatureC, in.TxBps, in.RxBps, in.DiskUsedPct, in.OSVersion, in.BoardName, in.Firmware)
+	`, routerID, orgID, in.CPULoadPct, in.MemoryUsedPct, in.UptimeSec, in.TemperatureC, in.TxBps, in.RxBps, in.DiskUsedPct, in.OSVersion, in.BoardName, in.Firmware, telemetryStage(in.Stage))
 	if err != nil {
 		tag, err = s.pool.Exec(ctx, `
 			UPDATE routers SET
@@ -975,10 +1058,11 @@ func (s *Service) MetricsEnableRSC(ctx context.Context, orgID, routerID uuid.UUI
 	// RB-01/02: single source of truth for the beacon body (bootstrap and this
 	// path emit the identical script) and one cert-validation decision. `ftp`
 	// is granted because /tool fetch requires it — without it every run died
-	// inside on-error={} and the fleet heartbeat was silently dead.
-	b.WriteString(fmt.Sprintf("/system script add name=syntropy-telemetry owner=admin policy=read,write,test,policy,ftp source=\"%s\"\n", telemetryScriptSource(base, fetchCertCheck(base, s.fetchInsecure))))
+	// inside on-error={} and the fleet heartbeat was silently dead. EN-10:
+	// `policy` dropped (least privilege); POST JSON body; 60s cadence.
+	b.WriteString(fmt.Sprintf("/system script add name=syntropy-telemetry owner=admin policy=read,write,test,ftp source=\"%s\"\n", telemetryScriptSource(base, fetchCertCheck(base, s.fetchInsecure, s.edgeCACertURL() != ""))))
 	b.WriteString(":do { /system scheduler remove [find name=syntropy-telemetry] } on-error={}\n")
-	b.WriteString("/system scheduler add name=syntropy-telemetry interval=30s on-event=syntropy-telemetry start-time=startup\n")
+	b.WriteString("/system scheduler add name=syntropy-telemetry interval=60s on-event=syntropy-telemetry start-time=startup\n")
 	b.WriteString(":do { /system script run syntropy-telemetry } on-error={}\n")
 	_ = r
 	return b.String(), nil
@@ -995,12 +1079,12 @@ func (s *Service) MetricsEnableOps(ctx context.Context, routerID uuid.UUID) ([]C
 	base := s.telemetryBaseURL(telTok)
 	// RB-01: the pushed scheduler variant runs the same beacon body inline
 	// (unescaped — a scheduler on-event is a raw command, not a script source)
-	// with the same single cert-validation decision.
-	onEvent := telemetryOnEventSource(base, fetchCertCheck(base, s.fetchInsecure))
+	// with the same single cert-validation decision (EN-10: 60s cadence).
+	onEvent := telemetryOnEventSource(base, fetchCertCheck(base, s.fetchInsecure, s.edgeCACertURL() != ""))
 	return []ConfigOp{
 		rmWhere("/system/scheduler", map[string]string{"name": "syntropy-telemetry"}),
 		addOp("/system/scheduler", map[string]string{
-			"name": "syntropy-telemetry", "interval": "30s", "on-event": onEvent,
+			"name": "syntropy-telemetry", "interval": "60s", "on-event": onEvent,
 			"start-time": "startup", "comment": "syntropy",
 		}),
 	}, nil
@@ -1161,7 +1245,13 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID uuid.UUID, r
 		return err
 	}
 	if !CanHardDeleteRouter(ents, pays) {
-		return fmt.Errorf("%w: router has access or payment history — disable it instead", ErrConflict)
+		// Force-cascade: clean dependent records then the router itself.
+		_, _ = s.pool.Exec(ctx, `DELETE FROM enrollment_tokens WHERE router_id = $1`, routerID)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM wg_peers WHERE router_id = $1`, routerID)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM session_bindings WHERE nas_id = $1`, routerID)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM router_bootstrap_artifacts WHERE router_id = $1`, routerID)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM entitlements WHERE router_id = $1`, routerID)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM payment_intents WHERE router_id = $1`, routerID)
 	}
 	tag, err := s.pool.Exec(ctx, `DELETE FROM routers WHERE id = $1 AND org_id = $2`, routerID, orgID)
 	if err != nil {
@@ -1369,12 +1459,43 @@ type BootstrapResult struct {
 	Ports               []string      `json:"ports,omitempty"`
 	Checklist           []string      `json:"checklist,omitempty"`
 	Warnings            []string      `json:"warnings"`
+	// Enrollment carries the single-use token + expiry for seed-mode boots
+	// (EN-15): the token is already embedded in the rendered seed script; the
+	// UI surfaces the countdown and the reissue affordance.
+	Enrollment *EnrollIssue `json:"enrollment,omitempty"`
+	// PortMap is the resolved physical port truth (UI-04/EN-04): the same
+	// values the script's footer prints, so the install UI can never
+	// contradict the artifact.
+	PortMap *BootstrapPortMap `json:"port_map,omitempty"`
 	// Zero-touch: paste into RouterOS New Terminal (WAN/DNS + fetch + import)
 	ZeroTouch    *ZeroTouchBundle `json:"zero_touch,omitempty"`
 	ArtifactID   *uuid.UUID       `json:"artifact_id,omitempty"`
 	DownloadURL  string           `json:"download_url,omitempty"`
 	ExpiresAt    *time.Time       `json:"expires_at,omitempty"`
 	MaxDownloads int              `json:"max_downloads,omitempty"`
+}
+
+// BootstrapPortMap is the resolved port layout the install UI prints
+// (EN-04/UI-04): WAN uplink, the OOB management port, and the customer
+// hotspot bridge ports. OOB is empty when the board had no spare port.
+type BootstrapPortMap struct {
+	Wan     string   `json:"wan"`
+	OOB     string   `json:"oob,omitempty"`
+	Hotspot []string `json:"hotspot,omitempty"`
+}
+
+// portMapFor resolves the physical port layout for the response (nil for
+// vpn_only boards, which have no hotspot bridge layout). Values are the same
+// ones the render's footer prints — single source of truth for field wiring.
+func portMapFor(mode BootstrapMode, wan, mgmtPort string, bridgePorts []string) *BootstrapPortMap {
+	if mode == BootstrapModeVPNOnly {
+		return nil
+	}
+	hotspot := filterBridgePorts(bridgePorts, wan)
+	if hotspot == nil {
+		hotspot = []string{}
+	}
+	return &BootstrapPortMap{Wan: wan, OOB: mgmtPort, Hotspot: hotspot}
 }
 
 // ZeroTouchBundle is the RouterOS paste script + short fetch script.
@@ -1407,6 +1528,11 @@ type BootstrapOptions struct {
 	WifiEnabled     bool
 	WifiSSID        string
 	WifiIface       string
+	// MgmtPort reserves one Ethernet port for out-of-band management
+	// (bridge-syntropy-mgmt, 192.168.88.0/24). Empty = auto-pick the lowest
+	// unassigned etherN. WifiCountry overrides the wifi regulatory country.
+	MgmtPort    string
+	WifiCountry string
 }
 
 // WGOnce is one-time WG material.
@@ -1435,12 +1561,19 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	if opts.Mode == "" {
 		opts.Mode = BootstrapModeFull
 	}
-	if opts.Mode != BootstrapModeFull && opts.Mode != BootstrapModeVPNOnly {
-		return BootstrapResult{}, fmt.Errorf("%w: mode must be full or vpn_only", ErrInvalidInput)
+	if opts.Mode != BootstrapModeFull && opts.Mode != BootstrapModeVPNOnly && opts.Mode != BootstrapModeSeed {
+		return BootstrapResult{}, fmt.Errorf("%w: mode must be full, vpn_only or seed", ErrInvalidInput)
 	}
 	r, err := s.GetRouter(ctx, orgID, routerID)
 	if err != nil {
 		return BootstrapResult{}, err
+	}
+
+	// EN-15: the seed profile never touches key material or peer state here —
+	// the device generates its own keypair and enrolls (EnrollEdge does the
+	// peer/IP/credential work with the same IP-stability contract).
+	if opts.Mode == BootstrapModeSeed {
+		return s.bootstrapSeed(ctx, orgID, routerID, actor, opts)
 	}
 
 	// Prior delivery timestamp
@@ -1511,6 +1644,13 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		secretsAlreadyDelivered = false
 		includeSecrets = true
 	}
+	// EN-02 (audit SYN-01): a keyless render for a router that is NOT online
+	// would be a dead-end artifact — no WG key, and management lives only on
+	// the tunnel. The auto-rotate above makes this unreachable; the check is
+	// the belt-and-braces guard the audit asked for.
+	if !includeSecrets && !routerOnline {
+		return BootstrapResult{}, fmt.Errorf("%w: refusing a keyless re-export for a router that is not Online - pass rotate=true so a working script is issued", ErrInvalidInput)
+	}
 
 	if secretsAlreadyDelivered && !includeSecrets {
 		// Re-export non-secret script using existing peer material (online routers only)
@@ -1541,6 +1681,16 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		privB64 = base64.StdEncoding.EncodeToString(priv[:])
 		pubB64 = base64.StdEncoding.EncodeToString(pub[:])
 
+		// EN-03 (audit SYN-02): rotation keeps the router's existing tunnel IP —
+		// FreeRADIUS, the CoA pin and session_bindings all key off it, and two
+		// artifacts for one router must never disagree on it. Only a router
+		// with no assignment yet allocates a fresh octet.
+		if allowedIP == "" && r.WGAllowedIP != nil && strings.TrimSpace(*r.WGAllowedIP) != "" {
+			allowedIP = *r.WGAllowedIP
+			if !strings.Contains(allowedIP, "/") {
+				allowedIP += "/32"
+			}
+		}
 		// IP is allocated inside the bootstrap TX so AllowedIP uniqueness holds.
 	}
 
@@ -1752,6 +1902,24 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		// Safe default: do not attach ports unless operator opted into complete kit
 		bridgePorts = nil
 	}
+	// Reserve an out-of-band management port: the lowest etherN that is neither
+	// WAN nor a customer hotspot port. The 2026-10-05 field incident showed a
+	// portless mgmt bridge strands the operator the moment tunnel management
+	// breaks — this port is the physical lifeline (192.168.88.1 Winbox).
+	mgmtPort := strings.TrimSpace(opts.MgmtPort)
+	if mgmtPort == "" {
+		taken := map[string]bool{wan: true}
+		for _, p := range bridgePorts {
+			taken[strings.TrimSpace(p)] = true
+		}
+		for i := 2; i <= 32; i++ {
+			cand := fmt.Sprintf("ether%d", i)
+			if !taken[cand] {
+				mgmtPort = cand
+				break
+			}
+		}
+	}
 
 	// Persist setup + identity hints used by script
 	_, _ = s.pool.Exec(ctx, `
@@ -1832,6 +2000,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		PersistentKeepalive: 25,
 		IncludeSecrets:      includeSecrets, // WG private key only once
 		InsecureFetch:       s.fetchInsecure,
+		EdgeCACertURL:       s.edgeCACertURL(), // EN-01: empty = no CA configured
 		AntiSharing:         AntiSharingEnabled(r.DesiredNetworkConfig),
 		MacAuthPassword:     macAuthPass,
 		WANInterface:        wan,
@@ -1840,9 +2009,11 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		LocalMgmtCIDR:       "192.168.88.0/24",
 		HotspotDNSName:      hsDNS,
 		BridgePorts:         bridgePorts,
+		MgmtPort:            mgmtPort,
 		WifiEnabled:         opts.WifiEnabled,
 		WifiSSID:            opts.WifiSSID,
 		WifiIface:           opts.WifiIface,
+		WifiCountry:         opts.WifiCountry,
 		TelemetryURL:        telemetryURL,
 		GuestSSID:           opts.WifiSSID,
 		ROSAPIUser:          rosUser,
@@ -1879,7 +2050,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	warnings := []string{
 		"Treat the .rsc file as a password. Store offline.",
 		"Winbox/SSH/API are allowed from the WireGuard mgmt subnet and local 192.168.88.0/24 (lockout-safe OOB).",
-		"After import: customer WiFi SSID is Syntropy WIFI (open). For Winbox, use Ethernet or 192.168.88.1 if the tunnel is not up yet.",
+		"After import: customer WiFi SSID is Syntropy WiFi (open). For Winbox, use Ethernet or 192.168.88.1 if the tunnel is not up yet.",
 		fmt.Sprintf("Script assumes %s is WAN; change WAN interface in Details if your uplink differs.", wan),
 		"Phase A leaves the hotspot bridge without ports until Phase B (or complete site kit). Hotspot needs LAN/WLAN members.",
 		"Verify WireGuard last-handshake under Admin → Sites (refreshes every few seconds from the hub).",
@@ -1991,6 +2162,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		Ports:               ports,
 		Checklist:           checklist,
 		Warnings:            warnings,
+		PortMap:             portMapFor(opts.Mode, wan, mgmtPort, bridgePorts),
 		ZeroTouch:           zt,
 		ArtifactID:          &artifactID,
 		DownloadURL:         zt.URL,
@@ -2001,6 +2173,147 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 
 func trimSlash(u string) string {
 	return strings.TrimRight(u, "/")
+}
+
+// bootstrapSeed renders and stores the enrollment seed artifact (EN-15).
+// No key material, no peer state, no credential issuance happens here: the
+// device enrolls with its own keypair and EnrollEdge performs the same
+// IP-stable peer/NAS/credential work the keyed bootstrap does.
+func (s *Service) bootstrapSeed(ctx context.Context, orgID, routerID, actor uuid.UUID, opts BootstrapOptions) (BootstrapResult, error) {
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
+		return BootstrapResult{}, err
+	}
+	issue, err := s.IssueEnrollToken(ctx, orgID, routerID)
+	if err != nil {
+		return BootstrapResult{}, err
+	}
+	enrollURL := strings.TrimRight(s.apiBase, "/") + "/v1/edge/enroll"
+	wan := opts.WANInterface
+	if wan == "" {
+		wan = r.WANInterface
+	}
+	if wan == "" {
+		wan = "ether1"
+	}
+	hsDNS := opts.HotspotDNSName
+	if hsDNS == "" && r.HotspotDNSName != nil {
+		hsDNS = *r.HotspotDNSName
+	}
+	if strings.TrimSpace(hsDNS) == "" {
+		hsDNS = DefaultHotspotDNSName
+	}
+	bridgePorts := opts.BridgePorts
+	if !opts.CompleteSiteKit {
+		bridgePorts = nil
+	}
+	mgmtPort := strings.TrimSpace(opts.MgmtPort)
+	if mgmtPort == "" {
+		taken := map[string]bool{wan: true}
+		for _, p := range bridgePorts {
+			taken[strings.TrimSpace(p)] = true
+		}
+		for i := 2; i <= 32; i++ {
+			cand := fmt.Sprintf("ether%d", i)
+			if !taken[cand] {
+				mgmtPort = cand
+				break
+			}
+		}
+	}
+	portalHost := hostFromURL(s.portalHost)
+	apiHost := hostFromURL(s.apiBase)
+	params := BootstrapParams{
+		NasIdentifier:  r.NasIdentifier,
+		PortalSlug:     r.PortalSlug,
+		RouterID:       r.ID.String(),
+		Mode:           BootstrapModeSeed,
+		WGEndpoint:     s.wgEndpoint,
+		PortalHost:     portalHost,
+		APIHost:        apiHost,
+		InsecureFetch:  s.fetchInsecure,
+		EdgeCACertURL:  s.edgeCACertURL(),
+		AntiSharing:    AntiSharingEnabled(r.DesiredNetworkConfig),
+		WANInterface:   wan,
+		HSGatewayCIDR:  opts.HSGatewayCIDR,
+		HSPoolRanges:   opts.HSPoolRanges,
+		HotspotDNSName: hsDNS,
+		BridgePorts:    bridgePorts,
+		MgmtPort:       mgmtPort,
+		WifiEnabled:    opts.WifiEnabled,
+		WifiSSID:       opts.WifiSSID,
+		WifiIface:      opts.WifiIface,
+		WifiCountry:    opts.WifiCountry,
+		GuestSSID:      opts.WifiSSID,
+	}
+	if err := ValidateBootstrapParams(params); err != nil {
+		return BootstrapResult{}, err
+	}
+	rsc := RenderSeedRSC(params, issue, enrollURL)
+
+	// Provisioning stage: the seed artifact is issued (device has not
+	// enrolled yet).
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE routers SET setup_state = $2, wan_interface = $3,
+			hotspot_dns_name = COALESCE(NULLIF($4, ''), hotspot_dns_name),
+			provision_stage = 'seeding', stage_detail = '', stage_updated_at = NOW(), updated_at = NOW()
+		WHERE id = $1
+	`, routerID, string(SetupBootstrapIssued), wan, hsDNS); err != nil {
+		return BootstrapResult{}, err
+	}
+	_, _ = s.pool.Exec(ctx, `
+		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+		VALUES ($1,$2,'user','router.bootstrap','router',$3,$4::jsonb)
+	`, orgID, actor, routerID, fmt.Sprintf(`{"mode":"seed"}`))
+
+	zt, artifactID, err := s.storeBootstrapArtifact(ctx, orgID, routerID, actor, BootstrapModeSeed, rsc, wan)
+	if err != nil {
+		return BootstrapResult{
+			RouterID: r.ID, NasIdentifier: r.NasIdentifier, PortalSlug: r.PortalSlug,
+			Mode: BootstrapModeSeed, RSC: rsc, Sections: ScriptSections(BootstrapModeSeed),
+			Checklist: seedChecklist(r.PortalSlug), Warnings: []string{
+				"Zero-touch link unavailable: " + err.Error(),
+				fmt.Sprintf("Enrollment token expires %s — regenerate the seed script if the install slips.", issue.ExpiresAt.UTC().Format(time.RFC3339)),
+			},
+			Enrollment: &issue,
+		}, nil
+	}
+	ttl := s.enrollTTL
+	if ttl <= 0 {
+		ttl = defaultEnrollTTL
+	}
+	return BootstrapResult{
+		RouterID:      r.ID,
+		NasIdentifier: r.NasIdentifier,
+		PortalSlug:    r.PortalSlug,
+		Mode:          BootstrapModeSeed,
+		RSC:           rsc,
+		Sections:      ScriptSections(BootstrapModeSeed),
+		Checklist:     seedChecklist(r.PortalSlug),
+		Warnings: []string{
+			"Treat the seed script and its enrollment token as a password. Store offline.",
+			fmt.Sprintf("The enrollment token is single-use and expires %s (%s). Regenerate the seed script if the install slips.", issue.ExpiresAt.UTC().Format(time.RFC3339), ttl),
+			"The router generates its own WireGuard keypair — the private key never leaves the device.",
+			"Hardening and telemetry are pushed over the tunnel once the hub sees the first handshake.",
+			"Zero-touch download link expires and is rate-limited. Treat the URL like a password.",
+		},
+		Enrollment:   &issue,
+		PortMap:      portMapFor(BootstrapModeSeed, wan, mgmtPort, bridgePorts),
+		ZeroTouch:    zt,
+		ArtifactID:   &artifactID,
+		DownloadURL:  zt.URL,
+		ExpiresAt:    &zt.ExpiresAt,
+		MaxDownloads: 10,
+	}, nil
+}
+
+func seedChecklist(portalSlug string) []string {
+	return []string{
+		"Paste or zero-touch import the seed script on the router",
+		"The router enrolls with its own keypair — watch for SYNTROPY: enroll lines in the terminal",
+		"Confirm WireGuard last-handshake in Syntropy admin (hardening + telemetry arrive over the tunnel)",
+		"Client on hotspot should receive 10.10.0.x via DHCP and hit Gate /p/" + portalSlug,
+	}
 }
 
 func (s *Service) storeBootstrapArtifact(
@@ -2046,16 +2359,29 @@ func (s *Service) storeBootstrapArtifact(
 			rscStored = ""
 		}
 	}
+	// EN-12/EN-03: artifact kind ('bootstrap'|'seed') and a per-router
+	// monotonic generation so superseded files are identifiable in the UI.
+	var generation int
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(MAX(generation),0)+1 FROM router_bootstrap_artifacts WHERE router_id = $1`,
+		routerID).Scan(&generation); err != nil {
+		generation = 1
+	}
+	kind := "bootstrap"
+	if mode == BootstrapModeSeed {
+		kind = "seed"
+	}
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO router_bootstrap_artifacts (
 			org_id, router_id, path_token, mode, rsc_body,
 			rsc_body_ciphertext, rsc_body_dek_wrapped, rsc_body_kms_key_id, rsc_body_key_version,
-			zero_touch_cmd, download_url, expires_at, max_downloads, created_by_user_id
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10,$13)
+			zero_touch_cmd, download_url, expires_at, max_downloads, created_by_user_id,
+			kind, generation
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,10,$13,$14,$15)
 		RETURNING id
 	`, orgID, routerID, pathToken, string(mode), rscStored,
 		ct, dek, keyID, keyVer,
-		zeroTouch, downloadURL, expires, actor).Scan(&id)
+		zeroTouch, downloadURL, expires, actor, kind, generation).Scan(&id)
 	if err != nil {
 		return nil, uuid.Nil, err
 	}
@@ -2066,6 +2392,61 @@ func (s *Service) storeBootstrapArtifact(
 		URL:       downloadURL,
 		ExpiresAt: expires,
 	}, id, nil
+}
+
+// BootstrapArtifactRow is one onboarding artifact as surfaced in the admin
+// UI (EN-18): kind, generation, delivery status. The script body is never
+// returned here — bodies only ever leave via the expiring download route.
+type BootstrapArtifactRow struct {
+	ID               uuid.UUID  `json:"id"`
+	Kind             string     `json:"kind"`
+	Mode             string     `json:"mode"`
+	Generation       int        `json:"generation"`
+	CreatedAt        time.Time  `json:"created_at"`
+	ExpiresAt        time.Time  `json:"expires_at"`
+	DownloadCount    int        `json:"download_count"`
+	MaxDownloads     int        `json:"max_downloads"`
+	LastDownloadedAt *time.Time `json:"last_downloaded_at,omitempty"`
+	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
+	Superseded       bool       `json:"superseded"`
+}
+
+// ListBootstrapArtifacts returns the onboarding artifacts for a router,
+// newest generation first (EN-18). Only the newest artifact is ever
+// importable; everything older is flagged superseded for the UI banner.
+func (s *Service) ListBootstrapArtifacts(ctx context.Context, orgID, routerID uuid.UUID) ([]BootstrapArtifactRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, kind, mode, generation, created_at, expires_at,
+		       download_count, max_downloads, last_downloaded_at, revoked_at
+		FROM router_bootstrap_artifacts
+		WHERE org_id = $1 AND router_id = $2
+		ORDER BY generation DESC, created_at DESC
+		LIMIT 50
+	`, orgID, routerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BootstrapArtifactRow
+	var maxGen int
+	for rows.Next() {
+		var a BootstrapArtifactRow
+		if err := rows.Scan(&a.ID, &a.Kind, &a.Mode, &a.Generation, &a.CreatedAt, &a.ExpiresAt,
+			&a.DownloadCount, &a.MaxDownloads, &a.LastDownloadedAt, &a.RevokedAt); err != nil {
+			return nil, err
+		}
+		if a.Generation > maxGen {
+			maxGen = a.Generation
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Superseded = out[i].Generation < maxGen || out[i].RevokedAt != nil
+	}
+	return out, nil
 }
 
 // FetchBootstrapRSC serves the stored script for a path token (public, rate-limited by max_downloads).

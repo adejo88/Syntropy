@@ -15,6 +15,7 @@ import (
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/activation"
 	"github.com/salanium/syntropy/services/api/internal/agents"
 	"github.com/salanium/syntropy/services/api/internal/audit"
 	"github.com/salanium/syntropy/services/api/internal/auth"
@@ -39,6 +40,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/db"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+	"github.com/salanium/syntropy/services/api/internal/platformadmin"
 	"github.com/salanium/syntropy/services/api/internal/portal"
 	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiusops"
@@ -92,6 +94,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Activation codes use the same keyed-digest posture, platform-scoped.
+	actHasher, err := activation.New(cfg.KMSMasterKey)
+	if err != nil {
+		slog.Error("activation code hasher", "error", err)
+		os.Exit(1)
+	}
+
 	// Lab-only seed: skipped when email/password empty (production VPS: no seed org).
 	if cfg.SeedAdminEmail != "" && cfg.SeedAdminPassword != "" {
 		if err := seed.Admin(ctx, pool, kmsProvider, seed.AdminConfig{
@@ -111,6 +120,7 @@ func main() {
 		WithIssuerAudience(cfg.JWTIssuer, cfg.JWTAudience)
 	authSvc := auth.NewService(pool, tokenSvc)
 	orgSvc := orgs.NewService(pool, kmsProvider)
+
 	onboardSvc := onboard.NewService(pool, kmsProvider, orgSvc, authSvc, onboard.EdgeConfig{
 		PublicHost:      cfg.PublicHost,
 		WGEndpoint:      cfg.WGHubEndpoint,
@@ -124,6 +134,24 @@ func main() {
 		RequireComplete: cfg.ProvisionStrict, // only fail signup if platform edge env incomplete
 	})
 	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup)
+
+	// Platform admin seed (SYNTROPY_PLATFORM_ADMIN_EMAIL): provisions the
+	// account through the full onboarding pipeline (org + owner + network
+	// profile + provision job) with a discard password, and logs a one-time
+	// setup URL. No-op when the env is unset or the account is already set up.
+	// Runs after onboardSvc is built because it provisions through it.
+	if err := platformadmin.Seed(ctx, pool, onboardSvc, platformadmin.SeedConfig{
+		Email:         cfg.PlatformAdminEmail,
+		OrgName:       cfg.PlatformAdminOrgName,
+		DisplayName:   cfg.PlatformAdminDisplayName,
+		PublicAppBase: cfg.PublicAppBase,
+	}); err != nil {
+		slog.Error("platform admin seed", "error", err)
+		os.Exit(1)
+	}
+	activationSvc := activation.NewService(pool, actHasher, onboardSvc)
+	activationH := activation.NewHandler(activationSvc)
+	platformAdminH := platformadmin.NewHandler(pool)
 	credSvc := credentials.NewService(pool, kmsProvider, cfg.PublicAPIBase)
 	hubClient := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
 	fleetSvc := fleet.NewService(pool, kmsProvider, hubClient, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).
@@ -359,22 +387,48 @@ func main() {
 
 		// Zero-touch bootstrap: router fetches .rsc by unguessable path token (no JWT)
 		r.Get("/bootstrap/{token}/rsc", fleetH.FetchBootstrapRSC)
+		// Router trust anchor for fetch validation (EN-01; TOFU on first import)
+		r.Get("/pki/syntropy-root.crt", fleetH.EdgeCACert)
 		// Phase-B network config script download (public path token)
 		r.Get("/network-config/{token}/rsc", fleetH.FetchNetworkConfigRSC)
 		// Router edge telemetry (path token; GET query from MikroTik /tool fetch)
 		r.Get("/edge/telemetry/{token}", fleetH.EdgeTelemetry)
 		r.Post("/edge/telemetry/{token}", fleetH.EdgeTelemetry)
+		// Enrollment (EN-14): seed script exchanges a single-use token for its
+		// per-router config. Rate-limited per source; every rejection is generic.
+		enrollRL := ratelimit.New(30, time.Minute)
+		r.Post("/edge/enroll", func(w http.ResponseWriter, req *http.Request) {
+			if !enrollRL.Allow("enroll:" + req.RemoteAddr) {
+				httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+				return
+			}
+			fleetH.EdgeEnroll(w, req)
+		})
 
-		// Public org onboarding (Get started → provision job). Mounted only when
-		// SYNTROPY_ALLOW_SIGNUP allows it; closed means unmounted, so a locked
-		// deployment answers 404 rather than advertising a refusing endpoint.
+		// One-time platform-admin password setup (token comes from the api
+		// startup log; public but single-use and rate-limited).
+		r.Post("/platform/admin/setup", platformAdminH.CompleteSetup)
+
+		// Tenant activation codes: on a locked host this is THE onboarding
+		// path, so validate/redeem mount regardless of SYNTROPY_ALLOW_SIGNUP.
+		// Redeem consumes a single-use code before running CreateOrganization.
+		r.Post("/activation/validate", activationH.Validate)
+		r.Post("/activation/redeem", activationH.Redeem)
+
+		// Public org onboarding (Get started → provision job). The create route
+		// mounts only when SYNTROPY_ALLOW_SIGNUP allows it; closed means
+		// unmounted, so a locked deployment answers 404 rather than advertising
+		// a refusing endpoint.
 		r.Get("/onboarding/signup-state", onboardH.SignupState)
 		if onboardH.SignupEnabled() {
 			r.Post("/onboarding/organizations", onboardH.CreateOrganization)
-			r.Get("/onboarding/jobs/{jobId}", onboardH.GetJob)
-			r.Post("/onboarding/jobs/{jobId}/retry", onboardH.RetryJob)
-			r.Post("/onboarding/jobs/{jobId}/complete", onboardH.Complete)
 		}
+		// Job poll/retry/complete are capability-token gated
+		// (X-Onboarding-Token), so they are safe to expose whenever tenants are
+		// created — including activation-code redemption on locked hosts.
+		r.Get("/onboarding/jobs/{jobId}", onboardH.GetJob)
+		r.Post("/onboarding/jobs/{jobId}/retry", onboardH.RetryJob)
+		r.Post("/onboarding/jobs/{jobId}/complete", onboardH.Complete)
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Authenticate(tokenSvc))
@@ -418,9 +472,15 @@ func main() {
 			r.Delete("/routers/{routerId}", fleetH.DeleteRouter)
 			r.Post("/routers/{routerId}/bootstrap", fleetH.Bootstrap)
 			r.Get("/routers/{routerId}/hardening-rsc", fleetH.HardeningPackScript)
+			// EN-18: onboarding artifact metadata (kind/generation/superseded).
+			r.Get("/routers/{routerId}/bootstrap-artifacts", fleetH.ListBootstrapArtifacts)
 			r.Post("/routers/{routerId}/hardening-rsc", fleetH.HardeningPackScript)
 			r.Get("/routers/{routerId}/devices", fleetH.ListDevices)
 			r.Post("/routers/{routerId}/devices", fleetH.RegisterDevice)
+			r.Get("/routers/{routerId}/access-points", fleetH.ListAccessPoints)
+			r.Post("/routers/{routerId}/access-points", fleetH.AddAccessPoint)
+			r.Post("/routers/{routerId}/access-points/{apId}/bypass", fleetH.RetryAccessPointBypass)
+			r.Delete("/routers/{routerId}/access-points/{apId}", fleetH.RemoveAccessPoint)
 			r.Delete("/devices/{deviceId}", fleetH.RevokeDevice)
 			r.Get("/routers/{routerId}/status", fleetH.GetRouterStatus)
 			r.Get("/routers/{routerId}/metrics-enable-rsc", fleetH.MetricsEnableScript)
@@ -477,6 +537,15 @@ func main() {
 			r.Delete("/expenses/{expenseId}", reportH.VoidExpense)
 			r.Get("/reports/pnl", reportH.PnL)
 			r.Get("/reports/revenue", reportH.Revenue)
+
+			// Platform-only surfaces (users.is_platform_admin via the plat
+			// claim): mint/list/void tenant activation codes.
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.RequirePlatformAdmin())
+				r.Post("/activation/codes", activationH.Mint)
+				r.Get("/activation/codes", activationH.List)
+				r.Post("/activation/codes/{codeId}/void", activationH.Void)
+			})
 		})
 	})
 

@@ -79,6 +79,26 @@ func RequireRoles(roles ...auth.Role) func(http.Handler) http.Handler {
 	}
 }
 
+// RequirePlatformAdmin allows only member tokens whose plat claim is set. The
+// claim is minted only from users.is_platform_admin, so a stolen org-owner
+// token carries no platform authority; tokens predating the claim fail closed.
+func RequirePlatformAdmin() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, ok := Principal(r.Context())
+			if !ok {
+				httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+				return
+			}
+			if c.Typ != "member" || !c.Plat {
+				httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Platform admin required")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // Principal returns member claims if present.
 func Principal(ctx context.Context) (*auth.Claims, bool) {
 	c, ok := ctx.Value(principalKey).(*auth.Claims)

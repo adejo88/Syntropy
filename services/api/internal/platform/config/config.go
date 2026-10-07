@@ -71,6 +71,15 @@ type Config struct {
 	SeedAdminOrgName     string
 	SeedAdminDisplayName string
 
+	// Platform admin seed (optional; email only — empty = no seed). The account
+	// is created without a usable password; a one-time setup URL is logged at
+	// startup and the operator picks the password through it. No credential
+	// lives in the environment, so this is safe where SYNTROPY_SEED_ADMIN_* is
+	// not (ApplyProductionPolicy leaves it alone).
+	PlatformAdminEmail       string
+	PlatformAdminOrgName     string
+	PlatformAdminDisplayName string
+
 	// Env is lab | staging | production (optional; public hosts also imply prod).
 	Env string
 }
@@ -199,6 +208,10 @@ func Load() (Config, error) {
 	cfg.SeedAdminPassword = os.Getenv("SYNTROPY_SEED_ADMIN_PASSWORD")
 	cfg.SeedAdminOrgName = getenv("SYNTROPY_SEED_ADMIN_ORG", "Lab WISP")
 	cfg.SeedAdminDisplayName = getenv("SYNTROPY_SEED_ADMIN_NAME", "Lab Admin")
+
+	cfg.PlatformAdminEmail = strings.TrimSpace(strings.ToLower(os.Getenv("SYNTROPY_PLATFORM_ADMIN_EMAIL")))
+	cfg.PlatformAdminOrgName = getenv("SYNTROPY_PLATFORM_ADMIN_ORG", "Platform")
+	cfg.PlatformAdminDisplayName = getenv("SYNTROPY_PLATFORM_ADMIN_NAME", "Platform Admin")
 
 	if err := ApplyProductionPolicy(&cfg); err != nil {
 		return Config{}, err

@@ -53,11 +53,242 @@ tags:
   - name: Vouchers
   - name: Expenses
   - name: Reports
+  - name: Onboarding
+  - name: Activation
+  - name: Platform
 
 security:
   - bearerAuth: []
 
 paths:
+  /platform/admin/setup:
+    post:
+      tags: [Platform]
+      operationId: completePlatformAdminSetup
+      summary: Set the platform admin password with a one-time setup token
+      description: |
+        The deployment seeder creates the platform admin without a usable
+        password and logs a single-use setup URL at startup. This endpoint
+        consumes the token and sets the operator's password. Wrong, expired and
+        already-used tokens return the same error. Rate limited per IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token:
+                  type: string
+                password:
+                  type: string
+                  minLength: 10
+      responses:
+        "200":
+          description: Password set; the setup link is now dead
+        "400":
+          description: Invalid/expired/used token, or password under 10 characters
+        "429":
+          description: Too many attempts from this IP
+
+  /activation/validate:
+    post:
+      tags: [Activation]
+      operationId: validateActivationCode
+      summary: Check a tenant activation code without consuming it
+      description: >
+        Confirms a code is live and returns its note and expiry. Invalid,
+        expired, redeemed and voided codes return one generic error so the
+        endpoint is not an enumeration oracle.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  example: SYA-ABCDE-FGHIJ-KLMNP-QRSTU
+      responses:
+        "200":
+          description: Code is live
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code_hint:
+                    type: string
+                  note:
+                    type: string
+                  expires_at:
+                    type: string
+                    format: date-time
+        "400":
+          description: Code is not valid, expired, or already used
+        "429":
+          description: Too many attempts from this IP
+
+  /activation/redeem:
+    post:
+      tags: [Activation]
+      operationId: redeemActivationCode
+      summary: Consume an activation code and create the tenant
+      description: |
+        Single-use: the code flips to 'claimed' atomically, then the same
+        onboarding pipeline as the closed signup form runs (org + owner + first
+        site + sealed RADIUS secret + provision job). On org-creation failure
+        the claim is released and the code stays redeemable. The response
+        mirrors POST /onboarding/organizations and feeds
+        /onboarding/provisioning. Rate limited per IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, org_name, email, password]
+              properties:
+                code:
+                  type: string
+                org_name:
+                  type: string
+                owner_name:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                phone:
+                  type: string
+                password:
+                  type: string
+                  minLength: 10
+                country:
+                  type: string
+                currency:
+                  type: string
+                first_site_name:
+                  type: string
+      responses:
+        "201":
+          description: Tenant created; poll the provisioning job with the token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: string
+                    format: uuid
+                  complete_token:
+                    type: string
+                  org_id:
+                    type: string
+                    format: uuid
+                  org_name:
+                    type: string
+                  email:
+                    type: string
+        "400":
+          description: Invalid code or payload
+        "409":
+          description: Email or organization already exists
+        "429":
+          description: Too many attempts from this IP
+
+  /activation/codes:
+    get:
+      tags: [Activation]
+      operationId: listActivationCodes
+      summary: List activation codes (platform admin)
+      description: >
+        Returns masked hints only — full codes are shown once, in the mint
+        response. Most recent 200.
+      responses:
+        "200":
+          description: Code list
+        "403":
+          description: Not a platform admin
+    post:
+      tags: [Activation]
+      operationId: mintActivationCodes
+      summary: Mint single-use tenant activation codes (platform admin)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                count:
+                  type: integer
+                  minimum: 1
+                  maximum: 50
+                  default: 1
+                expires_in_days:
+                  type: integer
+                  minimum: 1
+                  maximum: 365
+                  default: 30
+                note:
+                  type: string
+                  maxLength: 200
+      responses:
+        "201":
+          description: Minted codes (the only time full codes are returned)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  codes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        code:
+                          type: string
+                        expires_at:
+                          type: string
+                          format: date-time
+        "400":
+          description: Arguments out of range
+        "403":
+          description: Not a platform admin
+
+  /activation/codes/{codeId}/void:
+    post:
+      tags: [Activation]
+      operationId: voidActivationCode
+      summary: Void an unused activation code (platform admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: codeId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Code voided
+        "403":
+          description: Not a platform admin
+        "409":
+          description: Code was not in the unused state
+
   /healthz:
     get:
       tags: [System]
@@ -1253,6 +1484,62 @@ paths:
                 service_type: hotspot
                 provision_status: pending
                 hotspot_login: null
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /v1/portal/voucher/redeem:
+    post:
+      tags: [Portal]
+      operationId: portalRedeemVoucherAlias
+      summary: Redeem voucher code (canonical path)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, router_slug]
+              properties:
+                code:
+                  type: string
+                  example: JSTF-AB12-CD34-EF56
+                router_slug:
+                  type: string
+                  example: lab-gate
+                mac_address:
+                  type: string
+            example:
+              code: JSTF-AB12-CD34-EF56
+              router_slug: lab-gate
+      responses:
+        "200":
+          description: Session created or queued for provision
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entitlement_id:
+                    type: string
+                    format: uuid
+                  service_type:
+                    $ref: "#/components/schemas/ServiceType"
+                  provision_status:
+                    $ref: "#/components/schemas/ProvisionStatus"
+                  hotspot_login:
+                    oneOf:
+                      - $ref: "#/components/schemas/HotspotLogin"
+                      - type: "null"
+                example:
+                  entitlement_id: 550e8400-e29b-41d4-a716-446655440062
+                  service_type: hotspot
+                  provision_status: pending
+                  hotspot_login: null
         "404":
           $ref: "#/components/responses/NotFound"
         "422":

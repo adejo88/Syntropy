@@ -52,19 +52,24 @@ func WriteSingleDeviceEnforcement(b *strings.Builder, hotspotBridge string, enab
 	fmt.Fprintf(b, ":do { /ip firewall filter add chain=forward action=drop packet-mark=syntropy-tether%s comment=syntropy-tether-drop } on-error={}\n", disabled)
 	b.WriteString(":do { /ip firewall filter move [find comment=syntropy-tether-drop] 0 } on-error={}\n")
 
+	// EN-07 (audit SYN-09): the IPv6 tether rules were dead code — the v6
+	// forward chain is drop-all, so no v6 transit exists to mark. Keep only the
+	// scoped cleanup so boards provisioned by older renders lose the stale
+	// rules on re-bootstrap.
 	b.WriteString(":do { [:parse \"/ipv6 firewall mangle remove [find comment~\\\"syntropy-tether-\\\"]\"] } on-error={}\n")
 	b.WriteString(":do { [:parse \"/ipv6 firewall filter remove [find comment~\\\"syntropy-tether-\\\"]\"] } on-error={}\n")
-	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall mangle add chain=postrouting out-interface=%s action=change-hop-limit new-hop-limit=set:1 passthrough=yes%s comment=syntropy-tether6-hl1\"] } on-error={}\n", hotspotBridge, disabled)
-	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall mangle add chain=forward in-interface=%s action=mark-packet new-packet-mark=syntropy-tether6 passthrough=no hop-limit=equal:63%s comment=syntropy-tether6-hl63\"] } on-error={}\n", hotspotBridge, disabled)
-	fmt.Fprintf(b, ":do { [:parse \"/ipv6 firewall filter add chain=forward action=drop packet-mark=syntropy-tether6%s comment=syntropy-tether6-drop\"] } on-error={}\n", disabled)
 
 	// HP-15 / MT-04: radiuswriter sends Mikrotik-Group=syntropy-1dev for the
 	// default tier (shared_users < 1 ⇒ 1). Before MT-04 a bare `set` was the only
 	// 1dev statement, and a set is a silent no-op on a fresh board — the named
 	// group never existed while `default` stayed at shared-users=unlimited.
 	// add converges a fresh board, set re-tunes an already-provisioned one.
+	// EN-09 (audit SYN-11): the factory `default` profile is deliberately
+	// RESTRICTIVE (shared-users=1) — if RADIUS ever fails to return a
+	// MikroTik-Group, the fallback is fail-closed (one device), and the
+	// syntropy-Ndev profiles are the explicit widening path.
 	b.WriteString(":do { /ip hotspot user profile add name=syntropy-1dev shared-users=1 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}\n")
 	b.WriteString(":do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=1 keepalive-timeout=none status-autorefresh=none } on-error={}\n")
-	b.WriteString(":do { /ip hotspot user profile set [find name=default] shared-users=unlimited } on-error={}\n")
+	b.WriteString(":do { /ip hotspot user profile set [find name=default] shared-users=1 } on-error={}\n")
 	b.WriteString(":do { /ip hotspot set [find name=hs-syntropy] addresses-per-mac=1 } on-error={}\n")
 }

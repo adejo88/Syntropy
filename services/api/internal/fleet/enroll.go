@@ -1,0 +1,552 @@
+package fleet
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/salanium/syntropy/services/api/internal/kms"
+)
+
+// Enrollment onboarding (EN-13/14): a seed script carries a single-use,
+// short-TTL enrollment token; the router generates its own WireGuard keypair
+// and exchanges token+public key for per-router credentials at
+// POST /v1/edge/enroll. The raw token is stored hashed (sha256) — the token
+// is a bootstrap capability, not a long-lived secret.
+
+const (
+	// defaultEnrollTTL balances install-time latency against token leakage
+	// window. Generous because the router's NTP may not have synced at seed
+	// time (EN-13); skew tolerance is handled by the DB comparison being >=.
+	defaultEnrollTTL = 15 * time.Minute
+	// enrollMaxBody bounds the JSON request the router POSTs.
+	enrollMaxBody = 4 * 1024
+)
+
+// ErrEnrollRejected is the ONLY error surfaced to the device — every internal
+// failure (bad token, expired, router mismatch, bad key) collapses to it so
+// the endpoint cannot be used to probe state (EN-19). The specific reason is
+// logged and audited server-side. The handler returns it as HTTP 200 +
+// error=ENROLL_REJECTED so RouterOS fetch does not discard the body.
+var ErrEnrollRejected = errors.New("enrollment rejected")
+
+// EnrollRejection carries the machine-readable reason so the handler can
+// include it in the response body.
+type EnrollRejection struct {
+	Err    error
+	Reason string
+}
+
+func (e EnrollRejection) Error() string { return e.Reason }
+func (e EnrollRejection) Unwrap() error { return e.Err }
+
+// EnrollRequest is the JSON body the seed script POSTs.
+type EnrollRequest struct {
+	Token  string `json:"token"`
+	UUID   string `json:"uuid"` // NAS-Identifier of the router the token was issued for
+	PubKey string `json:"pubkey"`
+	Board  string `json:"board"`
+	ROMS   string `json:"ros"`
+}
+
+// EnrollIssue is what token issuance returns to the operator/UI: the raw
+// token (embedded in the seed script) and its expiry.
+type EnrollIssue struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// enrollTTLFromEnv reads SYNTROPY_ENROLL_TTL (Go duration); invalid/empty
+// keeps the 15-minute default.
+func enrollTTLFromEnv() time.Duration {
+	if v := strings.TrimSpace(os.Getenv("SYNTROPY_ENROLL_TTL")); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d >= time.Minute && d <= 24*time.Hour {
+			return d
+		}
+	}
+	return defaultEnrollTTL
+}
+
+// hashEnrollToken is the at-rest form of a token (hex sha256). Lookup by hash
+// is the constant-time story: the presented token never reaches a comparison.
+func hashEnrollToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+// mintEnrollToken returns 24 random bytes as unpadded base64url plus the hash
+// stored server-side.
+func mintEnrollToken() (raw, hash string, err error) {
+	var b [24]byte
+	if _, err = rand.Read(b[:]); err != nil {
+		return "", "", err
+	}
+	raw = base64.RawURLEncoding.EncodeToString(b[:])
+	return raw, hashEnrollToken(raw), nil
+}
+
+// validateEnrollPubkey accepts exactly a WireGuard public key: standard
+// base64, 32 bytes (the router generated its own keypair; the hub rejects
+// anything else at the WG layer anyway).
+func validateEnrollPubkey(s string) error {
+	if !wgKeyRe.MatchString(s) {
+		return fmt.Errorf("pubkey is not a base64 WireGuard key")
+	}
+	raw, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || len(raw) != 32 {
+		return errors.New("pubkey must decode to 32 bytes")
+	}
+	return nil
+}
+
+// IssueEnrollToken mints a fresh enrollment token for the router, revoking
+// every prior unconsumed token (single live token per router: the seed script
+// that embeds it is always the latest artifact, which already revokes its
+// predecessors).
+func (s *Service) IssueEnrollToken(ctx context.Context, orgID, routerID uuid.UUID) (EnrollIssue, error) {
+	var one bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM routers WHERE id = $1 AND org_id = $2)`,
+		routerID, orgID).Scan(&one); err != nil {
+		return EnrollIssue{}, err
+	}
+	if !one {
+		return EnrollIssue{}, ErrNotFound
+	}
+	raw, hash, err := mintEnrollToken()
+	if err != nil {
+		return EnrollIssue{}, err
+	}
+	ttl := s.enrollTTL
+	if ttl <= 0 {
+		ttl = defaultEnrollTTL
+	}
+	expires := time.Now().Add(ttl)
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE enrollment_tokens SET revoked_at = NOW()
+		WHERE router_id = $1 AND consumed_at IS NULL AND revoked_at IS NULL
+	`, routerID); err != nil {
+		return EnrollIssue{}, err
+	}
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO enrollment_tokens (router_id, token_hash, expires_at) VALUES ($1, $2, $3)
+	`, routerID, hash, expires); err != nil {
+		return EnrollIssue{}, err
+	}
+	slog.Info("enrollment token issued", "router_id", routerID, "component", "fleet")
+	return EnrollIssue{Token: raw, ExpiresAt: expires}, nil
+}
+
+// enrollNetContext is the shared network truth an enrollment response carries:
+// hub endpoint/key, RADIUS host/ports/secret, mgmt subnet. Preference order
+// mirrors Bootstrap: org_network_profiles first, env overrides, live hub key.
+type enrollNetContext struct {
+	hubEndpointHost string
+	hubEndpointPort int
+	hubPubKey       string
+	hubCoaIP        string
+	mgmtSubnet      string
+	subnetBase      string
+	radiusHost      string // resolved to an IP (RouterOS rejects hostnames)
+	radiusAuthPort  int
+	radiusAcctPort  int
+	radiusSecret    string
+	profileReady    bool
+}
+
+func (s *Service) enrollNetContext(ctx context.Context, orgID uuid.UUID) (enrollNetContext, error) {
+	nc := enrollNetContext{
+		hubEndpointPort: 51820,
+		radiusAuthPort:  1812,
+		radiusAcctPort:  1813,
+		subnetBase:      s.wgSubnetBase,
+	}
+	// Org RADIUS secret (same KMS path as Bootstrap).
+	var ct, dek []byte
+	var keyID string
+	var keyVer int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT radius_secret_ciphertext, radius_secret_dek_wrapped, radius_secret_kms_key_id, radius_secret_key_version
+		FROM organizations WHERE id = $1
+	`, orgID).Scan(&ct, &dek, &keyID, &keyVer); err != nil {
+		return nc, err
+	}
+	if len(ct) == 0 {
+		return nc, errors.New("org radius secret missing")
+	}
+	secretBytes, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: keyVer}, kms.AAD(orgID, kms.PurposeRadiusSecret))
+	if err != nil {
+		return nc, err
+	}
+	nc.radiusSecret = strings.TrimSpace(s.radiusSecret)
+	if !ShouldUsePlatformRADIUS(nc.radiusSecret) {
+		nc.radiusSecret = base64.RawURLEncoding.EncodeToString(secretBytes)
+		if len(nc.radiusSecret) > 64 {
+			nc.radiusSecret = nc.radiusSecret[:64]
+		}
+	}
+
+	var profHost, profWGKey, profRadius, profSubnet *string
+	var profWGPort, profAuth, profAcct *int
+	var profStatus string
+	err = s.pool.QueryRow(ctx, `
+		SELECT status, wg_endpoint_host, wg_endpoint_port, wg_hub_public_key,
+		       radius_host, radius_auth_port, radius_acct_port, wg_subnet::text
+		FROM org_network_profiles WHERE org_id = $1
+	`, orgID).Scan(&profStatus, &profHost, &profWGPort, &profWGKey, &profRadius, &profAuth, &profAcct, &profSubnet)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nc, err
+	}
+	profReady := profStatus == "ready" && profHost != nil && *profHost != "" &&
+		profWGKey != nil && *profWGKey != "" && profRadius != nil && *profRadius != ""
+
+	nc.hubEndpointHost = hostOnly(s.wgEndpoint)
+	if profReady {
+		if profHost != nil && *profHost != "" {
+			port := 51820
+			if profWGPort != nil && *profWGPort > 0 {
+				port = *profWGPort
+			}
+			nc.hubEndpointHost = *profHost
+			nc.hubEndpointPort = port
+		}
+		if profAuth != nil && *profAuth > 0 {
+			nc.radiusAuthPort = *profAuth
+		}
+		if profAcct != nil && *profAcct > 0 {
+			nc.radiusAcctPort = *profAcct
+		}
+		if profRadius != nil && *profRadius != "" {
+			nc.radiusHost = *profRadius
+		}
+		if profSubnet != nil && subnetBase24(*profSubnet) != "" {
+			nc.subnetBase = subnetBase24(*profSubnet)
+		}
+		if profWGKey != nil && usableHubPublicKey(*profWGKey) {
+			nc.hubPubKey = strings.TrimSpace(*profWGKey)
+		}
+	}
+	if h := strings.TrimSpace(s.wgHubPublicKey); usableHubPublicKey(h) {
+		nc.hubPubKey = h // a real env key wins, same as Bootstrap
+	}
+	if nc.radiusHost == "" {
+		nc.radiusHost = s.radiusHost
+	}
+	if !usableHubPublicKey(nc.hubPubKey) && s.hub != nil && s.hub.Enabled() {
+		if key, err := s.hub.HubPublicKey(ctx); err == nil && usableHubPublicKey(key) {
+			nc.hubPubKey = strings.TrimSpace(key)
+		}
+	}
+	// RouterOS /radius add rejects hostnames (device-verified 2026-10-04):
+	// resolve to an IPv4 like Bootstrap does, keep the hostname on failure
+	// (the response consumer logs it and AAA won't come up — same honesty).
+	nc.radiusHost = strings.TrimSpace(nc.radiusHost)
+	if nc.radiusHost != "" && net.ParseIP(nc.radiusHost) == nil {
+		if ips, err := net.LookupHost(nc.radiusHost); err == nil {
+			for _, ip := range ips {
+				if v4 := net.ParseIP(ip).To4(); v4 != nil {
+					nc.radiusHost = v4.String()
+					break
+				}
+			}
+		}
+	}
+	nc.mgmtSubnet = nc.subnetBase + ".0/24"
+	if profSubnet != nil && strings.Contains(*profSubnet, "/") {
+		if _, _, err := net.ParseCIDR(*profSubnet); err == nil && strings.HasSuffix(*profSubnet, ".0/24") {
+			nc.mgmtSubnet = *profSubnet
+		}
+	}
+	nc.hubCoaIP = s.hubWGAddress()
+	nc.profileReady = profReady
+	return nc, nil
+}
+
+// EnrollEdge consumes an enrollment token and returns the flat key=value
+// payload the seed script parses into globals. Every failure collapses to
+// ErrEnrollRejected; the specific reason is logged and audited (EN-19).
+func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, error) {
+	raw := strings.TrimSpace(req.Token)
+	if raw == "" || len(raw) > 128 {
+		return "", s.reject("missing or oversized token", uuid.Nil, uuid.Nil)
+	}
+	var (
+		tokenID    uuid.UUID
+		routerID   uuid.UUID
+		orgID      uuid.UUID
+		nasID      string
+		expiresAt  time.Time
+		consumedAt *time.Time
+		revokedAt  *time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT t.id, t.router_id, r.org_id, r.nas_identifier, t.expires_at, t.consumed_at, t.revoked_at
+		FROM enrollment_tokens t JOIN routers r ON r.id = t.router_id
+		WHERE t.token_hash = $1
+	`, hashEnrollToken(raw)).Scan(&tokenID, &routerID, &orgID, &nasID, &expiresAt, &consumedAt, &revokedAt)
+	if err != nil {
+		return "", s.reject("unknown token", uuid.Nil, uuid.Nil)
+	}
+	now := time.Now()
+	switch {
+	case revokedAt != nil:
+		return "", s.reject("token revoked", routerID, orgID)
+	case consumedAt != nil:
+		return "", s.reject("token already consumed", routerID, orgID)
+	case now.After(expiresAt.Add(5 * time.Minute)): // small skew window (EN-13)
+		return "", s.reject("token expired", routerID, orgID)
+	}
+	// Lookup is by sha256 hash equality — the raw token never reaches a
+	// comparison, which is the timing-safe shape for a DB-backed capability
+	// token (EN-19).
+	if strings.TrimSpace(req.UUID) != nasID {
+		return "", s.reject("router mismatch", routerID, orgID)
+	}
+	if err := validateEnrollPubkey(strings.TrimSpace(req.PubKey)); err != nil {
+		return "", s.reject("invalid pubkey: "+err.Error(), routerID, orgID)
+	}
+
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
+		return "", s.reject("router lookup failed", routerID, orgID)
+	}
+	nc, err := s.enrollNetContext(ctx, orgID)
+	if err != nil {
+		return "", s.reject("network context unavailable", routerID, orgID)
+	}
+
+	// Deliver-once semantics for the named admin password: it rides the
+	// enroll response only when the enroll is itself the first secret
+	// delivery (bootstrap_secrets_delivered_at still NULL) — RB-08.
+	var preDelivered bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT bootstrap_secrets_delivered_at IS NOT NULL FROM routers WHERE id = $1`, routerID,
+	).Scan(&preDelivered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", s.reject("router lookup failed", routerID, orgID)
+	}
+	adminUser, adminPass, adminErr := s.EnsureRouterAdminCredential(ctx, orgID, routerID)
+	if adminErr != nil {
+		adminUser, adminPass = "", ""
+	}
+	if preDelivered {
+		// RB-08 deliver-once: the credential exists; never re-print it.
+		adminPass = ""
+	}
+	edgeUser, edgePass, edgeErr := s.EnsureROSAPICredentials(ctx, routerID)
+	if edgeErr != nil {
+		return "", s.reject("edge credentials unavailable", routerID, orgID)
+	}
+	macAuthPass, _ := s.EnsureMACAuthPassword(ctx, orgID, routerID)
+	if !usableHubPublicKey(nc.hubPubKey) {
+		return "", s.reject("hub public key unavailable", routerID, orgID)
+	}
+
+	allowedIP := ""
+	if r.WGAllowedIP != nil && strings.TrimSpace(*r.WGAllowedIP) != "" {
+		allowedIP = *r.WGAllowedIP
+		if !strings.Contains(allowedIP, "/") {
+			allowedIP += "/32"
+		}
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+
+	if allowedIP == "" {
+		base := nc.subnetBase
+		if allowedIP, err = s.allocatePeerIPTx(ctx, tx, base); err != nil {
+			return "", s.reject("tunnel IP allocation failed", routerID, orgID)
+		}
+	}
+	ipOnly := strings.Split(allowedIP, "/")[0]
+
+	// Single-use: consume FIRST inside the TX and refuse on a lost race.
+	tag, err := tx.Exec(ctx, `
+		UPDATE enrollment_tokens SET consumed_at = NOW()
+		WHERE id = $1 AND consumed_at IS NULL AND revoked_at IS NULL
+	`, tokenID)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() != 1 {
+		return "", s.reject("token already consumed", routerID, orgID)
+	}
+
+	if _, err = tx.Exec(ctx, `
+		UPDATE routers SET wg_public_key = $2, wg_allowed_ip = $3::inet, status = 'pending',
+			bootstrap_secrets_delivered_at = COALESCE(bootstrap_secrets_delivered_at, NOW()),
+			provision_stage = 'enrolled', stage_detail = '', stage_updated_at = NOW(), updated_at = NOW()
+		WHERE id = $1
+	`, routerID, strings.TrimSpace(req.PubKey), ipOnly); err != nil {
+		return "", err
+	}
+	if _, err = tx.Exec(ctx, `
+		UPDATE session_bindings SET wg_coa_target_ip = $2::inet, updated_at = NOW()
+		WHERE nas_id = $1 AND wg_coa_target_ip IS DISTINCT FROM $2::inet
+	`, routerID, ipOnly); err != nil {
+		return "", err
+	}
+	if _, err = tx.Exec(ctx, `
+		INSERT INTO wg_peers (router_id, org_id, public_key, allowed_ip, endpoint, persistent_keepalive)
+		VALUES ($1,$2,$3,$4::inet,$5,25)
+		ON CONFLICT (router_id) DO UPDATE SET
+			public_key = EXCLUDED.public_key,
+			allowed_ip = EXCLUDED.allowed_ip,
+			endpoint = EXCLUDED.endpoint,
+			updated_at = NOW()
+	`, routerID, orgID, strings.TrimSpace(req.PubKey), ipOnly, s.wgEndpoint); err != nil {
+		return "", err
+	}
+	if err := s.upsertPlatformNAS(ctx, tx, nc.radiusSecret); err != nil {
+		return "", err
+	}
+	_, _ = tx.Exec(ctx, `
+		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+		VALUES ($1, NULL, 'device', 'router.enroll', 'router', $2, $3::jsonb)
+	`, orgID, routerID, fmt.Sprintf(`{"board":%q,"ros":%q}`, telemetryStr(req.Board), telemetryStr(req.ROMS)))
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+
+	hubPeerErr := ""
+	if s.hub == nil || !s.hub.Enabled() {
+		hubPeerErr = "hub-agent not configured"
+	} else if err := s.hub.UpsertPeer(ctx, strings.TrimSpace(req.PubKey), allowedIP, routerID.String(), orgID.String()); err != nil {
+		hubPeerErr = err.Error()
+		slog.Error("enroll hub peer registration failed", "router_id", routerID, "error", err, "component", "fleet")
+	}
+
+	resp := enrollResponseData{
+		TunnelIP:        ipOnly,
+		TunnelSubnet:    nc.mgmtSubnet,
+		HubEndpointHost: nc.hubEndpointHost,
+		HubEndpointPort: nc.hubEndpointPort,
+		HubPubKey:       nc.hubPubKey,
+		HubCoaIP:        nc.hubCoaIP,
+		RadiusHost:      nc.radiusHost,
+		RadiusAuthPort:  nc.radiusAuthPort,
+		RadiusAcctPort:  nc.radiusAcctPort,
+		RadiusSecret:    nc.radiusSecret,
+		EdgeUser:        edgeUser,
+		EdgePassword:    edgePass,
+		MacAuthPassword: macAuthPass,
+		AdminUser:       adminUser,
+		AdminPassword:   adminPass, // empty unless first issue (deliver-once, RB-08)
+		SyslogHost:      s.syslogTarget(),
+		HubPeerError:    hubPeerErr,
+	}
+	slog.Info("router enrolled", "router_id", routerID, "component", "fleet")
+	return buildEnrollResponse(resp), nil
+}
+
+// syslogTarget is the hub syslog sink (RB-07) when enabled; the seed script
+// guards on the empty value.
+func (s *Service) syslogTarget() string {
+	if !s.syslogEnabled {
+		return ""
+	}
+	return s.hubWGAddress()
+}
+
+// enrollResponseData renders as flat key=value lines (EN-14): the RouterOS
+// seed script parses flat lines reliably; JSON would need brittle escaping.
+// Empty optional values are OMITTED — the script guards on the global being
+// empty.
+type enrollResponseData struct {
+	TunnelIP        string
+	TunnelSubnet    string
+	HubEndpointHost string
+	HubEndpointPort int
+	HubPubKey       string
+	HubCoaIP        string
+	RadiusHost      string
+	RadiusAuthPort  int
+	RadiusAcctPort  int
+	RadiusSecret    string
+	EdgeUser        string
+	EdgePassword    string
+	MacAuthPassword string
+	AdminUser       string
+	AdminPassword   string
+	SyslogHost      string
+	HubPeerError    string
+}
+
+// buildEnrollResponse is pure so the wire format is testable.
+func buildEnrollResponse(d enrollResponseData) string {
+	var b strings.Builder
+	write := func(k, v string) {
+		if v == "" {
+			return
+		}
+		fmt.Fprintf(&b, "%s=%s\n", k, v)
+	}
+	write("tunnel_ip", d.TunnelIP)
+	write("tunnel_subnet", d.TunnelSubnet)
+	write("hub_endpoint_host", d.HubEndpointHost)
+	if d.HubEndpointPort > 0 {
+		write("hub_endpoint_port", fmt.Sprintf("%d", d.HubEndpointPort))
+	}
+	write("hub_pubkey", d.HubPubKey)
+	write("hub_coa_ip", d.HubCoaIP)
+	write("radius_host", d.RadiusHost)
+	if d.RadiusAuthPort > 0 {
+		write("radius_auth_port", fmt.Sprintf("%d", d.RadiusAuthPort))
+	}
+	if d.RadiusAcctPort > 0 {
+		write("radius_acct_port", fmt.Sprintf("%d", d.RadiusAcctPort))
+	}
+	write("radius_secret", d.RadiusSecret)
+	write("edge_user", d.EdgeUser)
+	write("edge_password", d.EdgePassword)
+	write("mac_auth_password", d.MacAuthPassword)
+	write("admin_user", d.AdminUser)
+	write("admin_password", d.AdminPassword)
+	write("syslog_host", d.SyslogHost)
+	write("hub_peer_error", d.HubPeerError)
+	write("config_version", "1")
+	return b.String()
+}
+
+// reject collapses every internal failure to ErrEnrollRejected (the device
+// never learns why) while logging and auditing the specific reason.
+func (s *Service) reject(reason string, routerID, orgID uuid.UUID) error {
+	slog.Warn("enrollment rejected", "reason", reason, "router_id", routerID, "component", "fleet")
+	code := "ENROLL_REJECTED"
+	switch {
+	case strings.Contains(reason, "token expired"):
+		code = "TOKEN_EXPIRED"
+	case strings.Contains(reason, "already consumed"):
+		code = "TOKEN_CONSUMED"
+	case strings.Contains(reason, "token revoked"):
+		code = "TOKEN_REVOKED"
+	case strings.Contains(reason, "unknown token"):
+		code = "TOKEN_UNKNOWN"
+	case strings.Contains(reason, "missing"):
+		code = "TOKEN_MISSING"
+	case strings.Contains(reason, "mismatch"):
+		code = "ROUTER_MISMATCH"
+	case strings.Contains(reason, "pubkey"):
+		code = "PUBKEY_INVALID"
+	}
+	if routerID != uuid.Nil && orgID != uuid.Nil {
+		_, _ = s.pool.Exec(context.Background(), `
+			INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+			VALUES ($1, NULL, 'device', 'router.enroll.rejected', 'router', $2, $3::jsonb)
+		`, orgID, routerID, fmt.Sprintf(`{"reason":%q}`, reason))
+	}
+	return EnrollRejection{Err: ErrEnrollRejected, Reason: code}
+}

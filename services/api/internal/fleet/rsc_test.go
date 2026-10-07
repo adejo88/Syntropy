@@ -100,6 +100,7 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		"hotspot/connect.html",
 		"/ip dhcp-client",
 		"address=10.10.0.1/24",
+		"arp=proxy-arp comment=syntropy-hotspot",
 		"name=hs-pool",
 		"name=hs-dhcp",
 		"action=masquerade",
@@ -173,12 +174,16 @@ func TestRenderRSCKeepsEthernetManagement(t *testing.T) {
 		APIHost:        "api.syntropy.io",
 	})
 
-	// HP-13: side-channel management planes locked down; OOB fallback intact
+	// HP-13: side-channel management planes locked to the MGMT list (WG tunnel
+	// + OOB bridge) — invisible to guests/WAN, still reachable by the operator.
+	// Global `none` field-verified as a lockout amplifier (2026-10-05).
 	for _, want := range []string{
 		"/ip ssh set strong-crypto=yes",
-		"/tool mac-server set allowed-interface-list=none",
-		"/tool mac-server mac-winbox set allowed-interface-list=none",
-		"/ip neighbor discovery-settings set discover-interface-list=none",
+		"/tool mac-server set allowed-interface-list=MGMT",
+		"/tool mac-server mac-winbox set allowed-interface-list=MGMT",
+		"/ip neighbor discovery-settings set discover-interface-list=MGMT",
+		"/interface list add name=MGMT comment=syntropy-mgmt-list",
+		"/interface list member add list=MGMT interface=wg-syntropy",
 		"/tool bandwidth-server set enabled=no",
 		"/ip cloud set ddns-enabled=auto update-time=no",
 		"protocol=icmpv6 comment=syntropy-v6-icmp",
@@ -304,12 +309,15 @@ func TestRenderRSCHardeningBaseline(t *testing.T) {
 		t.Fatal("forward block must be scoped to the hotspot bridge and wg-syntropy")
 	}
 
-	// RB-07: WAN bogon drops precede the established/related accepts so a
-	// spoofed source cannot ride an established-state pass.
+	// RB-07 (revised 2026-10-05): bogon drops come after the management/service
+	// ACCEPTS (fail-safe ordering — a partial apply must never strand mgmt) but
+	// before the WAN-new drops and the terminal input drop. A spoofed source
+	// cannot ride an established-state pass without knowing a real peer tuple,
+	// and the accept-first order is what keeps field routers reachable.
 	bogon := strings.Index(rsc, "comment=syntropy-drop-wan-fwd-bogon")
 	fwdEst2 := strings.Index(rsc, "comment=syntropy-fwd-est")
-	if bogon < 0 || fwdEst2 < 0 || bogon > fwdEst2 {
-		t.Fatal("WAN bogon forward drop must precede the established/related accept")
+	if bogon < 0 || fwdEst2 < 0 || bogon < fwdEst2 {
+		t.Fatal("WAN bogon forward drop must follow the accepts but precede the WAN-new drops")
 	}
 	// RB-07: MikroTik checklist remainder present.
 	for _, want := range []string{
@@ -559,9 +567,17 @@ func TestRenderRSCWifiEnabledEmitsRadioOnce(t *testing.T) {
 		count int
 	}{
 		{"security-profiles add name=syntropy-guest-open", 1},
-		{"configuration add name=syntropy-guest-cfg", 1},
+		// ax configuration first; the minimal fallback is emitted only when
+		// that object is still missing.
+		{"mode=ap channel.band=2ghz-ax", 1},
+		{"datapath.bridge=", 0},
+		// wifi package requires mode=ap; ap-bridge is legacy-wireless-only and
+		// is a hard syntax error on /interface wifi (device-verified 2026-10-06).
+		{"mode=ap-bridge ssid=\"Syntropy WIFI\" country=\"Nigeria\" security=syntropy-guest-open", 0},
 		{"/ip hotspot user profile add name=syntropy-5dev", 1},
-		{"bridge=bridge-syntropy-hs interface=wlan1 comment=syntropy-hs-port", 1},
+		{"name=\"wlan1\"", 1},
+		{"name=\"wifi1\"", 1},
+		{"interface=$synRadio comment=syntropy-hs-port", 2},
 	} {
 		if n := strings.Count(rsc, want.token); n != want.count {
 			t.Errorf("%q appears %d times, want %d", want.token, n, want.count)
@@ -579,50 +595,108 @@ func TestRenderRSCWifiEnabledEmitsRadioOnce(t *testing.T) {
 	}
 }
 
-// RB-02/13: the telemetry script policy grants ftp (fetch needs it) and the
-// payload carries cpu+mem+disk plus RouterOS identity, on the shared body.
+// RB-02/13 + EN-10: the telemetry script policy grants ftp (fetch needs it)
+// without the blanket `policy` grant, POSTs a compact JSON payload (not a GET
+// query — board names contain "+" which URL-decoding corrupts) at a 60s
+// cadence, on the shared body.
 func TestRenderRSCTelemetryScriptPolicyAndPayload(t *testing.T) {
 	rsc := RenderRSC(fullModeParams())
-	if !strings.Contains(rsc, "name=syntropy-telemetry owner=admin policy=read,write,test,policy,ftp") {
+	if !strings.Contains(rsc, "name=syntropy-telemetry owner=admin policy=read,write,test,ftp") {
 		t.Fatal("telemetry script must grant the ftp policy or /tool fetch fails silently (RB-02)")
 	}
-	for _, want := range []string{"&disk=", "&ver=", "&board=", "&fw="} {
+	if strings.Contains(rsc, "policy=read,write,test,policy,ftp") {
+		t.Fatal("EN-10: telemetry script must not carry the blanket `policy` grant")
+	}
+	if !strings.Contains(rsc, "interval=60s on-event=syntropy-telemetry") {
+		t.Fatal("EN-10: beacon cadence must be 60s")
+	}
+	// In the stored source the fetch arguments carry script-source escapes.
+	if !strings.Contains(rsc, `http-method=post http-data=\$payload http-header-field=\"Content-Type: application/json\"`) {
+		t.Fatal("EN-10: beacon must POST its JSON payload")
+	}
+	for _, want := range []string{"cpu_load_pct", "memory_used_pct", "disk_used_pct", "os_version", "board_name", "firmware"} {
 		if !strings.Contains(rsc, want) {
-			t.Errorf("telemetry payload missing %q (RB-13)", want)
+			t.Errorf("telemetry JSON payload missing %q (RB-13/EN-10)", want)
 		}
 	}
 }
 
-// RB-01: one cert-validation decision across emitters — public FQDN fails
-// closed, raw-IP/localhost and the lab flag keep the legacy no-check.
+// RB-01 + EN-01: one cert-validation decision across emitters. RouterOS ships
+// no root CA store, so `yes` requires the render to import the Syntropy CA
+// first (caTrusted); without it the fallback is an explicit no — never the
+// unqualified "" that silently meant no while claiming a decision.
 func TestFetchCertCheckSingleDecision(t *testing.T) {
 	cases := []struct {
 		url      string
 		insecure bool
+		ca       bool
 		want     string
 	}{
-		{"https://gate.syntropy.io/x", false, ""},
-		{"https://102.92.22.55/x", false, " check-certificate=no"},
-		{"https://localhost/x", false, " check-certificate=no"},
-		{"https://gate.syntropy.io/x", true, " check-certificate=no"},
-		{"http://gate.syntropy.io/x", false, ""},
+		{"https://gate.syntropy.io/x", false, true, " check-certificate=yes"},
+		{"https://gate.syntropy.io/x", false, false, " check-certificate=no"},
+		{"https://102.92.22.55/x", false, true, " check-certificate=no"},
+		{"https://102.92.22.55/x", false, false, " check-certificate=no"},
+		{"https://localhost/x", false, true, " check-certificate=no"},
+		{"https://gate.syntropy.io/x", true, true, " check-certificate=no"},
+		{"http://gate.syntropy.io/x", false, true, ""},
 	}
 	for _, c := range cases {
-		if got := fetchCertCheck(c.url, c.insecure); got != c.want {
-			t.Errorf("fetchCertCheck(%q,%v)=%q want %q", c.url, c.insecure, got, c.want)
+		if got := fetchCertCheck(c.url, c.insecure, c.ca); got != c.want {
+			t.Errorf("fetchCertCheck(%q,%v,%v)=%q want %q", c.url, c.insecure, c.ca, got, c.want)
 		}
 	}
-	// The unescaped on-event twin must not carry script-source escaping.
+	// The unescaped on-event twin must not carry script-source escaping:
+	// plain (unescaped) RouterOS quotes prove it is raw; `$` must never be
+	// backslash-escaped; the JSON quotes are the body's own.
 	raw := telemetryOnEventSource("https://gate/x", "")
-	if strings.Contains(raw, `\$`) || strings.Contains(raw, `\"`) {
+	if strings.Contains(raw, `\$`) {
 		t.Fatal("on-event source must be raw RouterOS, not script-source escaped")
+	}
+	if !strings.Contains(raw, `[:find $ver " "]`) {
+		t.Fatal("on-event source must carry unescaped plain RouterOS quotes")
 	}
 	if !strings.Contains(raw, "free-hdd-space") {
 		t.Fatal("on-event source must carry the shared payload")
 	}
+	// EN-01: when the CA is configured the render imports it BEFORE any
+	// validated fetch and every FQDN fetch validates against it.
+	p := fullModeParams()
+	p.EdgeCACertURL = "https://api.syntropy.io/pki/syntropy-root.crt"
+	p.TelemetryURL = "https://gate.syntropy.io/v1/edge/telemetry/tokentest"
+	rsc := RenderRSC(p)
+	for _, want := range []string{
+		`/tool fetch url="https://api.syntropy.io/pki/syntropy-root.crt" mode=https check-certificate=no dst-path="syntropy-root.crt"`,
+		"/certificate import file-name=syntropy-root.crt name=syntropy-ca",
+	} {
+		if !strings.Contains(rsc, want) {
+			t.Errorf("EN-01 CA import missing %q", want)
+		}
+	}
+	caIdx := strings.Index(rsc, "syntropy-root.crt")
+	htmlIdx := strings.Index(rsc, `dst-path="hotspot/login.html"`)
+	if caIdx < 0 || htmlIdx < 0 || caIdx > htmlIdx {
+		t.Fatal("EN-01: the CA import must precede the first validated fetch")
+	}
+	if !strings.Contains(rsc, `mode=https dst-path="hotspot/login.html" check-certificate=yes`) {
+		t.Fatal("EN-01: portal template fetch must validate against the imported CA")
+	}
+	// Without the CA the fetches stay explicit no and the render never claims
+	// validation it cannot perform.
+	p2 := fullModeParams()
+	p2.TelemetryURL = "https://gate.syntropy.io/v1/edge/telemetry/tokentest"
+	rsc2 := RenderRSC(p2)
+	if strings.Contains(rsc2, "check-certificate=yes") {
+		t.Fatal("EN-01: check-certificate=yes must not render without a configured CA")
+	}
+	if !strings.Contains(rsc2, `mode=https dst-path="hotspot/login.html" check-certificate=no`) {
+		t.Fatal("EN-01: fallback must be an explicit check-certificate=no")
+	}
 }
 
-// RB-08: the named admin credential renders only when both halves are set.
+// RB-08 + EN-06: the named admin credential renders only when both halves are
+// set; the factory-admin disable is OOB-gated — it renders only when an OOB
+// mgmt port is part of the render, and the runtime `synMgmtPortOK` flag gates
+// it again on the actual attach succeeding.
 func TestRenderRSCAdminUserSection(t *testing.T) {
 	p := fullModeParams()
 	rsc := RenderRSC(p)
@@ -639,8 +713,30 @@ func TestRenderRSCAdminUserSection(t *testing.T) {
 			t.Errorf("RB-08 admin section missing %q", want)
 		}
 	}
+	// No OOB port in this render → no disable branch at all (EN-06 double guard).
 	if strings.Contains(rsc, "name=admin] disabled=yes") {
-		t.Fatal("bootstrap must NEVER disable the factory admin (RB-08 is pack-only)")
+		t.Fatal("EN-06: factory-admin disable must not render without an OOB mgmt port")
+	}
+	if !strings.Contains(rsc, "factory `admin` is left enabled") {
+		t.Fatal("EN-06: the no-OOB path must state that admin stays for RB-06")
+	}
+	// With the OOB port the disable renders, gated on the runtime flag, and
+	// strictly after the synops credential is created.
+	p.MgmtPort = "ether2"
+	rsc = RenderRSC(p)
+	if !strings.Contains(rsc, `:set synMgmtPortOK true`) {
+		t.Fatal("EN-06: mgmt port attach must set synMgmtPortOK")
+	}
+	if !strings.Contains(rsc, `/user set [find name="admin"] disabled=yes`) {
+		t.Fatal("EN-06: OOB-confirmed render must disable the factory admin")
+	}
+	if !strings.Contains(rsc, ":if ($synMgmtPortOK && [:len [/user find name=synops-abcd1234]] > 0)") {
+		t.Fatal("EN-06: disable must be gated on the named admin existing")
+	}
+	synopsIdx := strings.Index(rsc, `group=full comment=syntropy-admin`)
+	disableIdx := strings.Index(rsc, `/user set [find name="admin"] disabled=yes`)
+	if synopsIdx < 0 || disableIdx < 0 || synopsIdx > disableIdx {
+		t.Fatal("EN-06: synops creation must precede the factory-admin disable")
 	}
 }
 
@@ -691,7 +787,8 @@ func TestFetchImportCommandsImportGuard(t *testing.T) {
 
 // MT-04 / M8: radiuswriter names a Mikrotik-Group profile per tier. Every name
 // it can ever emit must exist as a hotspot user profile in the bootstrap, or
-// the router silently falls back to `default` (shared-users=unlimited).
+// the router silently falls back to `default` — which since EN-09 is
+// shared-users=1 (fail closed: one device), never a free-for-all.
 func TestBootstrapProfilesCoverEveryRADIUSGroup(t *testing.T) {
 	rsc := RenderRSC(fullModeParams())
 	tiers := map[int]bool{}
@@ -822,4 +919,161 @@ func TestRenderRSCGoldenFiles(t *testing.T) {
 // goldens are deterministic.
 func normalizeGolden(rsc string) string {
 	return regexp.MustCompile(`generated-at=[^\n]*`).ReplaceAllString(rsc, "generated-at=NORMALIZED")
+}
+
+// EN-02 (audit SYN-01/02): a re-export for an already-managed router must NOT
+// tear down and re-add the WG interface — re-adding it without the private key
+// (never stored) orphans the tunnel. Keyless renders skip the WG section.
+func TestRenderRSCKeylessReexportSkipsWireGuard(t *testing.T) {
+	p := fullModeParams()
+	p.IncludeSecrets = false
+	p.WGPrivateKey = ""
+	rsc := RenderRSC(p)
+	for _, banned := range []string{
+		"/interface wireguard remove",
+		"/interface wireguard add listen-port",
+		"private-key=\"PRIV\"",
+		"CRITICAL: private-key omitted",
+	} {
+		if strings.Contains(rsc, banned) {
+			t.Errorf("keyless re-export must not touch WireGuard: found %q", banned)
+		}
+	}
+	for _, want := range []string{
+		"WireGuard section skipped",
+		"Use Rotate keys to re-issue key material",
+		// the non-secret body still applies
+		"/ip hotspot profile add name=syntropy-profile use-radius=yes",
+		"syntropy-input-final-drop",
+	} {
+		if !strings.Contains(rsc, want) {
+			t.Errorf("keyless re-export missing %q", want)
+		}
+	}
+}
+
+// EN-11 (audit SYN-14): the rollback timer is armed BEFORE the firewall
+// rebuild and disarmed only at the end of a completed import.
+func TestRenderRSCRollbackArmedAndDisarmed(t *testing.T) {
+	rsc := RenderRSC(fullModeParams())
+	armIdx := strings.Index(rsc, "/system scheduler add name=syntropy-rollback interval=90s")
+	dropIdx := strings.Index(rsc, "syntropy-input-final-drop")
+	disarmIdx := strings.Index(rsc, "rollback timer disarmed")
+	if armIdx < 0 || dropIdx < 0 || disarmIdx < 0 {
+		t.Fatalf("rollback lifecycle missing: armed=%d finalDrop=%d disarmed=%d", armIdx, dropIdx, disarmIdx)
+	}
+	if !(armIdx < dropIdx && dropIdx < disarmIdx) {
+		t.Fatal("rollback must be armed before the firewall and disarmed after it completes")
+	}
+	if !strings.Contains(rsc, `on-event=":log error \"SYNTROPY: ROLLBACK fired`) {
+		t.Fatal("rollback on-event must log loudly when it fires")
+	}
+}
+
+// EN-08 (audit C-M4): DoQ rides UDP 853 — the TCP DoT reject never sees it.
+func TestRenderRSCDoQBlocked(t *testing.T) {
+	rsc := RenderRSC(fullModeParams())
+	// fwAdd repeats the rule text inside its on-error log message, so each of
+	// the two rules (input + forward) appears twice in the render.
+	if n := strings.Count(rsc, "protocol=udp dst-port=853"); n != 4 {
+		t.Fatalf("expected input+forward UDP 853 drops (x2 via fwAdd log echo), found %d", n)
+	}
+}
+
+// EN-04 (audit SYN-08): the install footer is generated from the same
+// parameters as the bridge-port section — it can never tell installers to
+// plug APs into the OOB mgmt port again.
+func TestRenderRSCFooterPortTruth(t *testing.T) {
+	p := fullModeParams()
+	p.BridgePorts = []string{"ether3", "ether4"}
+	p.MgmtPort = "ether2"
+	rsc := RenderRSC(p)
+	for _, want := range []string{
+		"#    - AP/customer uplinks plug into: ether3, ether4 (members of hotspot bridge bridge-syntropy-hs)",
+		"#    - ether2 is OOB management (192.168.88.1) - NEVER a customer/AP port",
+		"#   1) Customer LAN/AP uplinks: ether3, ether4 attach to bridge bridge-syntropy-hs automatically",
+	} {
+		if !strings.Contains(rsc, want) {
+			t.Errorf("footer missing %q", want)
+		}
+	}
+	if strings.Contains(rsc, "Uplink Ethernet") || strings.Contains(rsc, "or ether3–10") {
+		t.Fatal("EN-04: the static (and wrong) uplink boilerplate must be gone")
+	}
+	// No explicit list: every ether except WAN (ether1) and OOB (ether2) is attached.
+	p2 := fullModeParams()
+	p2.MgmtPort = "ether2"
+	rsc2 := RenderRSC(p2)
+	for _, port := range []string{"ether3", "ether4", "ether5", "ether6", "ether7", "ether8", "sfp1"} {
+		if !strings.Contains(rsc2, "interface="+port+" comment=syntropy-hs-port") {
+			t.Errorf("portless render must attach %s to the hotspot", port)
+		}
+	}
+	if strings.Contains(rsc2, "interface=ether1 comment=syntropy-hs-port") || strings.Contains(rsc2, "interface=ether2 comment=syntropy-hs-port") {
+		t.Fatal("WAN and OOB ports must not join the hotspot bridge")
+	}
+}
+
+// EN-05 (audit SYN-06): option 114 attaches via the documented option-set
+// mechanism (ROS 7.13+) with the legacy form as a logged fallback — a silent
+// `on-error={}` may never be the only failure signal again.
+func TestRenderRSCCapportOptionSet(t *testing.T) {
+	rsc := RenderRSC(fullModeParams())
+	for _, want := range []string{
+		"/ip dhcp-server option sets add name=syn-capport-set options=syn-capport",
+		"dhcp-option-set=syn-capport-set",
+		"dhcp-option-114=syn-capport",
+		"SYNTROPY: RFC 8910 option-set attach failed",
+		"SYNTROPY: dhcp option sets unavailable (ROS < 7.13?)",
+	} {
+		if !strings.Contains(rsc, want) {
+			t.Errorf("capport option-set emit missing %q", want)
+		}
+	}
+	// The clear path must release the network reference before removing the set.
+	clearIdx := strings.Index(rsc, `dhcp-option-set=""`)
+	setsRmIdx := strings.Index(rsc, "/ip dhcp-server option sets remove")
+	if clearIdx < 0 || setsRmIdx < 0 || clearIdx > setsRmIdx {
+		t.Fatal("capport clear path must clear the network ref before removing the set")
+	}
+}
+
+// EN-07 (audit SYN-09/C-M5): the v6 input chain accepts established/related
+// FIRST (the router's own v6 sessions must survive the blanket drop), and
+// prior syntropy-v6-* rules are removed scoped-ly before the adds.
+func TestRenderRSCIPv6EstablishedFirst(t *testing.T) {
+	rsc := RenderRSC(fullModeParams())
+	estIdx := strings.Index(rsc, "chain=input action=accept connection-state=established,related,untracked comment=syntropy-v6-est")
+	icmpIdx := strings.Index(rsc, "protocol=icmpv6 comment=syntropy-v6-icmp")
+	dropIdx := strings.Index(rsc, "chain=input action=drop comment=syntropy-v6-input-drop")
+	if estIdx < 0 || icmpIdx < 0 || dropIdx < 0 {
+		t.Fatalf("v6 rules missing: est=%d icmp=%d drop=%d", estIdx, icmpIdx, dropIdx)
+	}
+	if !(estIdx < icmpIdx && icmpIdx < dropIdx) {
+		t.Fatal("v6 established-accept must precede icmpv6 and the terminal v6 drop")
+	}
+	if !strings.Contains(rsc, `ipv6 firewall filter remove [find where !dynamic and comment~\"syntropy-v6-\"]`) {
+		t.Fatal("v6 re-bootstrap must remove prior syntropy-v6-* rules scoped-ly")
+	}
+}
+
+// EN-01: the CA URL is only offered when a PEM is configured AND the API base
+// is a public https FQDN (a lab base has nothing to validate against).
+func TestEdgeCACertURLGating(t *testing.T) {
+	s := &Service{apiBase: "https://api.syntropy.io"}
+	if s.edgeCACertURL() != "" {
+		t.Fatal("no PEM configured - URL must be empty")
+	}
+	s.edgeCACertPEM = []byte("-----BEGIN CERTIFICATE-----")
+	if got := s.edgeCACertURL(); got != "https://api.syntropy.io/pki/syntropy-root.crt" {
+		t.Fatalf("edgeCACertURL=%q", got)
+	}
+	s.apiBase = "http://localhost:8088"
+	if s.edgeCACertURL() != "" {
+		t.Fatal("lab base must never offer the CA URL")
+	}
+	s.apiBase = "https://102.92.22.55"
+	if s.edgeCACertURL() != "" {
+		t.Fatal("raw-IP base must never offer the CA URL")
+	}
 }

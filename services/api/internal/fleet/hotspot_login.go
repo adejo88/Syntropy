@@ -81,8 +81,9 @@ func HotspotLoginHTML(portalBase, slug string) string {
 		"&server-name=$(server-name-esc)" +
 		"&dst=$(link-orig-esc)"
 
-	// No $(if …) here. Nested hotspot conditionals in <head> left CNAs with
-	// two meta-refresh targets (or none) and the sheet spun forever.
+	// One $(if), not nested. A login that already carried a username and came
+	// back to this page failed; refreshing to Gate makes the portal auto-connect
+	// again and the two pages loop. First contact (empty username) still advances.
 	return fmt.Sprintf(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -91,7 +92,9 @@ func HotspotLoginHTML(portalBase, slug string) string {
   <meta http-equiv="pragma" content="no-cache" />
   <meta http-equiv="cache-control" content="no-cache" />
   <meta http-equiv="expires" content="-1" />
+  $(if username == "")
   <meta http-equiv="refresh" content="1;url=%s" />
+  $(endif)
   <title>Syntropy — Wi-Fi Login</title>
   <!--
   <?xml version="1.0" encoding="UTF-8"?>
@@ -117,6 +120,8 @@ func HotspotLoginHTML(portalBase, slug string) string {
   <script>
     (function () {
       var gate = %q;
+      var posted = "$(username)";
+      if (posted) return;
       function go() {
         var q = [
           "mac=" + encodeURIComponent("$(mac)"),

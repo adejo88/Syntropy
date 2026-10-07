@@ -58,6 +58,7 @@ var allowedMenus = map[string]struct{}{
 	"/ip/hotspot/user-profile":              {},
 	"/ip/hotspot/walled-garden":             {},
 	"/ip/hotspot/walled-garden/ip":          {},
+	"/ip/hotspot/ip-binding":                {},
 	"/ip/firewall/filter":                   {},
 	"/ip/firewall/nat":                      {},
 	"/ip/firewall/address-list":             {},

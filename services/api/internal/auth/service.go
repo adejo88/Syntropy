@@ -39,6 +39,9 @@ type MemberInfo struct {
 	OrgID  uuid.UUID `json:"org_id"`
 	Role   Role      `json:"role"`
 	Email  string    `json:"email"`
+	// IsPlatformAdmin mirrors users.is_platform_admin so the web UI can show
+	// platform-only surfaces; the access JWT carries the same flag.
+	IsPlatformAdmin bool `json:"is_platform_admin"`
 }
 
 // TokenPair is access + refresh response payload fields.
@@ -147,7 +150,11 @@ func (s *Service) Login(ctx context.Context, email, password string) (TokenPair,
 }
 
 func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role Role, email string) (TokenPair, error) {
-	access, exp, err := s.tokens.IssueAccess(userID, orgID, role, email)
+	var plat bool
+	if err := s.pool.QueryRow(ctx, `SELECT is_platform_admin FROM users WHERE id = $1`, userID).Scan(&plat); err != nil {
+		return TokenPair{}, err
+	}
+	access, exp, err := s.tokens.IssueAccessFull(userID, orgID, role, email, "member", plat)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -168,10 +175,11 @@ func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role R
 		RefreshToken: raw,
 		ExpiresIn:    int(time.Until(exp).Seconds()),
 		Member: MemberInfo{
-			UserID: userID,
-			OrgID:  orgID,
-			Role:   role,
-			Email:  email,
+			UserID:          userID,
+			OrgID:           orgID,
+			Role:            role,
+			Email:           email,
+			IsPlatformAdmin: plat,
 		},
 	}, nil
 }
@@ -212,13 +220,14 @@ func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, er
 		role   Role
 		status string
 		uStat  string
+		plat   bool
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT u.email, u.status, m.role, m.status
+		SELECT u.email, u.status, u.is_platform_admin, m.role, m.status
 		FROM users u
 		JOIN org_members m ON m.user_id = u.id AND m.org_id = $2
 		WHERE u.id = $1
-	`, userID, orgID).Scan(&email, &uStat, &role, &status)
+	`, userID, orgID).Scan(&email, &uStat, &plat, &role, &status)
 	if err != nil {
 		return TokenPair{}, ErrInvalidRefresh
 	}
@@ -230,7 +239,7 @@ func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, er
 		return TokenPair{}, err
 	}
 
-	access, aexp, err := s.tokens.IssueAccess(userID, orgID, role, email)
+	access, aexp, err := s.tokens.IssueAccessFull(userID, orgID, role, email, "member", plat)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -253,10 +262,11 @@ func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, er
 		RefreshToken: newRaw,
 		ExpiresIn:    int(time.Until(aexp).Seconds()),
 		Member: MemberInfo{
-			UserID: userID,
-			OrgID:  orgID,
-			Role:   role,
-			Email:  email,
+			UserID:          userID,
+			OrgID:           orgID,
+			Role:            role,
+			Email:           email,
+			IsPlatformAdmin: plat,
 		},
 	}, nil
 }

@@ -111,14 +111,14 @@ func (c Config) RemovePeer(publicKey string) error {
 
 // Status is a snapshot for provision/dashboard.
 type Status struct {
-	ApplyHost     bool   `json:"apply_host"`
-	Interface     string `json:"interface"`
-	ListenPort    int    `json:"listen_port,omitempty"`
-	PublicKey     string `json:"public_key,omitempty"`
-	InterfaceUp   bool   `json:"interface_up"`
-	PeerCount     int    `json:"peer_count"`
-	RawShow       string `json:"raw_show,omitempty"`
-	Error         string `json:"error,omitempty"`
+	ApplyHost   bool   `json:"apply_host"`
+	Interface   string `json:"interface"`
+	ListenPort  int    `json:"listen_port,omitempty"`
+	PublicKey   string `json:"public_key,omitempty"`
+	InterfaceUp bool   `json:"interface_up"`
+	PeerCount   int    `json:"peer_count"`
+	RawShow     string `json:"raw_show,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 // GetStatus inspects host WireGuard.

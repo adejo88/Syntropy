@@ -116,11 +116,20 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 	}}
 
 	// --- Bridge ---
+	// Set, don't remove. Deleting the bridge orphans the gateway address,
+	// DHCP server, and firewall rules on the old interface id. The add is
+	// optional so a bridge the bootstrap already created does not abort the
+	// batch. proxy-arp is the MikroTik hotspot gateway mode.
 	ops = append(ops,
-		rmWhere("/interface/bridge", map[string]string{"name": bridge}),
-		addOp("/interface/bridge", map[string]string{"name": bridge, "comment": "syntropy-hotspot"}),
+		setOp("/interface/bridge", map[string]string{"name": bridge}, map[string]string{
+			"arp": "proxy-arp", "comment": "syntropy-hotspot", "disabled": "no",
+		}),
+		ConfigOp{
+			Menu: "/interface/bridge", Action: OpActionAdd, Optional: true,
+			Params: map[string]string{"name": bridge, "arp": "proxy-arp", "comment": "syntropy-hotspot"},
+		},
 	)
-	report = append(report, ApplyReportItem{Code: "bridge", Message: "Bridge created / ensured: " + bridge, OK: true})
+	report = append(report, ApplyReportItem{Code: "bridge", Message: "Bridge ensured (not recreated): " + bridge, OK: true})
 
 	// --- Bridge ports (customer LAN/WLAN; never WAN) ---
 	ops = append(ops, rmWhere("/interface/bridge/port", map[string]string{"comment": "syntropy-hs-port"}))
@@ -239,6 +248,11 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 		// Optional: a trap is reported as a note, never fails the batch —
 		// matching the zero-touch on-error={} convergence.
 		opt := func(op ConfigOp) ConfigOp { op.Optional = true; return op }
+		// Device-verified (hAP ax2, ROS 7.x, 2026-10-06): the wifi package
+		// requires mode=ap ("ap-bridge" is a legacy-wireless value and a hard
+		// syntax error here), and the radio targeted is ONLY the named one
+		// (RB-10) — the hardcoded wifi1/wifi2 sweep touched radios the caller
+		// never asked for.
 		wifiOps := []ConfigOp{
 			rmWhere("/interface/wireless/security-profiles", map[string]string{"name": "syntropy-hs-open"}),
 			addOp("/interface/wireless/security-profiles", map[string]string{"name": "syntropy-hs-open", "mode": "none"}),
@@ -249,12 +263,13 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 			setOp("/interface/wireless", map[string]string{"name": wifiIface}, map[string]string{
 				"mode": "ap-bridge", "ssid": ssid, "security-profile": "syntropy-hs-open", "disabled": "no",
 			}),
-			rmWhere("/interface/wifi/security", map[string]string{"name": "syntropy-open-sec"}),
-			addOp("/interface/wifi/security", map[string]string{"name": "syntropy-open-sec", "authentication-types": ""}),
+			rmWhere("/interface/wifi/security", map[string]string{"name": "syntropy-guest-open"}),
+			addOp("/interface/wifi/security", map[string]string{"name": "syntropy-guest-open", "authentication-types": ""}),
 			rmWhere("/interface/wifi/configuration", map[string]string{"name": "syntropy-guest-cfg"}),
-			addOp("/interface/wifi/configuration", map[string]string{"name": "syntropy-guest-cfg", "ssid": ssid, "security": "syntropy-open-sec"}),
-			setOp("/interface/wifi", map[string]string{"name": "wifi1"}, map[string]string{"configuration": "syntropy-guest-cfg", "disabled": "no"}),
-			setOp("/interface/wifi", map[string]string{"name": "wifi2"}, map[string]string{"configuration": "syntropy-guest-cfg", "disabled": "no"}),
+			addOp("/interface/wifi/configuration", map[string]string{
+				"name": "syntropy-guest-cfg", "ssid": ssid, "security": "syntropy-guest-open", "mode": "ap",
+			}),
+			setOp("/interface/wifi", map[string]string{"name": wifiIface}, map[string]string{"configuration": "syntropy-guest-cfg", "disabled": "no"}),
 		}
 		for i := range wifiOps {
 			wifiOps[i] = opt(wifiOps[i])
@@ -267,7 +282,7 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 		for _, pr := range ports {
 			bridged[pr] = true
 		}
-		for _, ifc := range []string{wifiIface, "wifi1", "wifi2"} {
+		for _, ifc := range []string{wifiIface} {
 			if bridged[ifc] {
 				continue
 			}

@@ -34,10 +34,14 @@ func NewHandler(svc *Service, allowSignup bool) *Handler {
 func (h *Handler) SignupEnabled() bool { return h.allowSignup }
 
 // SignupState handles GET /v1/onboarding/signup-state (public, always mounted):
-// one boolean, so /get-started can render "request access" instead of a form
-// that would 404 on submit.
+// which of the /get-started flows the deployment offers, so the page renders
+// "request access" instead of a form that would 404 on submit. activation stays
+// true: code redemption is the production onboarding path on locked hosts.
 func (h *Handler) SignupState(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"signup_enabled": h.allowSignup})
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{
+		"signup_enabled":     h.allowSignup,
+		"activation_enabled": true,
+	})
 }
 
 // CreateOrganization handles POST /v1/onboarding/organizations (public).

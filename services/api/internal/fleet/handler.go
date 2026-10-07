@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -135,6 +136,61 @@ func (h *Handler) GetRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, rt)
+}
+
+// EdgeEnroll handles POST /v1/edge/enroll (public, no JWT — auth is the
+// single-use enrollment token in the body). The request is the seed script's
+// JSON POST; the response is deliberately flat key=value text the RouterOS
+// script parses into globals (EN-14). Every failure is the same generic
+// rejection so the endpoint cannot probe state (EN-19).
+func (h *Handler) EdgeEnroll(w http.ResponseWriter, r *http.Request) {
+	var in EnrollRequest
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte("error=ENROLL_REJECTED\n"))
+		return
+	}
+	body, err := h.svc.EnrollEdge(r.Context(), in)
+	if err != nil {
+		// Include the machine-readable reason so the seed script and operator
+		// can see exactly which check failed.
+		reason := "ENROLL_REJECTED"
+		var rej EnrollRejection
+		if errors.As(err, &rej) {
+			reason = rej.Reason
+		} else {
+			// Token, key, and mismatch failures are logged in reject(). A raw
+			// database error is not, and it still has to surface as the same
+			// device-facing code.
+			slog.Error("enrollment failed", "error", err, "component", "fleet")
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("error=" + reason + "\n"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(body))
+}
+
+// EdgeCACert handles GET /pki/syntropy-root.crt (public, no JWT). Routers
+// fetch the trust anchor once (TOFU) during bootstrap step 0b and then
+// validate every subsequent fetch against it (EN-01). 404 when no CA file is
+// configured — renders then never emit check-certificate=yes, so this endpoint
+// and the render decision can never disagree.
+func (h *Handler) EdgeCACert(w http.ResponseWriter, r *http.Request) {
+	pemBytes := h.svc.EdgeCACertPEM()
+	if len(pemBytes) == 0 {
+		httpx.WriteError(w, http.StatusNotFound, "PKI_NOT_CONFIGURED", "no router CA configured")
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-pem-file")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pemBytes)
 }
 
 // FetchBootstrapRSC handles GET /v1/bootstrap/{token}/rsc (public zero-touch download).
@@ -661,6 +717,111 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"devices": out})
 }
 
+// ListAccessPoints handles GET /v1/routers/{routerId}/access-points.
+func (h *Handler) ListAccessPoints(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	out, err := h.svc.ListAccessPoints(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"access_points": out})
+}
+
+// AddAccessPoint handles POST /v1/routers/{routerId}/access-points.
+func (h *Handler) AddAccessPoint(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	var req AddAccessPointRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid JSON body")
+		return
+	}
+	ap, push, err := h.svc.AddAccessPoint(r.Context(), c.OrgID, id, c.Role, req)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
+		"access_point": ap,
+		"applied":      push.Applied,
+		"attempted":    push.Attempted,
+		"reason":       push.Reason,
+	})
+}
+
+// RetryAccessPointBypass handles POST /v1/routers/{routerId}/access-points/{apId}/bypass.
+func (h *Handler) RetryAccessPointBypass(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	routerID, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	apID, err := uuid.Parse(chi.URLParam(r, "apId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid access point id")
+		return
+	}
+	ap, push, err := h.svc.RetryAccessPointBypass(r.Context(), c.OrgID, routerID, apID, c.Role)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"access_point": ap,
+		"applied":      push.Applied,
+		"attempted":    push.Attempted,
+		"reason":       push.Reason,
+	})
+}
+
+// RemoveAccessPoint handles DELETE /v1/routers/{routerId}/access-points/{apId}.
+func (h *Handler) RemoveAccessPoint(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	routerID, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	apID, err := uuid.Parse(chi.URLParam(r, "apId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid access point id")
+		return
+	}
+	push, err := h.svc.RemoveAccessPoint(r.Context(), c.OrgID, routerID, apID, c.Role)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"removed": true, "applied": push.Applied})
+}
+
 // RevokeDevice handles DELETE /v1/devices/{deviceId}.
 func (h *Handler) RevokeDevice(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
@@ -769,6 +930,10 @@ func (h *Handler) EdgeTelemetry(w http.ResponseWriter, r *http.Request) {
 	}
 	if v := telemetryStr(r.URL.Query().Get("fw")); v != "" {
 		in.Firmware = &v
+	}
+	// EN-16: provisioning stage beacon (advance-only hub-side).
+	if v := telemetryStr(r.URL.Query().Get("stage")); v != "" {
+		in.Stage = &v
 	}
 	online := true
 	in.Online = &online
@@ -919,4 +1084,28 @@ func writeFleetErr(w http.ResponseWriter, err error) {
 	default:
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Fleet operation failed")
 	}
+}
+
+// ListBootstrapArtifacts handles GET /v1/routers/{routerId}/bootstrap-artifacts.
+// Metadata only — script bodies never leave via this route (EN-18).
+func (h *Handler) ListBootstrapArtifacts(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	arts, err := h.svc.ListBootstrapArtifacts(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	if arts == nil {
+		arts = []BootstrapArtifactRow{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, arts)
 }

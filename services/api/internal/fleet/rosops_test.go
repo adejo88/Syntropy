@@ -30,18 +30,24 @@ func TestNetworkConfigOps(t *testing.T) {
 			t.Fatal("WAN ether1 must not be a bridge port op")
 		}
 	}
-	// Bridge: remove_where before add (idempotent convergence)
-	bridgeIdx, bridgeAdd := -1, -1
-	for i, op := range ops {
-		if op.Menu == "/interface/bridge" && op.Action == OpActionRemoveWhere && bridgeIdx < 0 {
-			bridgeIdx = i
+	// Bridge must be retuned in place. Removing it orphans DHCP and firewall
+	// rules that RouterOS bound to the old interface id.
+	bridgeSet, bridgeAdd, bridgeRemove := false, false, false
+	for _, op := range ops {
+		if op.Menu != "/interface/bridge" {
+			continue
 		}
-		if op.Menu == "/interface/bridge" && op.Action == OpActionAdd {
-			bridgeAdd = i
+		switch op.Action {
+		case OpActionSet:
+			bridgeSet = op.Params["arp"] == "proxy-arp"
+		case OpActionAdd:
+			bridgeAdd = op.Optional && op.Params["arp"] == "proxy-arp"
+		case OpActionRemoveWhere:
+			bridgeRemove = true
 		}
 	}
-	if bridgeIdx < 0 || bridgeAdd < 0 || bridgeIdx > bridgeAdd {
-		t.Fatal("bridge remove→add order broken")
+	if !bridgeSet || !bridgeAdd || bridgeRemove {
+		t.Fatal("hotspot bridge must be set in place with proxy-arp, never removed")
 	}
 	// Hotspot profile add carries dns-name + login-by
 	foundProfile := false
@@ -90,7 +96,7 @@ func allowedMenuKey(menu string) bool {
 	switch menu {
 	case "/ip/pool", "/ip/address", "/ip/dhcp-server/network", "/ip/dhcp-server/option",
 		"/ip/dhcp-server", "/ip/hotspot", "/ip/hotspot/profile", "/ip/hotspot/user-profile",
-		"/ip/hotspot/walled-garden", "/ip/hotspot/walled-garden/ip",
+		"/ip/hotspot/walled-garden", "/ip/hotspot/walled-garden/ip", "/ip/hotspot/ip-binding",
 		"/ip/firewall/filter", "/ip/firewall/nat", "/ip/firewall/address-list", "/ip/firewall/mangle",
 		"/ip/dns/static", "/interface/bridge", "/interface/bridge/port",
 		"/interface/wireless", "/interface/wireless/security-profiles",

@@ -18,6 +18,9 @@ type Claims struct {
 	Role   Role      `json:"role"`
 	Typ    string    `json:"typ"`
 	Email  string    `json:"email"`
+	// Plat marks a platform admin — an operator of the deployment itself,
+	// not a member role inside a tenant. Absent/false on every other token.
+	Plat bool `json:"plat,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -66,7 +69,14 @@ func (s *TokenService) IssueAccess(userID, orgID uuid.UUID, role Role, email str
 }
 
 // IssueAccessTyped creates a signed JWT with explicit typ (member|agent).
+// Agent principals are never platform admins; member tokens carry plat when
+// the issuing service says the user is one.
 func (s *TokenService) IssueAccessTyped(userID, orgID uuid.UUID, role Role, email, typ string) (string, time.Time, error) {
+	return s.IssueAccessFull(userID, orgID, role, email, typ, false)
+}
+
+// IssueAccessFull creates a signed JWT with explicit typ and platform flag.
+func (s *TokenService) IssueAccessFull(userID, orgID uuid.UUID, role Role, email, typ string, plat bool) (string, time.Time, error) {
 	if typ == "" {
 		typ = "member"
 	}
@@ -77,6 +87,7 @@ func (s *TokenService) IssueAccessTyped(userID, orgID uuid.UUID, role Role, emai
 		Role:   role,
 		Typ:    typ,
 		Email:  email,
+		Plat:   plat && typ == "member",
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    s.issuer,
 			Subject:   userID.String(),

@@ -663,4 +663,3 @@ func TestSessionStatsConnectedByIP(t *testing.T) {
 		t.Fatalf("gotIP = %q, want 192.168.88.200", sess.gotIP)
 	}
 }
-

@@ -20,8 +20,13 @@ func TestWriteSingleDeviceEnforcement(t *testing.T) {
 		"ttl=equal:254",
 		"syntropy-tether-drop",
 		"in-interface=bridge-syntropy-hs",
-		"syntropy-tether6-hl1",
+		// EN-07: v6 tether ADDS are gone (v6 forward is drop-all — dead code),
+		// but the scoped cleanup for older renders stays.
+		"ipv6 firewall mangle remove [find comment~\\\"syntropy-tether-\\\"]",
 		"shared-users=1", // HP-15: the 1dev tier is shared-users=1
+		// EN-09: the factory default profile fails closed (one device) when
+		// RADIUS returns no Mikrotik-Group.
+		"set [find name=default] shared-users=1",
 		"keepalive-timeout=none",
 		"status-autorefresh=none",
 		"addresses-per-mac=1",
@@ -29,6 +34,12 @@ func TestWriteSingleDeviceEnforcement(t *testing.T) {
 		if !strings.Contains(rsc, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	if strings.Contains(rsc, "tether6-hl") || strings.Contains(rsc, "syntropy-tether6-drop\"") {
+		t.Error("EN-07: dead v6 tether rules must not be emitted anymore")
+	}
+	if strings.Contains(rsc, "shared-users=unlimited") {
+		t.Error("EN-09: default profile must not be widened to unlimited")
 	}
 	// HP-11: enabled run must not carry the disabled marker on tether rules
 	if strings.Contains(rsc, "disabled=yes comment=syntropy-tether-ttl1") {

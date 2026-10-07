@@ -8,7 +8,7 @@
 # Re-bootstrap with rotate=true regenerates WireGuard keys.
 # ZERO-TOUCH: WAN DHCP, DNS-before-WG, tunnel, Hotspot/RADIUS, Walled Garden.
 # AFTER IMPORT:
-#   1) Attach customer LAN/WLAN to bridge bridge-syntropy-hs (if not already)
+#   1) Customer LAN/AP uplinks: ether2, ether3, ether4, ether5, ether6, ether7, ether8, sfp1 attach to bridge bridge-syntropy-hs automatically
 #   2) Confirm WireGuard last-handshake in Syntropy Admin → Sites
 # PORTS USED:
 #   OUT UDP 51820 → hub.syntropy.io (WireGuard hub)
@@ -31,6 +31,8 @@
   :error "SYNTROPY: requires RouterOS 7.x"
 }
 :do { /export compact file=pre-syntropy } on-error={ :log warning "SYNTROPY: pre-change export failed (flash full?) - continuing without a snapshot" }
+:global synMgmtPortOK
+:set synMgmtPortOK false
 
 # --- 0. WAN connectivity + DNS (clean router; before WireGuard) ---
 # Assumes ether1 is the uplink. Adjust WANInterface if your board differs.
@@ -38,6 +40,7 @@
 :do { /interface list add name=WAN comment=syntropy-wan } on-error={}
 :do { /interface list member add list=WAN interface=ether1 comment=syntropy-wan } on-error={}
 :do { /interface list add name=LAN comment=syntropy-lan } on-error={}
+:do { /interface list add name=MGMT comment=syntropy-mgmt-list } on-error={}
 :put "SYNTROPY: WAN+DNS: enable ether1, static resolvers, DHCP client"
 :do { /interface set [find name=ether1] disabled=no } on-error={}
 /ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes
@@ -98,34 +101,45 @@
 :do { /ip route remove [find comment=syntropy-mgmt-route] } on-error={}
 :do { /ip route add dst-address=10.66.0.0/24 gateway=wg-syntropy distance=1 comment=syntropy-mgmt-route } on-error={}
 
-# --- Firewall: baseline hardening (wipe defconf + syntropy, then accepts, terminal drop) ---
+# --- Fail-safe: armed rollback timer (EN-11) ---
+# If the import dies mid-firewall this strips the syntropy filter set 90s
+# later so the board stays reachable; a completed import disarms it.
+:do { /system scheduler remove [find name=syntropy-rollback] } on-error={}
+/system scheduler add name=syntropy-rollback interval=90s start-time=startup on-event=":log error \"SYNTROPY: ROLLBACK fired - stripping syntropy firewall rules\"; :do { /ip firewall filter remove [find where !dynamic and comment~\"syntropy-\"] } on-error={}; /system scheduler remove [find name=syntropy-rollback]" comment=syntropy-rollback
+
+# --- Firewall: baseline hardening (wipe defconf + syntropy, rebuild fail-safe) ---
+# Order matters: management accepts first, restrictions next, terminal drop LAST.
+# Every rule is individually error-caught: an import can no longer abort with
+# half a firewall applied (2026-10-05 field incident).
 :do { /ip firewall filter remove [find comment="defconf"] } on-error={}
 :do { /ip firewall nat remove [find comment="defconf"] } on-error={}
 :do { /ip firewall filter remove [find where !dynamic and comment~"syntropy-"] } on-error={}
 :do { /ip firewall nat remove [find where !dynamic and comment~"syntropy-"] } on-error={}
+:do { /interface list add name=MGMT comment=syntropy-mgmt-list } on-error={}
+:do { /interface list member add list=MGMT interface=wg-syntropy comment=syntropy-mgmt-list } on-error={}
 :do { /ip firewall address-list remove [find list=syntropy-bogons] } on-error={}
-:do { /ip firewall address-list add list=syntropy-bogons address=10.0.0.0/8 comment=syntropy-bogons } on-error={}
-:do { /ip firewall address-list add list=syntropy-bogons address=172.16.0.0/12 comment=syntropy-bogons } on-error={}
-:do { /ip firewall address-list add list=syntropy-bogons address=192.168.0.0/16 comment=syntropy-bogons } on-error={}
-:do { /ip firewall address-list add list=syntropy-bogons address=127.0.0.0/8 comment=syntropy-bogons } on-error={}
-:do { /ip firewall address-list add list=syntropy-bogons address=169.254.0.0/16 comment=syntropy-bogons } on-error={}
-:do { /ip firewall address-list add list=syntropy-bogons address=224.0.0.0/4 comment=syntropy-bogons } on-error={}
-:do { /ip firewall address-list add list=syntropy-bogons address=240.0.0.0/4 comment=syntropy-bogons } on-error={}
-/ip firewall filter add chain=input action=drop in-interface-list=WAN src-address-list=syntropy-bogons comment=syntropy-drop-wan-bogon
-/ip firewall filter add chain=forward action=drop in-interface-list=WAN src-address-list=syntropy-bogons comment=syntropy-drop-wan-fwd-bogon
-/ip firewall filter add chain=input action=drop connection-state=invalid comment=syntropy-drop-invalid
-/ip firewall filter add chain=forward action=drop connection-state=invalid comment=syntropy-fwd-drop-invalid
-/ip firewall filter add chain=input action=accept connection-state=established,related,untracked comment=syntropy-input-est
-/ip firewall filter add chain=forward action=accept connection-state=established,related,untracked comment=syntropy-fwd-est
-/ip firewall filter add chain=input action=accept protocol=udp dst-port=13231 comment=syntropy-wg-listen
-/ip firewall filter add chain=input action=accept protocol=udp dst-port=3799 in-interface=wg-syntropy comment=syntropy-coa-in
-/ip firewall filter add chain=input action=accept protocol=icmp in-interface=wg-syntropy comment=syntropy-icmp-wg
-/ip firewall filter add chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 in-interface=wg-syntropy comment=syntropy-mgmt-wg
-/ip firewall filter add chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 src-address=192.168.88.0/24 comment=syntropy-mgmt-local
-/ip firewall filter add chain=input action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-new
+:do { /ip firewall address-list add list=syntropy-bogons address=10.0.0.0/8 comment=syntropy-bogons } on-error={ :log error "SYNTROPY: bogon address-list add failed" }
+:do { /ip firewall address-list add list=syntropy-bogons address=172.16.0.0/12 comment=syntropy-bogons } on-error={ :log error "SYNTROPY: bogon address-list add failed" }
+:do { /ip firewall address-list add list=syntropy-bogons address=192.168.0.0/16 comment=syntropy-bogons } on-error={ :log error "SYNTROPY: bogon address-list add failed" }
+:do { /ip firewall address-list add list=syntropy-bogons address=127.0.0.0/8 comment=syntropy-bogons } on-error={ :log error "SYNTROPY: bogon address-list add failed" }
+:do { /ip firewall address-list add list=syntropy-bogons address=169.254.0.0/16 comment=syntropy-bogons } on-error={ :log error "SYNTROPY: bogon address-list add failed" }
+:do { /ip firewall address-list add list=syntropy-bogons address=224.0.0.0/4 comment=syntropy-bogons } on-error={ :log error "SYNTROPY: bogon address-list add failed" }
+:do { /ip firewall address-list add list=syntropy-bogons address=240.0.0.0/4 comment=syntropy-bogons } on-error={ :log error "SYNTROPY: bogon address-list add failed" }
+:do { /ip firewall filter add chain=input action=accept connection-state=established,related,untracked comment=syntropy-input-est } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept connection-state=established,related,untracked comment=syntropy-input-est" }
+:do { /ip firewall filter add chain=forward action=accept connection-state=established,related,untracked comment=syntropy-fwd-est } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=accept connection-state=established,related,untracked comment=syntropy-fwd-est" }
+:do { /ip firewall filter add chain=input action=accept protocol=udp dst-port=13231 in-interface-list=!LAN comment=syntropy-wg-listen } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=udp dst-port=13231 in-interface-list=!LAN comment=syntropy-wg-listen" }
+:do { /ip firewall filter add chain=input action=accept protocol=udp dst-port=3799 in-interface=wg-syntropy comment=syntropy-coa-in } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=udp dst-port=3799 in-interface=wg-syntropy comment=syntropy-coa-in" }
+:do { /ip firewall filter add chain=input action=accept protocol=icmp in-interface=wg-syntropy comment=syntropy-icmp-wg } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=icmp in-interface=wg-syntropy comment=syntropy-icmp-wg" }
+:do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 in-interface=wg-syntropy comment=syntropy-mgmt-wg } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 in-interface=wg-syntropy comment=syntropy-mgmt-wg" }
+:do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 src-address=192.168.88.0/24 comment=syntropy-mgmt-local } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 src-address=192.168.88.0/24 comment=syntropy-mgmt-local" }
+:do { /ip firewall filter add chain=input action=drop in-interface-list=WAN src-address-list=syntropy-bogons comment=syntropy-drop-wan-bogon } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop in-interface-list=WAN src-address-list=syntropy-bogons comment=syntropy-drop-wan-bogon" }
+:do { /ip firewall filter add chain=forward action=drop in-interface-list=WAN src-address-list=syntropy-bogons comment=syntropy-drop-wan-fwd-bogon } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface-list=WAN src-address-list=syntropy-bogons comment=syntropy-drop-wan-fwd-bogon" }
+:do { /ip firewall filter add chain=input action=drop connection-state=invalid comment=syntropy-drop-invalid } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop connection-state=invalid comment=syntropy-drop-invalid" }
+:do { /ip firewall filter add chain=forward action=drop connection-state=invalid comment=syntropy-fwd-drop-invalid } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop connection-state=invalid comment=syntropy-fwd-drop-invalid" }
+:do { /ip firewall filter add chain=input action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-new } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-new" }
+:do { /ip firewall filter add chain=forward action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-fwd-new } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-fwd-new" }
 # Terminal input drop: everything not accepted above is refused (guests cannot reach SSH/Winbox/API)
-/ip firewall filter add chain=input action=drop comment=syntropy-input-final-drop
-/ip firewall filter add chain=forward action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-fwd-new
+:do { /ip firewall filter add chain=input action=drop comment=syntropy-input-final-drop } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop comment=syntropy-input-final-drop" }
 
 # --- Services: disable unused; lock side-channel management planes ---
 /ip service set telnet disabled=yes
@@ -137,12 +151,14 @@
 /ip service set winbox disabled=no
 /ip service set ssh disabled=no
 :do { /ip ssh set strong-crypto=yes } on-error={}
-:do { /tool mac-server set allowed-interface-list=none } on-error={}
-:do { /tool mac-server mac-winbox set allowed-interface-list=none } on-error={}
+:do { /tool mac-server set allowed-interface-list=MGMT } on-error={ :log error "SYNTROPY: mac-server MGMT scoping failed" }
+:do { /tool mac-server mac-winbox set allowed-interface-list=MGMT } on-error={ :log error "SYNTROPY: mac-winbox MGMT scoping failed" }
 :do { /tool mac-server ping set enabled=no } on-error={}
-:do { /ip neighbor discovery-settings set discover-interface-list=none } on-error={}
+:do { /ip neighbor discovery-settings set discover-interface-list=MGMT } on-error={ :log error "SYNTROPY: discovery MGMT scoping failed" }
 :do { /tool bandwidth-server set enabled=no } on-error={}
 :do { /ip cloud set ddns-enabled=auto update-time=no } on-error={}
+:do { [:parse "/ipv6 firewall filter remove [find where !dynamic and comment~\"syntropy-v6-\"]"] } on-error={}
+:do { /ipv6 firewall filter add chain=input action=accept connection-state=established,related,untracked comment=syntropy-v6-est } on-error={}
 :do { /ipv6 firewall filter add chain=input action=accept protocol=icmpv6 comment=syntropy-v6-icmp } on-error={}
 :do { /ipv6 firewall filter add chain=input action=accept src-address=fe80::/10 comment=syntropy-v6-ll-mgmt } on-error={}
 :do { /ipv6 firewall filter add chain=input action=drop comment=syntropy-v6-input-drop } on-error={}
@@ -151,6 +167,7 @@
 :do { /ip proxy set enabled=no } on-error={}
 :do { /ip socks set enabled=no } on-error={}
 :do { /ip upnp set enabled=no } on-error={}
+:do { /ip firewall service-port disable sip } on-error={}
 :do { /ip settings set tcp-syncookies=yes } on-error={}
 
 # --- NTP Client ---
@@ -159,6 +176,7 @@
 :do { /system ntp client servers add address=ng.pool.ntp.org comment=syntropy-ntp } on-error={}
 
 /system identity set name="syn-abc123"
+:do { /system scheduler remove [find name=syntropy-rollback] } on-error={}
 :put "SYNTROPY: VPN-only profile complete - confirm WireGuard last-handshake in Admin"
 :log info "SYNTROPY: VPN-only profile complete - confirm WireGuard last-handshake in Admin"
 # VPN-only profile complete.

@@ -22,9 +22,9 @@ type Peer struct {
 
 // Store is a peer map with optional JSON file persistence.
 type Store struct {
-	mu       sync.RWMutex
-	peers    map[string]Peer
-	persist  string // path; empty = memory only
+	mu      sync.RWMutex
+	peers   map[string]Peer
+	persist string // path; empty = memory only
 }
 
 // NewStore creates an empty peer store. If persistPath is set, loads and saves there.
