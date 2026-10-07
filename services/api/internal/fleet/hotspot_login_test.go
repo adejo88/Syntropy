@@ -93,7 +93,7 @@ func TestHotspotConnectHTMLSameOriginPAP(t *testing.T) {
 		`name="dst"`,
 		`synParam("username")`,
 		`f.submit()`,
-		`https://gate.example/p/shop/stats`,
+		`$(link-orig)`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("connect.html missing %q", want)
@@ -115,11 +115,11 @@ func TestHotspotALoginHTMLNoPopup(t *testing.T) {
 	if !strings.Contains(html, "$(link-redirect)") {
 		t.Fatal("alogin must follow dst/link-redirect")
 	}
-	if !strings.Contains(html, `https://gate.example/p/shop/stats`) {
-		t.Fatal("alogin must default target to stats dashboard")
+	if strings.Contains(html, `/p/shop/stats`) {
+		t.Fatal("alogin must not route to stats dashboard")
 	}
-	if !strings.Contains(html, `Done &mdash; Close Window`) {
-		t.Fatal("alogin must have Done &mdash; Close Window button")
+	if !strings.Contains(html, `Done &mdash; Start Browsing`) {
+		t.Fatal("alogin must have Done &mdash; Start Browsing button")
 	}
 }
 
@@ -152,8 +152,11 @@ func TestServeHotspotFile(t *testing.T) {
 		if file == "connect.html" && !strings.Contains(body, "$(link-login-only)") {
 			t.Fatal("connect.html must post to NAS login")
 		}
-		if file == "alogin.html" && !strings.Contains(body, "/p/shop/stats") {
-			t.Fatal("alogin.html must route to stats dashboard")
+		if file == "alogin.html" && !strings.Contains(body, "$(link-redirect)") {
+			t.Fatal("alogin.html must route to link-redirect")
+		}
+		if file == "alogin.html" && strings.Contains(body, "/p/shop/stats") {
+			t.Fatal("alogin.html must not contain stats dashboard")
 		}
 	}
 	req := httptest.NewRequest(http.MethodGet, "/hotspot/shop/evil.html", nil)

@@ -1,9 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import {
-  Activity,
   ArrowRight,
   Check,
   ChevronDown,
@@ -242,13 +240,6 @@ export function ActivationCard({
           >
             Done &mdash; Close Window
           </button>
-          <Link
-            href={`/p/${encodeURIComponent(slug)}/stats${window.location.search || ""}`}
-            className="inline-flex min-h-11 items-center gap-1.5 text-xs font-bold uppercase tracking-widest text-muted-foreground hover:text-foreground underline underline-offset-4"
-          >
-            <Activity className="size-3.5" aria-hidden />
-            <span>View data &amp; session stats</span>
-          </Link>
         </div>
       </div>
     );

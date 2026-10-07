@@ -1,9 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import {
-  Activity,
   ArrowRight,
   Check,
   Copy,
@@ -268,21 +266,6 @@ export function CredentialsCard({
           />
         )}
       </div>
-
-      {slug && (
-        <div className="pt-2 border-t border-border text-center">
-          <Link
-            href={`/p/${encodeURIComponent(slug)}/stats?${new URLSearchParams({
-              ...(mac ? { mac } : {}),
-              ...(restoreToken ? { token: restoreToken } : {}),
-            }).toString()}`}
-            className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-foreground hover:underline transition-colors"
-          >
-            <Activity className="size-3.5" />
-            <span>View Live Data & Session Stats &rarr;</span>
-          </Link>
-        </div>
-      )}
 
       <p className="text-center text-[11px] text-muted-foreground">
         If Wi-Fi does not start, tap Connect again. Keep this page until the

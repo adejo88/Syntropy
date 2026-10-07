@@ -100,34 +100,16 @@ export const DEFAULT_HOTSPOT_DESTINATION = "https://www.google.com";
  */
 export const CNA_SUCCESS_URL = DEFAULT_HOTSPOT_DESTINATION;
 
-function isCaptiveProbe(u: URL): boolean {
-  const host = u.hostname.toLowerCase();
-  const path = u.pathname.toLowerCase();
-  if (
-    host === "connectivitycheck.gstatic.com" ||
-    host === "clients3.google.com" ||
-    host.includes("connectivitycheck")
-  ) {
-    return true;
-  }
-  if (path.includes("generate_204")) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Destination passed to the router as ?dst= (post-login landing page).
- * Only http(s) absolute URLs survive — anything else is dropped so a crafted
- * portal link cannot steer the post-login redirect into exotic schemes.
- */
+/** Destination passed to the router as ?dst= (post-login landing page). */
 export function safeDestination(dst: string | null | undefined): string {
   return decodeDestination(dst);
 }
 
 /**
- * Undo MikroTik `$(link-orig-esc)` double-encoding and drop destinations that
- * would bounce the CNA back into the Gate walled garden or park on captive probes / servlets.
+ * Undo MikroTik `$(link-orig-esc)` double-encoding.
+ * Drops any destination pointing back into the portal itself or router servlets,
+ * but PRESERVES the client's original captive probe target (e.g. generate_204, hotspot-detect.html)
+ * so Android and Apple devices can receive their native success signals and auto-dismiss.
  */
 export function decodeDestination(
   raw: string | null | undefined,
@@ -143,16 +125,13 @@ export function decodeDestination(
       if (origin) {
         try {
           if (u.origin === new URL(origin).origin) {
-            // Drop portal origin unless it is specifically the session stats page
-            if (!u.pathname.endsWith("/stats")) {
-              return "";
-            }
+            // Drop any destination pointing back into the portal itself
+            return "";
           }
         } catch {
           /* ignore bad portal origin */
         }
       }
-      if (isCaptiveProbe(u)) return "";
       if (isNasServletPath(u.pathname)) return "";
       return s;
     } catch {
@@ -268,13 +247,7 @@ export type HotspotLoginRequest = {
  */
 export function buildHotspotLogin(input: HotspotLoginInput): HotspotLoginRequest {
   const action = input.target.split("?")[0];
-  const origin = (input.portalOrigin ?? "").trim();
-  const slug = (input.slug ?? "").trim();
-  const defaultDst =
-    slug && origin
-      ? `${origin.replace(/\/+$/, "")}/p/${slug}/stats`
-      : DEFAULT_HOTSPOT_DESTINATION;
-  const dst = decodeDestination(input.dst, input.portalOrigin) || defaultDst;
+  const dst = decodeDestination(input.dst, input.portalOrigin) || DEFAULT_HOTSPOT_DESTINATION;
   // Always PAP plaintext. CHAP-hashing the voucher/payment password while
   // login-by includes http-pap makes FreeRADIUS compare an MD5 hex to
   // Cleartext-Password → Access-Reject → login.html bounce to Gate.

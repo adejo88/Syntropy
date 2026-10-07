@@ -158,14 +158,7 @@ func HotspotLoginHTML(portalBase, slug string) string {
 // HotspotConnectHTML is served from the NAS html-directory. Gate navigates here
 // over HTTP after voucher/payment so the PAP POST is same-origin to /login.
 func HotspotConnectHTML(portalBase, slug string) string {
-	base := NormalizePortalBase(portalBase)
-	slug = strings.Trim(strings.TrimSpace(slug), "/")
-	if slug == "" {
-		slug = "main"
-	}
-	statsURL := base + "/p/" + slug + "/stats"
-
-	return fmt.Sprintf(`<!DOCTYPE html>
+	return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -182,7 +175,6 @@ func HotspotConnectHTML(portalBase, slug string) string {
     .err{color:#dc2626;font-weight:700}
   </style>
   <script>
-    var SYN_DEFAULT = %q;
     function synParam(n) {
       var s = document.location.search;
       var m = (new RegExp("[?&]" + n + "=([^&]*)")).exec(s);
@@ -190,16 +182,15 @@ func HotspotConnectHTML(portalBase, slug string) string {
       try { return decodeURIComponent(m[1].replace(/\+/g, " ")); } catch (e) { return m[1]; }
     }
     function synDst(raw) {
-      if (!raw) return SYN_DEFAULT;
+      if (!raw) return "$(link-orig)";
       try {
         var u = new URL(raw, document.location.href);
         var p = (u.pathname || "").replace(/\/+$/, "") || "/";
-        var h = (u.hostname || "").toLowerCase();
-        if (h.indexOf("connectivitycheck") !== -1 || h.indexOf("clients3.google.com") !== -1 || p.indexOf("generate_204") !== -1 || /hotspot-detect\.html$/.test(p)) return SYN_DEFAULT;
-        if (p === "/login" || p === "/status" || p === "/logout" || /connect\.html$/.test(p) || /login\.html$/.test(p)) return SYN_DEFAULT;
-        if (u.protocol !== "http:" && u.protocol !== "https:") return SYN_DEFAULT;
+        if (p === "/login" || p === "/status" || p === "/logout" || /connect\.html$/.test(p) || /login\.html$/.test(p)) return "$(link-orig)";
+        if (p === "/p" || p.indexOf("/p/") === 0) return "$(link-orig)";
+        if (u.protocol !== "http:" && u.protocol !== "https:") return "$(link-orig)";
         return u.href;
-      } catch (e) { return SYN_DEFAULT; }
+      } catch (e) { return "$(link-orig)"; }
     }
     function synConnect() {
       var f = document.forms.login;
@@ -230,27 +221,19 @@ func HotspotConnectHTML(portalBase, slug string) string {
     <form name="login" method="post" action="$(link-login-only)">
       <input type="hidden" name="username" value="" />
       <input type="hidden" name="password" value="" />
-      <input type="hidden" name="dst" value="%s" />
+      <input type="hidden" name="dst" value="$(link-orig)" />
       <input type="submit" value="Connect" />
     </form>
   </div>
 </body>
 </html>
-`, statsURL, html.EscapeString(statsURL))
+`
 }
 
 // HotspotALoginHTML is shown after Access-Accept. No popup= — CNA mini-browsers
 // block window.open and bounce the user back to Gate.
 func HotspotALoginHTML(portalBase, slug string) string {
-	base := NormalizePortalBase(portalBase)
-	slug = strings.Trim(strings.TrimSpace(slug), "/")
-	if slug == "" {
-		slug = "main"
-	}
-	statsURL := base + "/p/" + slug + "/stats"
-	statsEsc := html.EscapeString(statsURL)
-
-	return fmt.Sprintf(`<!DOCTYPE html>
+	return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -259,62 +242,56 @@ func HotspotALoginHTML(portalBase, slug string) string {
   <style>
     body{font-family:sans-serif;background:#F2F7F5;color:#0F1D2D;text-align:center;margin:0;padding:1.5rem}
     .box{max-width:22rem;margin:2rem auto;padding:1.5rem;background:#fff;border:1px solid #e2e8f0;border-radius:1rem;box-shadow:0 4px 6px -1px rgba(0,0,0,0.05)}
-    .check{width:44px;height:44px;margin:0 auto .75rem;background:#dcfce7;color:#15803d;border-radius:50%%%%;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700}
+    .check{width:44px;height:44px;margin:0 auto .75rem;background:#dcfce7;color:#15803d;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700}
     h1{font-size:1.15rem;margin:0 0 .4rem}
     p{margin:.4rem 0;color:#64748B;font-size:.9rem;line-height:1.4}
     .cna-box{display:none;background:#f0fdf4;border:1px solid #86efac;border-radius:.75rem;padding:.85rem;margin:1rem auto 0;text-align:left}
     .cna-box b{color:#166534}
     .cna-box p{color:#15803d;margin:.25rem 0 0;font-size:.85rem}
-    .btn{display:inline-block;width:100%%%%;box-sizing:border-box;margin-top:1rem;padding:.85rem 1.4rem;background:#00B8A9;color:#fff;
+    .btn{display:inline-block;width:100%;box-sizing:border-box;margin-top:1rem;padding:.85rem 1.4rem;background:#00B8A9;color:#fff;
       border:0;border-radius:.75rem;font-weight:700;font-size:.95rem;cursor:pointer;text-decoration:none}
     a.sublink{display:inline-block;margin-top:.75rem;color:#00B8A9;font-weight:600;font-size:.85rem;text-decoration:none}
     a.sublink:hover{text-decoration:underline}
-    .muted{color:#64748B;font-size:.8rem}
   </style>
   <noscript>
-    <meta http-equiv="refresh" content="2;url=https://www.google.com" />
+    <meta http-equiv="refresh" content="0; url=$(link-redirect)" />
   </noscript>
   <script>
     (function () {
       var isApple = /CaptiveNetworkSupport/i.test(navigator.userAgent) || /iPhone|iPad|Macintosh/i.test(navigator.userAgent);
-      var defaultTarget = %q;
       var raw = "$(link-redirect)";
-      var target = defaultTarget;
+      var target = "https://www.google.com";
       try {
         var t = new URL(raw, document.location.href);
         var p = (t.pathname || "").replace(/\/+$/, "") || "/";
-        var h = (t.hostname || "").toLowerCase();
-        var isProbe = h.indexOf("connectivitycheck") !== -1 || h.indexOf("clients3.google.com") !== -1 || p.indexOf("generate_204") !== -1 || /hotspot-detect\.html$/.test(p);
         var isServlet = p === "/login" || p === "/status" || p === "/logout" || /connect\.html$/.test(p) || /login\.html$/.test(p);
-        var isPortalHome = (p === "/p" || p.indexOf("/p/") === 0) && p.indexOf("/stats") === -1;
-        if (!isProbe && !isServlet && !isPortalHome && (t.protocol === "http:" || t.protocol === "https:")) {
+        var isPortal = p === "/p" || p.indexOf("/p/") === 0;
+        if (!isServlet && !isPortal && (t.protocol === "http:" || t.protocol === "https:")) {
           target = t.href;
         }
-      } catch (e) { target = defaultTarget; }
+      } catch (e) {}
 
-      function tryClose() {
+      function proceed() {
         try {
-          window.close();
-        } catch (e) {}
-        setTimeout(function () {
-          try {
-            if (target && target !== defaultTarget) {
-              window.location.replace(target);
-            } else {
-              window.location.replace("https://www.google.com");
-            }
-          } catch (e) {}
-        }, 300);
+          window.location.replace(target);
+        } catch (e) {
+          window.location.href = target;
+        }
       }
 
-      window.tryClose = tryClose;
+      window.proceed = proceed;
+
+      // On Android / non-Apple, immediately redirect to $(link-redirect)
+      // (which reaches generate_204 and returns 204 No Content, triggering
+      // Android to automatically finish CaptivePortalLoginActivity).
+      if (!isApple) {
+        proceed();
+      }
 
       window.addEventListener("DOMContentLoaded", function () {
         if (isApple) {
           var ab = document.getElementById("apple-cna-box");
           if (ab) ab.style.display = "block";
-        } else {
-          setTimeout(tryClose, 400);
         }
       });
     })();
@@ -328,22 +305,19 @@ func HotspotALoginHTML(portalBase, slug string) string {
 
     <div id="apple-cna-box" class="cna-box">
       <b>Apple iPhone / iPad / Mac:</b>
-      <p>Tap <b>Done</b> in the top right corner to close this window and start browsing.</p>
+      <p>Tap <b>Done</b> in the top right corner to start browsing.</p>
     </div>
 
     <div>
-      <button id="syn-close-btn" class="btn" type="button" onclick="window.tryClose()">Done &mdash; Close Window</button>
+      <button id="syn-proceed-btn" class="btn" type="button" onclick="window.proceed()">Done &mdash; Start Browsing</button>
     </div>
     <div>
-      <a class="sublink" href="https://www.google.com">Start browsing the web &rarr;</a>
-    </div>
-    <div>
-      <a class="sublink muted" href="%s">View session stats</a>
+      <a class="sublink" href="https://www.google.com">Browse the web &rarr;</a>
     </div>
   </div>
 </body>
 </html>
-`, statsURL, statsEsc)
+`
 }
 
 // HotspotErrorHTML is shown on Access-Reject. It must not meta-refresh to Gate
