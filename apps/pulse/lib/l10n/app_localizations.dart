@@ -567,6 +567,258 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'That phone is not a Nigerian number.'**
   String get badPhone;
+
+  /// No description provided for @createPackage.
+  ///
+  /// In en, this message translates to:
+  /// **'Create Package'**
+  String get createPackage;
+
+  /// No description provided for @packageName.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan name'**
+  String get packageName;
+
+  /// No description provided for @serviceType.
+  ///
+  /// In en, this message translates to:
+  /// **'Service type'**
+  String get serviceType;
+
+  /// No description provided for @hotspot.
+  ///
+  /// In en, this message translates to:
+  /// **'Hotspot'**
+  String get hotspot;
+
+  /// No description provided for @pppoe.
+  ///
+  /// In en, this message translates to:
+  /// **'PPPoE'**
+  String get pppoe;
+
+  /// No description provided for @priceNaira.
+  ///
+  /// In en, this message translates to:
+  /// **'Price (₦)'**
+  String get priceNaira;
+
+  /// No description provided for @duration.
+  ///
+  /// In en, this message translates to:
+  /// **'Duration'**
+  String get duration;
+
+  /// No description provided for @minutesUnit.
+  ///
+  /// In en, this message translates to:
+  /// **'Minutes'**
+  String get minutesUnit;
+
+  /// No description provided for @hoursUnit.
+  ///
+  /// In en, this message translates to:
+  /// **'Hours'**
+  String get hoursUnit;
+
+  /// No description provided for @daysUnit.
+  ///
+  /// In en, this message translates to:
+  /// **'Days'**
+  String get daysUnit;
+
+  /// No description provided for @speedLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Speed limit'**
+  String get speedLimit;
+
+  /// No description provided for @downloadMbps.
+  ///
+  /// In en, this message translates to:
+  /// **'Download speed'**
+  String get downloadMbps;
+
+  /// No description provided for @uploadMbps.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload speed'**
+  String get uploadMbps;
+
+  /// No description provided for @dataCap.
+  ///
+  /// In en, this message translates to:
+  /// **'Data cap'**
+  String get dataCap;
+
+  /// No description provided for @unlimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlimited'**
+  String get unlimited;
+
+  /// No description provided for @sharedDevices.
+  ///
+  /// In en, this message translates to:
+  /// **'Max devices'**
+  String get sharedDevices;
+
+  /// No description provided for @framedPool.
+  ///
+  /// In en, this message translates to:
+  /// **'Framed IP pool (optional)'**
+  String get framedPool;
+
+  /// No description provided for @packageCreated.
+  ///
+  /// In en, this message translates to:
+  /// **'Package created successfully'**
+  String get packageCreated;
+
+  /// No description provided for @fillRequiredFields.
+  ///
+  /// In en, this message translates to:
+  /// **'Please check all required fields'**
+  String get fillRequiredFields;
+
+  /// No description provided for @invalidPrice.
+  ///
+  /// In en, this message translates to:
+  /// **'Price must be at least ₦50'**
+  String get invalidPrice;
+
+  /// No description provided for @cpuLoad.
+  ///
+  /// In en, this message translates to:
+  /// **'CPU'**
+  String get cpuLoad;
+
+  /// No description provided for @memoryUsed.
+  ///
+  /// In en, this message translates to:
+  /// **'RAM'**
+  String get memoryUsed;
+
+  /// No description provided for @diskUsed.
+  ///
+  /// In en, this message translates to:
+  /// **'Disk'**
+  String get diskUsed;
+
+  /// No description provided for @temperature.
+  ///
+  /// In en, this message translates to:
+  /// **'Temp'**
+  String get temperature;
+
+  /// No description provided for @liveStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Live'**
+  String get liveStatus;
+
+  /// No description provided for @tunnelOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Tunnel offline — check WireGuard'**
+  String get tunnelOffline;
+
+  /// No description provided for @noMetricsReported.
+  ///
+  /// In en, this message translates to:
+  /// **'No live metrics reported'**
+  String get noMetricsReported;
+
+  /// No description provided for @board.
+  ///
+  /// In en, this message translates to:
+  /// **'Board'**
+  String get board;
+
+  /// No description provided for @routerOs.
+  ///
+  /// In en, this message translates to:
+  /// **'RouterOS'**
+  String get routerOs;
+
+  /// No description provided for @expenses.
+  ///
+  /// In en, this message translates to:
+  /// **'Expenses'**
+  String get expenses;
+
+  /// No description provided for @logExpense.
+  ///
+  /// In en, this message translates to:
+  /// **'Log Expense'**
+  String get logExpense;
+
+  /// No description provided for @recordExpense.
+  ///
+  /// In en, this message translates to:
+  /// **'Record Expense'**
+  String get recordExpense;
+
+  /// No description provided for @totalExpenses.
+  ///
+  /// In en, this message translates to:
+  /// **'Total Expenses'**
+  String get totalExpenses;
+
+  /// No description provided for @expenseCategory.
+  ///
+  /// In en, this message translates to:
+  /// **'Category'**
+  String get expenseCategory;
+
+  /// No description provided for @expenseTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Description / Title'**
+  String get expenseTitle;
+
+  /// No description provided for @expenseAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'Amount (₦)'**
+  String get expenseAmount;
+
+  /// No description provided for @expenseDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Transaction Date'**
+  String get expenseDate;
+
+  /// No description provided for @expenseNotes.
+  ///
+  /// In en, this message translates to:
+  /// **'Notes (Optional)'**
+  String get expenseNotes;
+
+  /// No description provided for @expenseRecorded.
+  ///
+  /// In en, this message translates to:
+  /// **'Expense recorded successfully'**
+  String get expenseRecorded;
+
+  /// No description provided for @voidExpense.
+  ///
+  /// In en, this message translates to:
+  /// **'Void Expense'**
+  String get voidExpense;
+
+  /// No description provided for @voidExpenseConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Are you sure you want to void this expense?'**
+  String get voidExpenseConfirm;
+
+  /// No description provided for @noExpenses.
+  ///
+  /// In en, this message translates to:
+  /// **'No operating expenses logged yet'**
+  String get noExpenses;
 }
 
 class _AppLocalizationsDelegate

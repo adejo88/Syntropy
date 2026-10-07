@@ -53,6 +53,11 @@ class PackageRecord {
     required this.priceKobo,
     required this.durationSec,
     required this.active,
+    this.serviceType = 'hotspot',
+    this.rateLimit = '5M/2M',
+    this.dataBytes,
+    this.sharedUsers = 1,
+    this.framedPool,
   });
 
   final String id;
@@ -60,6 +65,11 @@ class PackageRecord {
   final int priceKobo;
   final int durationSec;
   final bool active;
+  final String serviceType;
+  final String rateLimit;
+  final int? dataBytes;
+  final int sharedUsers;
+  final String? framedPool;
 }
 
 class IssuedVoucher {
@@ -122,4 +132,26 @@ class PaymentRecord {
   final String packageName;
   final String? phone;
   final DateTime createdAt;
+}
+
+class ExpenseRecord {
+  const ExpenseRecord({
+    required this.id,
+    required this.category,
+    required this.title,
+    required this.amountKobo,
+    required this.expenseDate,
+    this.notes,
+    this.createdAt,
+    this.voidedAt,
+  });
+
+  final String id;
+  final String category;
+  final String title;
+  final int amountKobo;
+  final String expenseDate;
+  final String? notes;
+  final DateTime? createdAt;
+  final DateTime? voidedAt;
 }

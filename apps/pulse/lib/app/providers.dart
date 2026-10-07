@@ -1,8 +1,10 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:syntropy_pulse/core/clock/app_clock.dart';
 import 'package:syntropy_pulse/core/http/access_memory.dart';
 import 'package:syntropy_pulse/core/http/auth_interceptor.dart';
+import 'package:syntropy_pulse/core/security/biometric_gateway.dart';
 import 'package:syntropy_pulse/core/storage/flag_store.dart';
 import 'package:syntropy_pulse/core/storage/home_cache_store.dart';
 import 'package:syntropy_pulse/core/storage/token_store.dart';
@@ -16,6 +18,41 @@ final clockProvider = Provider<AppClock>((ref) => SystemClock());
 final tokenStoreProvider = Provider<TokenStore>((ref) => SecureTokenStore());
 
 final flagStoreProvider = Provider<FlagStore>((ref) => MemoryFlagStore());
+
+final biometricGatewayProvider = Provider<BiometricGateway>((ref) => LocalAuthGateway());
+
+final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(ThemeModeNotifier.new);
+
+class ThemeModeNotifier extends Notifier<ThemeMode> {
+  @override
+  ThemeMode build() => ThemeMode.dark;
+
+  Future<void> init(FlagStore store) async {
+    final raw = await store.readString(themeModeFlagKey);
+    if (raw == 'light') {
+      state = ThemeMode.light;
+    } else if (raw == 'system') {
+      state = ThemeMode.system;
+    } else if (raw == 'dark') {
+      state = ThemeMode.dark;
+    }
+  }
+
+  Future<void> setMode(ThemeMode mode, FlagStore store) async {
+    state = mode;
+    final val = mode == ThemeMode.light
+        ? 'light'
+        : mode == ThemeMode.system
+            ? 'system'
+            : 'dark';
+    await store.writeString(themeModeFlagKey, value: val);
+  }
+
+  Future<void> toggle(FlagStore store) async {
+    final next = state == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    await setMode(next, store);
+  }
+}
 
 final pushGatewayProvider = Provider<PushGateway>((ref) => const UnavailablePush());
 

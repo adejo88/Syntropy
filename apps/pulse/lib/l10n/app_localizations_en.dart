@@ -257,4 +257,131 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get badPhone => 'That phone is not a Nigerian number.';
+
+  @override
+  String get createPackage => 'Create Package';
+
+  @override
+  String get packageName => 'Plan name';
+
+  @override
+  String get serviceType => 'Service type';
+
+  @override
+  String get hotspot => 'Hotspot';
+
+  @override
+  String get pppoe => 'PPPoE';
+
+  @override
+  String get priceNaira => 'Price (₦)';
+
+  @override
+  String get duration => 'Duration';
+
+  @override
+  String get minutesUnit => 'Minutes';
+
+  @override
+  String get hoursUnit => 'Hours';
+
+  @override
+  String get daysUnit => 'Days';
+
+  @override
+  String get speedLimit => 'Speed limit';
+
+  @override
+  String get downloadMbps => 'Download speed';
+
+  @override
+  String get uploadMbps => 'Upload speed';
+
+  @override
+  String get dataCap => 'Data cap';
+
+  @override
+  String get unlimited => 'Unlimited';
+
+  @override
+  String get sharedDevices => 'Max devices';
+
+  @override
+  String get framedPool => 'Framed IP pool (optional)';
+
+  @override
+  String get packageCreated => 'Package created successfully';
+
+  @override
+  String get fillRequiredFields => 'Please check all required fields';
+
+  @override
+  String get invalidPrice => 'Price must be at least ₦50';
+
+  @override
+  String get cpuLoad => 'CPU';
+
+  @override
+  String get memoryUsed => 'RAM';
+
+  @override
+  String get diskUsed => 'Disk';
+
+  @override
+  String get temperature => 'Temp';
+
+  @override
+  String get liveStatus => 'Live';
+
+  @override
+  String get tunnelOffline => 'Tunnel offline — check WireGuard';
+
+  @override
+  String get noMetricsReported => 'No live metrics reported';
+
+  @override
+  String get board => 'Board';
+
+  @override
+  String get routerOs => 'RouterOS';
+
+  @override
+  String get expenses => 'Expenses';
+
+  @override
+  String get logExpense => 'Log Expense';
+
+  @override
+  String get recordExpense => 'Record Expense';
+
+  @override
+  String get totalExpenses => 'Total Expenses';
+
+  @override
+  String get expenseCategory => 'Category';
+
+  @override
+  String get expenseTitle => 'Description / Title';
+
+  @override
+  String get expenseAmount => 'Amount (₦)';
+
+  @override
+  String get expenseDate => 'Transaction Date';
+
+  @override
+  String get expenseNotes => 'Notes (Optional)';
+
+  @override
+  String get expenseRecorded => 'Expense recorded successfully';
+
+  @override
+  String get voidExpense => 'Void Expense';
+
+  @override
+  String get voidExpenseConfirm =>
+      'Are you sure you want to void this expense?';
+
+  @override
+  String get noExpenses => 'No operating expenses logged yet';
 }

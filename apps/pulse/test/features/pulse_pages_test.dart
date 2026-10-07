@@ -7,6 +7,7 @@ import 'package:syntropy_pulse/app/providers.dart';
 import 'package:syntropy_pulse/app/pulse_app.dart';
 import 'package:syntropy_pulse/core/clock/app_clock.dart';
 import 'package:syntropy_pulse/core/failure/api_failure.dart';
+import 'package:syntropy_pulse/core/security/biometric_gateway.dart';
 import 'package:syntropy_pulse/core/storage/home_cache_store.dart';
 import 'package:syntropy_pulse/core/storage/token_store.dart';
 import 'package:syntropy_pulse/domain/router_health.dart';
@@ -84,9 +85,59 @@ class FakeOperate implements OperateRepository {
   Future<void> kick(String entitlementId) async {}
 
   @override
+  Future<RouterStatusRecord> routerStatus(String routerId) async => RouterStatusRecord(
+        routerId: routerId,
+        status: 'online',
+        online: true,
+        lastHandshakeAt: DateTime.utc(2026, 10, 5, 12),
+        wgAllowedIp: '10.0.0.2/32',
+        cpuLoadPct: 15,
+        memoryUsedPct: 42,
+        diskUsedPct: 18,
+        temperatureC: 41,
+        uptimeSec: 86400 * 3,
+        txBps: 1500000,
+        rxBps: 5200000,
+        boardName: 'hEX S',
+        osVersion: '7.16.1',
+        telemetryAt: DateTime.utc(2026, 10, 5, 12, 1),
+      );
+
+  @override
   Future<List<PackageRecord>> packages() async => const [
         PackageRecord(id: 'p1', name: 'Daily', priceKobo: 50000, durationSec: 86400, active: true),
       ];
+
+  var createPackageCalls = 0;
+  PackageRecord? lastCreatedPackage;
+
+  @override
+  Future<PackageRecord> createPackage({
+    required String name,
+    required String serviceType,
+    required int priceKobo,
+    required int durationSec,
+    required String rateLimit,
+    int? dataBytes,
+    int sharedUsers = 1,
+    String? framedPool,
+  }) async {
+    createPackageCalls++;
+    final record = PackageRecord(
+      id: 'p2',
+      name: name,
+      priceKobo: priceKobo,
+      durationSec: durationSec,
+      active: true,
+      serviceType: serviceType,
+      rateLimit: rateLimit,
+      dataBytes: dataBytes,
+      sharedUsers: sharedUsers,
+      framedPool: framedPool,
+    );
+    lastCreatedPackage = record;
+    return record;
+  }
 
   @override
   Future<VoucherIssue> issueVouchers({
@@ -157,6 +208,50 @@ class FakeOperate implements OperateRepository {
 
   @override
   Future<List<SiteRecord>> sites() async => const [SiteRecord(id: 's1', name: 'Shop')];
+
+  final List<ExpenseRecord> fakeExpenses = [
+    const ExpenseRecord(
+      id: 'exp-1',
+      category: 'bandwidth_transit',
+      title: 'Main Fiber Transit',
+      amountKobo: 25000000,
+      expenseDate: '2026-10-01',
+      notes: 'October billing',
+    ),
+  ];
+  int createExpenseCalls = 0;
+  ExpenseRecord? lastCreatedExpense;
+
+  @override
+  Future<List<ExpenseRecord>> expenses() async => List.of(fakeExpenses);
+
+  @override
+  Future<ExpenseRecord> createExpense({
+    required String category,
+    required String title,
+    required int amountKobo,
+    required String expenseDate,
+    String? notes,
+  }) async {
+    createExpenseCalls++;
+    final record = ExpenseRecord(
+      id: 'exp-${fakeExpenses.length + 1}',
+      category: category,
+      title: title,
+      amountKobo: amountKobo,
+      expenseDate: expenseDate,
+      notes: notes,
+      createdAt: DateTime.utc(2026, 10, 5, 12),
+    );
+    lastCreatedExpense = record;
+    fakeExpenses.add(record);
+    return record;
+  }
+
+  @override
+  Future<void> voidExpense(String id) async {
+    fakeExpenses.removeWhere((e) => e.id == id);
+  }
 }
 
 TokenBundle _bundle(String role) {
@@ -193,11 +288,50 @@ class _GrantPush implements PushGateway {
   Future<String?> token() async => 'fcm-token';
 }
 
+class FakeBiometricGateway implements BiometricGateway {
+  FakeBiometricGateway({
+    this.capability = BiometricCapability.available,
+    this.authResult = true,
+  });
+
+  BiometricCapability capability;
+  bool authResult;
+  int authCalls = 0;
+  String? lastReason;
+
+  @override
+  Future<bool> isDeviceSupported() async => capability != BiometricCapability.unsupported;
+
+  @override
+  Future<bool> canCheckBiometrics() async => capability != BiometricCapability.noHardware;
+
+  @override
+  Future<List<BiometricType>> getAvailableBiometrics() async =>
+      capability == BiometricCapability.available ? [BiometricType.fingerprint] : [];
+
+  @override
+  Future<BiometricCapability> checkCapability() async => capability;
+
+  @override
+  Future<bool> authenticate({
+    required String localizedReason,
+    bool biometricOnly = false,
+  }) async {
+    authCalls++;
+    lastReason = localizedReason;
+    return authResult;
+  }
+
+  @override
+  Future<bool> stopAuthentication() async => true;
+}
+
 Future<void> _pump(
   WidgetTester tester, {
   required SessionRepository session,
   required OperateRepository operate,
   PushGateway? push,
+  BiometricGateway? biometricGateway,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
@@ -208,6 +342,7 @@ Future<void> _pump(
         sessionRepositoryProvider.overrideWithValue(session),
         operateRepositoryProvider.overrideWithValue(operate),
         if (push != null) pushGatewayProvider.overrideWithValue(push),
+        if (biometricGateway != null) biometricGatewayProvider.overrideWithValue(biometricGateway),
       ],
       child: const PulseApp(),
     ),
@@ -372,6 +507,256 @@ void main() {
     expect(find.text('08031234567'), findsOneWidget);
     expect(find.text('AA:BB:CC:DD:EE:FF'), findsOneWidget);
   });
+
+  testWidgets('create package flow validates and creates a new plan', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final operate = FakeOperate();
+    await _pump(tester, session: FakeSession(_bundle('owner')), operate: operate);
+    await _signIn(tester);
+
+    // Tap Create Package under OPERATIONS on HomePage
+    final createTile = find.text('Create Package');
+    expect(createTile, findsOneWidget);
+    await tester.tap(createTile);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Verify Create Package screen is displayed
+    expect(find.text('SERVICE & IDENTITY'), findsOneWidget);
+    expect(find.text('PRICE & DURATION'), findsOneWidget);
+    expect(find.text('BANDWIDTH LIMITS (MIKROTIK RATE)'), findsOneWidget);
+
+    // Enter name
+    await tester.enterText(find.byType(TextFormField).first, 'Super 10Mbps');
+    await tester.pump();
+
+    // Tap Submit button (FilledButton with 'Create Package')
+    final submitButton = find.widgetWithText(FilledButton, 'Create Package');
+    expect(submitButton, findsOneWidget);
+    await tester.ensureVisible(submitButton);
+    await tester.tap(submitButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(operate.createPackageCalls, 1);
+    expect(operate.lastCreatedPackage?.name, 'Super 10Mbps');
+    expect(operate.lastCreatedPackage?.serviceType, 'hotspot');
+    expect(operate.lastCreatedPackage?.priceKobo, 50000); // 500 Naira default
+  });
+
+  testWidgets('site page displays router live metrics card with cpu, ram, and disk', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final operate = FakeOperate();
+    await _pump(tester, session: FakeSession(_bundle('owner')), operate: operate);
+    await _signIn(tester);
+
+    // Tap Sites bottom nav destination
+    await tester.tap(find.text('Sites'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Tap site card to open SitePage
+    await tester.tap(find.text('Shop'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Verify router metric card elements are rendered
+    expect(find.text('ROUTERS & LIVE METRICS'), findsOneWidget);
+    expect(find.text('Edge'), findsOneWidget);
+    expect(find.text('15%'), findsOneWidget); // CPU load
+    expect(find.text('CPU %'), findsOneWidget);
+    expect(find.text('42%'), findsOneWidget); // RAM
+    expect(find.text('18%'), findsOneWidget); // Disk
+    expect(find.text('41°'), findsOneWidget); // Temp
+    expect(find.text('hEX S'), findsOneWidget); // Board name
+    expect(find.text('ROS v7.16.1'), findsOneWidget); // OS version
+  });
+
+  testWidgets('theme toggle switches mode and account page allows selecting dark, light, and system', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final operate = FakeOperate();
+    await _pump(tester, session: FakeSession(_bundle('owner')), operate: operate);
+    await _signIn(tester);
+
+    // Initial theme toggle button exists in AppBar
+    expect(find.byKey(const Key('theme_toggle')), findsOneWidget);
+
+    // Tap theme toggle in AppBar to switch to light
+    await tester.tap(find.byKey(const Key('theme_toggle')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Tap Account button in AppBar to open AccountPage
+    await tester.tap(find.byKey(const Key('account')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Verify Theme card is present
+    expect(find.text('THEME / APPEARANCE'), findsOneWidget);
+    expect(find.text('Dark'), findsOneWidget);
+    expect(find.text('Light'), findsOneWidget);
+    expect(find.text('System'), findsOneWidget);
+
+    // Tap Dark option
+    await tester.tap(find.text('Dark'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Tap System option
+    await tester.tap(find.text('System'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  });
+
+  testWidgets('expenses list shows recorded OPEX and log expense form records new expense', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final operate = FakeOperate();
+    await _pump(tester, session: FakeSession(_bundle('owner')), operate: operate);
+    await _signIn(tester);
+
+    // Scroll down to reveal Quick Actions
+    await tester.drag(find.text('Issue Voucher'), const Offset(0, -300));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Tap Expenses Ledger quick action card
+    expect(find.text('Expenses Ledger'), findsOneWidget);
+    await tester.tap(find.text('Expenses Ledger'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Verify Expenses page loaded with total and fake expense
+    expect(find.text('TOTAL RECORDED OPEX'), findsOneWidget);
+    expect(find.text('Main Fiber Transit'), findsOneWidget);
+    expect(find.byKey(const Key('total_expenses_text')), findsOneWidget);
+
+    // Tap Log Expense FAB
+    expect(find.byKey(const Key('log_expense_fab')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('log_expense_fab')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // Verify LogExpensePage
+    expect(find.text('OPERATIONAL EXPENDITURE'), findsOneWidget);
+    expect(find.text('SAVE EXPENSE'), findsOneWidget);
+
+    // Fill form
+    await tester.enterText(find.byKey(const Key('expense_title')), 'Generator Diesel 50L');
+    await tester.enterText(find.byKey(const Key('expense_amount')), '65000');
+    await tester.enterText(find.byKey(const Key('expense_notes')), 'Receipt #44021');
+
+    // Tap save expense button
+    await tester.tap(find.byKey(const Key('save_expense_button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // Verify createExpense was called with correct payload
+    expect(operate.createExpenseCalls, 1);
+    expect(operate.lastCreatedExpense?.title, 'Generator Diesel 50L');
+    expect(operate.lastCreatedExpense?.amountKobo, 6500000);
+    expect(operate.lastCreatedExpense?.notes, 'Receipt #44021');
+
+    // Returned to ExpensesPage and new expense is visible
+    expect(find.text('Generator Diesel 50L'), findsOneWidget);
+  });
+
+  testWidgets('biometric toggle on AccountPage requests authentication and enables/disables biometric lock', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final operate = FakeOperate();
+    final biometrics = FakeBiometricGateway(authResult: true);
+    await _pump(
+      tester,
+      session: FakeSession(_bundle('owner')),
+      operate: operate,
+      biometricGateway: biometrics,
+    );
+    await _signIn(tester);
+
+    // Open AccountPage
+    await tester.tap(find.byKey(const Key('account')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // Verify Security & Access card exists
+    expect(find.text('SECURITY & ACCESS'), findsOneWidget);
+    expect(find.text('Unlock with biometrics'), findsOneWidget);
+    expect(find.text('Enable fingerprint or face lock for quick access'), findsOneWidget);
+
+    // Find biometric switch and toggle it ON
+    final biometricSwitch = find.byType(Switch);
+    expect(biometricSwitch, findsOneWidget);
+    await tester.tap(biometricSwitch);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // Verify authentication was invoked and switch subtitle updated
+    expect(biometrics.authCalls, 1);
+    expect(find.text('App auto-locks when minimized or hidden'), findsOneWidget);
+
+    // Toggle switch OFF - requires authentication confirmation
+    await tester.tap(biometricSwitch);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(biometrics.authCalls, 2);
+    expect(find.text('Enable fingerprint or face lock for quick access'), findsOneWidget);
+  });
+
+  testWidgets('app auto-locks on pause when biometric enabled and unlocks on UnlockPage', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final operate = FakeOperate();
+    final biometrics = FakeBiometricGateway(authResult: true);
+    await _pump(
+      tester,
+      session: FakeSession(_bundle('owner')),
+      operate: operate,
+      biometricGateway: biometrics,
+    );
+    await _signIn(tester);
+
+    // Open AccountPage and enable biometrics
+    await tester.tap(find.byKey(const Key('account')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await tester.tap(find.byType(Switch));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(biometrics.authCalls, 1);
+
+    // Before backgrounding, simulate biometrics failing or needing explicit scan
+    biometrics.authResult = false;
+
+    // Simulate backgrounding the app (paused state) and returning to foreground (resumed)
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+
+    // Verify that UnlockPage is displayed with security lock active and failure banner
+    expect(find.text('Security Lock Active'), findsOneWidget);
+    expect(find.text('Syntropy Pulse'), findsOneWidget);
+    expect(find.byKey(const Key('unlock_button')), findsOneWidget);
+    // Provide valid biometric authentication and tap unlock button
+    biometrics.authResult = true;
+    await tester.tap(find.byKey(const Key('unlock_button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+
+    // Security Lock is dismissed and user is back on the AccountPage
+    expect(find.text('Security Lock Active'), findsNothing);
+    expect(find.text('SECURITY & ACCESS'), findsOneWidget);
+  });
 }
 
 Future<void> _signIn(WidgetTester tester) async {
@@ -379,5 +764,5 @@ Future<void> _signIn(WidgetTester tester) async {
   await tester.enterText(find.byKey(const Key('password')), 'secret');
   await tester.tap(find.text('Sign in'));
   await tester.pump();
-  await tester.pump(const Duration(milliseconds: 100));
+  await tester.pump(const Duration(milliseconds: 400));
 }

@@ -14,14 +14,37 @@ class PulseApp extends ConsumerStatefulWidget {
   ConsumerState<PulseApp> createState() => _PulseAppState();
 }
 
-class _PulseAppState extends ConsumerState<PulseApp> {
+class _PulseAppState extends ConsumerState<PulseApp> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     Future<void>.microtask(() {
       ref.read(pulseLogProvider).event('app_open');
+      ref.read(themeModeProvider.notifier).init(ref.read(flagStoreProvider));
       _bindOnline();
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      if (ref.read(biometricEnabledProvider)) {
+        ref.read(unlockedProvider.notifier).enabled = false;
+        final router = ref.read(routerProvider);
+        final loc = router.routeInformationProvider.value.uri.path;
+        if (loc != '/unlock' && loc != '/sign-in' && loc != '/splash') {
+          ref.read(pendingLocationProvider.notifier).text = loc;
+        }
+        router.go('/unlock');
+      }
+    }
   }
 
   Future<void> _bindOnline() async {
@@ -44,9 +67,12 @@ class _PulseAppState extends ConsumerState<PulseApp> {
   @override
   Widget build(BuildContext context) {
     final router = ref.watch(routerProvider);
+    final themeMode = ref.watch(themeModeProvider);
     return MaterialApp.router(
       title: 'Syntropy Pulse',
-      theme: pulseTheme(),
+      theme: pulseTheme(brightness: Brightness.light),
+      darkTheme: pulseTheme(brightness: Brightness.dark),
+      themeMode: themeMode,
       routerConfig: router,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,

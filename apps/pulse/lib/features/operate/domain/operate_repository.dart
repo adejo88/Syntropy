@@ -5,9 +5,20 @@ abstract class OperateRepository {
   Future<int> revenueKobo(String date);
   Future<List<SiteRecord>> sites();
   Future<List<RouterNode>> routers({String? siteId});
+  Future<RouterStatusRecord> routerStatus(String routerId);
   Future<List<SessionRecord>> sessions();
   Future<void> kick(String entitlementId);
   Future<List<PackageRecord>> packages();
+  Future<PackageRecord> createPackage({
+    required String name,
+    required String serviceType,
+    required int priceKobo,
+    required int durationSec,
+    required String rateLimit,
+    int? dataBytes,
+    int sharedUsers = 1,
+    String? framedPool,
+  });
   Future<VoucherIssue> issueVouchers({
     required String packageId,
     required String planName,
@@ -22,4 +33,13 @@ abstract class OperateRepository {
   Future<String> orgName();
   Future<String> registerDevice({required String platform, required String token, required String appVersion});
   Future<void> deleteDevice(String id);
+  Future<List<ExpenseRecord>> expenses();
+  Future<ExpenseRecord> createExpense({
+    required String category,
+    required String title,
+    required int amountKobo,
+    required String expenseDate,
+    String? notes,
+  });
+  Future<void> voidExpense(String id);
 }

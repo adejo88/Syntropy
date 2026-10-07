@@ -97,7 +97,17 @@ class _VouchersPageState extends ConsumerState<VouchersPage> {
     final plans = ref.watch(packagesProvider);
     final colors = pulseColorsOf(context);
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.vouchers)),
+      appBar: AppBar(
+        title: Text(l10n.vouchers),
+        actions: [
+          if (canOperate)
+            IconButton(
+              icon: const Icon(Icons.add),
+              tooltip: l10n.createPackage,
+              onPressed: () => context.push('/packages/create'),
+            ),
+        ],
+      ),
       body: plans.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, _) => Center(child: Text(error is ApiFailure ? error.message : l10n.unexpected)),
@@ -105,46 +115,179 @@ class _VouchersPageState extends ConsumerState<VouchersPage> {
           if (!canOperate) {
             return EmptyPane(message: l10n.voucherRole, icon: Icons.confirmation_number_outlined);
           }
-          if (rows.isEmpty) return EmptyPane(message: l10n.noPackages, icon: Icons.confirmation_number_outlined);
+          if (rows.isEmpty) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    EmptyPane(message: l10n.noPackages, icon: Icons.confirmation_number_outlined),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: () => context.push('/packages/create'),
+                      icon: const Icon(Icons.add),
+                      label: Text(l10n.createPackage),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
           final selected = rows.where((row) => row.id == _packageId).firstOrNull;
           final quantity = int.tryParse(_quantity.text.trim()) ?? 1;
           return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
             children: [
               Text(l10n.issueHelp, style: Theme.of(context).textTheme.bodyMedium),
+              const SizedBox(height: 16),
+              Text(
+                'SELECT PLAN',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: colors.silver,
+                      letterSpacing: 1.1,
+                      fontWeight: FontWeight.w700,
+                    ),
+              ),
               const SizedBox(height: 8),
               for (final plan in rows)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  selected: plan.id == _packageId,
-                  title: Text(plan.name),
-                  subtitle: Text('${formatNaira(plan.priceKobo)} · ${planLength(plan.durationSec)}'),
-                  trailing: plan.id == _packageId ? Icon(Icons.check, color: colors.cyan) : null,
-                  onTap: () => setState(() => _packageId = plan.id),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: PulseCard(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    borderColor: plan.id == _packageId ? colors.cyan : null,
+                    backgroundColor: plan.id == _packageId ? colors.cyan.withValues(alpha: 0.08) : null,
+                    onTap: () => setState(() => _packageId = plan.id),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: (plan.id == _packageId ? colors.cyan : colors.silver).withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            Icons.wifi_password,
+                            color: plan.id == _packageId ? colors.cyan : colors.silver,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(plan.name, style: Theme.of(context).textTheme.titleMedium),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${formatNaira(plan.priceKobo)} · ${planLength(plan.durationSec)}',
+                                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                      color: plan.id == _packageId ? colors.cyan : colors.silver,
+                                      fontWeight: plan.id == _packageId ? FontWeight.w600 : FontWeight.w400,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (plan.id == _packageId)
+                          Container(
+                            padding: const EdgeInsets.all(4),
+                            decoration: BoxDecoration(color: colors.cyan, shape: BoxShape.circle),
+                            child: Icon(Icons.check, color: colors.voidBlack, size: 14),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               if (selected != null) ...[
-                const SizedBox(height: 16),
-                TextField(
-                  key: const Key('voucher-quantity'),
-                  controller: _quantity,
-                  decoration: InputDecoration(labelText: l10n.quantity),
-                  keyboardType: TextInputType.number,
-                  onChanged: (_) => setState(() {}),
+                const SizedBox(height: 20),
+                Text(
+                  'BATCH & RECIPIENT',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colors.silver,
+                        letterSpacing: 1.1,
+                        fontWeight: FontWeight.w700,
+                      ),
                 ),
-                if (quantity == 1) ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const Key('voucher-phone'),
-                    controller: _phone,
-                    decoration: InputDecoration(labelText: l10n.customerPhone),
-                    keyboardType: TextInputType.phone,
+                const SizedBox(height: 10),
+                PulseCard(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          for (final q in [1, 5, 10, 20]) ...[
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 3),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(10),
+                                  onTap: () => setState(() => _quantity.text = '$q'),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(vertical: 8),
+                                    decoration: BoxDecoration(
+                                      color: quantity == q ? colors.cyan : colors.deepSpace,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: quantity == q ? colors.cyan : colors.borderSubtle.withValues(alpha: 0.6),
+                                      ),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      '$q',
+                                      style: TextStyle(
+                                        color: quantity == q ? colors.voidBlack : Colors.white,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      TextField(
+                        key: const Key('voucher-quantity'),
+                        controller: _quantity,
+                        decoration: InputDecoration(
+                          labelText: l10n.quantity,
+                          prefixIcon: const Icon(Icons.pin_outlined),
+                        ),
+                        keyboardType: TextInputType.number,
+                        onChanged: (_) => setState(() {}),
+                      ),
+                      if (quantity == 1) ...[
+                        const SizedBox(height: 12),
+                        TextField(
+                          key: const Key('voucher-phone'),
+                          controller: _phone,
+                          decoration: InputDecoration(
+                            labelText: l10n.customerPhone,
+                            prefixIcon: const Icon(Icons.phone_outlined),
+                          ),
+                          keyboardType: TextInputType.phone,
+                        ),
+                      ],
+                    ],
                   ),
-                ],
+                ),
                 if (_error != null) ...[
                   const SizedBox(height: 12),
-                  Text(_error!, style: Theme.of(context).textTheme.labelLarge?.copyWith(color: colors.danger)),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colors.danger.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: colors.danger.withValues(alpha: 0.3)),
+                    ),
+                    child: Text(_error!, style: Theme.of(context).textTheme.labelLarge?.copyWith(color: colors.danger)),
+                  ),
                 ],
-                const SizedBox(height: 16),
+                const SizedBox(height: 20),
                 FilledButton(
                   onPressed: _busy || !online ? null : () => _issue(selected),
                   child: Text(l10n.generate),
@@ -189,53 +332,153 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
     return Scaffold(
       appBar: AppBar(title: Text(l10n.vouchers)),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         children: [
           Text(l10n.codesOnce, style: Theme.of(context).textTheme.bodyMedium),
-          const SizedBox(height: 20),
-          if (single != null) ...[
-            Text(issue.planName, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text(single.code, style: Theme.of(context).textTheme.displaySmall),
-            const SizedBox(height: 8),
-            Text(formatNaira(single.priceKobo), style: Theme.of(context).textTheme.titleLarge?.copyWith(color: colors.cyan)),
-            if (issue.phone.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(issue.phone, style: Theme.of(context).textTheme.bodyLarge),
-            ],
-          ] else
-            for (final voucher in issue.vouchers) ...[
-              Text(voucher.code, style: Theme.of(context).textTheme.headlineMedium),
-              Text(formatNaira(voucher.priceKobo), style: Theme.of(context).textTheme.bodyMedium),
-              const SizedBox(height: 12),
-            ],
+          const SizedBox(height: 16),
+          PulseCard(
+            padding: const EdgeInsets.all(20),
+            borderColor: colors.cyan.withValues(alpha: 0.4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (single != null) ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        issue.planName.toUpperCase(),
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: colors.cyan,
+                              letterSpacing: 1.1,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                      Text(
+                        formatNaira(single.priceKobo),
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(color: colors.cyan),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: colors.deepSpace,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.6)),
+                    ),
+                    alignment: Alignment.center,
+                    child: SelectableText(
+                      single.code,
+                      style: Theme.of(context).textTheme.displaySmall?.copyWith(
+                            fontSize: 28,
+                            fontFamily: 'monospace',
+                            letterSpacing: 1.5,
+                            color: Colors.white,
+                          ),
+                    ),
+                  ),
+                  if (issue.phone.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Icon(Icons.phone_android, size: 16, color: colors.silver),
+                        const SizedBox(width: 6),
+                        Text(issue.phone, style: Theme.of(context).textTheme.bodyLarge),
+                      ],
+                    ),
+                  ],
+                ] else ...[
+                  Text(
+                    '${issue.planName.toUpperCase()} · ${issue.vouchers.length} VOUCHERS',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: colors.cyan,
+                          letterSpacing: 1.1,
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                  const SizedBox(height: 12),
+                  for (final voucher in issue.vouchers)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: colors.deepSpace,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            SelectableText(
+                              voucher.code,
+                              style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                                    fontSize: 18,
+                                    fontFamily: 'monospace',
+                                  ),
+                            ),
+                            Text(formatNaira(voucher.priceKobo), style: Theme.of(context).textTheme.bodyMedium),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
           if (_notice != null) ...[
             const SizedBox(height: 12),
-            Text(_notice!, style: Theme.of(context).textTheme.bodyMedium),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.mint.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: colors.mint.withValues(alpha: 0.3)),
+              ),
+              child: Text(
+                _notice!,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.mint),
+              ),
+            ),
           ],
           const SizedBox(height: 24),
-          FilledButton(
+          FilledButton.icon(
             onPressed: () => _run(() => openVoucherLink(whatsappUri(text: text, phone: issue.phone))),
-            child: Text(l10n.whatsapp),
+            icon: const Icon(Icons.chat_bubble_outline, size: 18),
+            label: Text(l10n.whatsapp),
           ),
-          const SizedBox(height: 8),
-          OutlinedButton(
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
             onPressed: () => _run(() => openVoucherLink(telegramUri(text))),
-            child: Text(l10n.telegram),
+            icon: const Icon(Icons.send_outlined, size: 18),
+            label: Text(l10n.telegram),
           ),
-          const SizedBox(height: 8),
-          OutlinedButton(
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
             onPressed: () => _run(() => printVouchers(issue)),
-            child: Text(l10n.printVoucher),
+            icon: const Icon(Icons.print_outlined, size: 18),
+            label: Text(l10n.printVoucher),
           ),
-          const SizedBox(height: 8),
-          TextButton(
-            onPressed: () => _run(() => shareVoucherText(text)),
-            child: Text(l10n.share),
-          ),
-          TextButton(
-            onPressed: () => _run(() => copyVoucherText(text), done: l10n.copied),
-            child: const Text('Copy'),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextButton.icon(
+                  onPressed: () => _run(() => shareVoucherText(text)),
+                  icon: const Icon(Icons.share_outlined, size: 18),
+                  label: Text(l10n.share),
+                ),
+              ),
+              Expanded(
+                child: TextButton.icon(
+                  onPressed: () => _run(() => copyVoucherText(text), done: l10n.copied),
+                  icon: const Icon(Icons.copy_outlined, size: 18),
+                  label: const Text('Copy'),
+                ),
+              ),
+            ],
           ),
         ],
       ),

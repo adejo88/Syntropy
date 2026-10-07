@@ -5,10 +5,15 @@ abstract class FlagStore {
   Future<bool> read(String key);
 
   Future<void> write(String key, {required bool value});
+
+  Future<String?> readString(String key);
+
+  Future<void> writeString(String key, {required String value});
 }
 
 class MemoryFlagStore implements FlagStore {
   final Map<String, bool> values = {};
+  final Map<String, String> stringValues = {};
 
   @override
   Future<bool> read(String key) async => values[key] ?? false;
@@ -16,6 +21,14 @@ class MemoryFlagStore implements FlagStore {
   @override
   Future<void> write(String key, {required bool value}) async {
     values[key] = value;
+  }
+
+  @override
+  Future<String?> readString(String key) async => stringValues[key];
+
+  @override
+  Future<void> writeString(String key, {required String value}) async {
+    stringValues[key] = value;
   }
 }
 
@@ -31,6 +44,19 @@ class PreferencesFlagStore implements FlagStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(key, value);
   }
+
+  @override
+  Future<String?> readString(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(key);
+  }
+
+  @override
+  Future<void> writeString(String key, {required String value}) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(key, value);
+  }
 }
 
 const biometricFlagKey = 'biometric_unlock';
+const themeModeFlagKey = 'theme_mode';

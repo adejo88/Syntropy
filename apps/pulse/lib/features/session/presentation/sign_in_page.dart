@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:local_auth/local_auth.dart';
+import 'package:go_router/go_router.dart';
 import 'package:syntropy_pulse/app/providers.dart';
 import 'package:syntropy_pulse/app/theme.dart';
 import 'package:syntropy_pulse/features/session/application/session_controller.dart';
@@ -126,26 +129,172 @@ class RejectedPage extends ConsumerWidget {
   }
 }
 
-class UnlockPage extends ConsumerWidget {
+class UnlockPage extends ConsumerStatefulWidget {
   const UnlockPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<UnlockPage> createState() => _UnlockPageState();
+}
+
+class _UnlockPageState extends ConsumerState<UnlockPage> {
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _authenticate();
+      }
+    });
+  }
+
+  Future<void> _authenticate() async {
+    if (_busy) return;
     final l10n = AppLocalizations.of(context)!;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+
+    try {
+      final gateway = ref.read(biometricGatewayProvider);
+      final ok = await gateway.authenticate(
+        localizedReason: l10n.unlockReason,
+      );
+      if (ok) {
+        unawaited(HapticFeedback.heavyImpact());
+        final pending = ref.read(pendingLocationProvider);
+        ref.read(pendingLocationProvider.notifier).text = null;
+        ref.read(unlockedProvider.notifier).enabled = true;
+        if (mounted) {
+          context.go(pending ?? '/home');
+        }
+      } else {
+        unawaited(HapticFeedback.mediumImpact());
+        if (mounted) {
+          setState(() {
+            _error = 'Authentication cancelled or not recognized';
+          });
+        }
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = 'Could not authenticate: $e';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final colors = pulseColorsOf(context);
+
     return Scaffold(
-      body: Center(
-        child: SizedBox(
-          height: 48,
-          child: FilledButton(
-            onPressed: () async {
-              try {
-                final ok = await LocalAuthentication().authenticate(localizedReason: l10n.unlockReason);
-                if (ok) ref.read(unlockedProvider.notifier).enabled = true;
-              } on Object {
-                // Stay on the lock screen when the OS check fails.
-              }
-            },
-            child: Text(l10n.unlock),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Spacer(),
+              Container(
+                width: 88,
+                height: 88,
+                decoration: BoxDecoration(
+                  color: colors.cyan.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: colors.cyan.withValues(alpha: 0.35), width: 2),
+                ),
+                child: Icon(Icons.fingerprint, size: 48, color: colors.cyan),
+              ),
+              const SizedBox(height: 24),
+              Text(
+                'Syntropy Pulse',
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.5,
+                    ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Security Lock Active',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: colors.silver,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Biometric verification is required to resume network operations.',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: colors.mutedForeground,
+                      fontSize: 13,
+                    ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 20),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: colors.danger.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: colors.danger.withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.info_outline, size: 16, color: colors.danger),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: TextStyle(color: colors.danger, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const Spacer(),
+              SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: ElevatedButton.icon(
+                  key: const Key('unlock_button'),
+                  onPressed: _busy ? null : _authenticate,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: colors.cyan,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  icon: _busy
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.lock_open, size: 20),
+                  label: Text(
+                    _busy ? 'VERIFYING...' : l10n.unlock.toUpperCase(),
+                    style: const TextStyle(fontWeight: FontWeight.bold, letterSpacing: 1.1),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: () => ref.read(sessionProvider.notifier).logout(),
+                child: Text(
+                  l10n.signOut,
+                  style: TextStyle(color: colors.silver, fontSize: 13),
+                ),
+              ),
+            ],
           ),
         ),
       ),

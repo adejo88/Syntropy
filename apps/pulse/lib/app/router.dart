@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntropy_pulse/app/providers.dart';
+import 'package:syntropy_pulse/features/expenses/presentation/expenses_page.dart';
+import 'package:syntropy_pulse/features/expenses/presentation/log_expense_page.dart';
 import 'package:syntropy_pulse/features/operate/domain/operate_models.dart';
 import 'package:syntropy_pulse/features/operate/presentation/operate_pages.dart';
+import 'package:syntropy_pulse/features/packages/presentation/create_package_page.dart';
 import 'package:syntropy_pulse/features/session/application/session_controller.dart';
 import 'package:syntropy_pulse/features/session/application/session_state.dart';
 import 'package:syntropy_pulse/features/session/presentation/sign_in_page.dart';
@@ -39,7 +42,12 @@ final routerProvider = Provider<GoRouter>((ref) {
         return loc == '/sign-in' ? null : '/sign-in';
       }
       final locked = ref.read(biometricEnabledProvider) && !ref.read(unlockedProvider);
-      if (locked) return loc == '/unlock' ? null : '/unlock';
+      if (locked) {
+        if (loc != '/unlock' && loc != '/sign-in' && loc != '/splash') {
+          ref.read(pendingLocationProvider.notifier).text = state.uri.path;
+        }
+        return loc == '/unlock' ? null : '/unlock';
+      }
       if (loc == '/sign-in' || loc == '/splash' || loc == '/rejected' || loc == '/unlock') {
         final pending = ref.read(pendingLocationProvider);
         ref.read(pendingLocationProvider.notifier).text = null;
@@ -96,6 +104,9 @@ final routerProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(path: '/payments', builder: (_, _) => const PaymentsPage()),
+      GoRoute(path: '/expenses', builder: (_, _) => const ExpensesPage()),
+      GoRoute(path: '/expenses/create', builder: (_, _) => const LogExpensePage()),
+      GoRoute(path: '/packages/create', builder: (_, _) => const CreatePackagePage()),
       GoRoute(path: '/vouchers', builder: (_, _) => const VouchersPage()),
       GoRoute(
         path: '/vouchers/issued',

@@ -95,8 +95,32 @@ class CoreApi implements SessionRepository, OperateRepository {
         siteName: '',
         status: row['status'] as String? ?? '',
         lastHandshake: parseTime(row['last_handshake_at']),
+        wgAllowedIp: row['wg_allowed_ip'] as String?,
       );
     }).toList();
+  }
+
+  @override
+  Future<RouterStatusRecord> routerStatus(String routerId) async {
+    final body = await _get('/v1/routers/$routerId/status');
+    return RouterStatusRecord(
+      routerId: routerId,
+      status: body['status'] as String? ?? '',
+      online: body['online'] as bool? ?? (body['status'] == 'online'),
+      lastHandshakeAt: parseTime(body['last_handshake_at']),
+      wgAllowedIp: body['wg_allowed_ip'] as String?,
+      cpuLoadPct: (body['cpu_load_pct'] as num?)?.toDouble(),
+      memoryUsedPct: (body['memory_used_pct'] as num?)?.toDouble(),
+      diskUsedPct: (body['disk_used_pct'] as num?)?.toDouble(),
+      temperatureC: (body['temperature_c'] as num?)?.toDouble(),
+      uptimeSec: jsonIntOrNull(body['uptime_sec']),
+      txBps: jsonIntOrNull(body['tx_bps']),
+      rxBps: jsonIntOrNull(body['rx_bps']),
+      osVersion: body['os_version'] as String?,
+      boardName: body['board_name'] as String?,
+      firmware: body['firmware'] as String?,
+      telemetryAt: parseTime(body['telemetry_at']),
+    );
   }
 
   @override
@@ -141,8 +165,50 @@ class CoreApi implements SessionRepository, OperateRepository {
         priceKobo: jsonInt(row['price_kobo']),
         durationSec: jsonInt(row['duration_sec']),
         active: row['active'] as bool? ?? true,
+        serviceType: row['service_type'] as String? ?? 'hotspot',
+        rateLimit: row['rate_limit'] as String? ?? '5M/2M',
+        dataBytes: jsonIntOrNull(row['data_bytes']),
+        sharedUsers: jsonInt(row['shared_users'] ?? 1),
+        framedPool: row['framed_pool'] as String?,
       );
     }).toList();
+  }
+
+  @override
+  Future<PackageRecord> createPackage({
+    required String name,
+    required String serviceType,
+    required int priceKobo,
+    required int durationSec,
+    required String rateLimit,
+    int? dataBytes,
+    int sharedUsers = 1,
+    String? framedPool,
+  }) async {
+    final payload = <String, dynamic>{
+      'name': name,
+      'service_type': serviceType,
+      'price_kobo': priceKobo,
+      'duration_sec': durationSec,
+      'data_bytes': dataBytes,
+      'rate_limit': rateLimit,
+      'shared_users': sharedUsers,
+      'active': true,
+      if (serviceType == 'pppoe' && framedPool != null && framedPool.isNotEmpty) 'framed_pool': framedPool,
+    };
+    final body = await _post('/v1/packages', payload);
+    return PackageRecord(
+      id: body['id'] as String? ?? '',
+      name: body['name'] as String? ?? name,
+      priceKobo: jsonInt(body['price_kobo']),
+      durationSec: jsonInt(body['duration_sec']),
+      active: body['active'] as bool? ?? true,
+      serviceType: body['service_type'] as String? ?? serviceType,
+      rateLimit: body['rate_limit'] as String? ?? rateLimit,
+      dataBytes: jsonIntOrNull(body['data_bytes']),
+      sharedUsers: jsonInt(body['shared_users'] ?? sharedUsers),
+      framedPool: body['framed_pool'] as String?,
+    );
   }
 
   @override
@@ -224,6 +290,59 @@ class CoreApi implements SessionRepository, OperateRepository {
   Future<void> deleteDevice(String id) async {
     try {
       await _dio.delete<dynamic>('/v1/me/devices/$id');
+    } on DioException catch (error) {
+      throw mapDio(error);
+    }
+  }
+
+  @override
+  Future<List<ExpenseRecord>> expenses() async {
+    return asItems(await _get('/v1/expenses')).map((row) {
+      return ExpenseRecord(
+        id: row['id'] as String? ?? '',
+        category: row['category'] as String? ?? 'other',
+        title: row['title'] as String? ?? '',
+        amountKobo: jsonInt(row['amount_kobo']),
+        expenseDate: row['expense_date'] as String? ?? '',
+        notes: row['notes'] as String?,
+        createdAt: parseTime(row['created_at']),
+        voidedAt: parseTime(row['voided_at']),
+      );
+    }).toList();
+  }
+
+  @override
+  Future<ExpenseRecord> createExpense({
+    required String category,
+    required String title,
+    required int amountKobo,
+    required String expenseDate,
+    String? notes,
+  }) async {
+    final payload = <String, dynamic>{
+      'category': category,
+      'title': title,
+      'amount_kobo': amountKobo,
+      'expense_date': expenseDate,
+      if (notes != null && notes.isNotEmpty) 'notes': notes,
+    };
+    final body = await _post('/v1/expenses', payload);
+    return ExpenseRecord(
+      id: body['id'] as String? ?? '',
+      category: body['category'] as String? ?? category,
+      title: body['title'] as String? ?? title,
+      amountKobo: jsonInt(body['amount_kobo']),
+      expenseDate: body['expense_date'] as String? ?? expenseDate,
+      notes: body['notes'] as String? ?? notes,
+      createdAt: parseTime(body['created_at']),
+      voidedAt: parseTime(body['voided_at']),
+    );
+  }
+
+  @override
+  Future<void> voidExpense(String id) async {
+    try {
+      await _dio.delete<dynamic>('/v1/expenses/$id');
     } on DioException catch (error) {
       throw mapDio(error);
     }
