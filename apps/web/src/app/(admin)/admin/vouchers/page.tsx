@@ -279,7 +279,7 @@ export default function AdminVouchersPage() {
             : undefined,
           expires_label: row?.expires_at
             ? new Date(row.expires_at).toLocaleDateString()
-            : "90 days from issue",
+            : "90 days",
           shared_users: fromBatch ? undefined : pkg?.shared_users,
         };
       }),

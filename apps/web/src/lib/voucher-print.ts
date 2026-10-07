@@ -94,6 +94,43 @@ export function voucherFootnote(
 }
 
 /**
+ * Formats voucher expiry into a compact, non-wrapping badge for printed cards.
+ * Prevents multi-line word breaks like "90 DAYS FROM / ISSUE".
+ * Examples:
+ *   "90 days from issue" -> "Exp 90d"
+ *   "90 days"            -> "Exp 90d"
+ *   "24 hours"           -> "Exp 24h"
+ *   "2026-12-31"         -> "Exp 31/12/26"
+ *   "10/05/2026"         -> "Exp 10/05/26"
+ */
+export function formatCompactExpiry(raw?: string): string {
+  if (!raw) return "Exp 90d";
+  const trimmed = raw.trim();
+  if (!trimmed) return "Exp 90d";
+
+  const daysMatch = trimmed.match(/^(\d+)\s*days?(?:\s+from\s+issue)?$/i);
+  if (daysMatch) return `Exp ${daysMatch[1]}d`;
+
+  const hoursMatch = trimmed.match(/^(\d+)\s*hours?(?:\s+from\s+issue)?$/i);
+  if (hoursMatch) return `Exp ${hoursMatch[1]}h`;
+
+  if (/^(exp|valid)\b/i.test(trimmed)) {
+    return trimmed.replace(/\s+from\s+issue$/i, "");
+  }
+
+  const dateParsed = Date.parse(trimmed);
+  if (!isNaN(dateParsed) && (trimmed.includes("-") || trimmed.includes("/"))) {
+    const d = new Date(dateParsed);
+    const day = String(d.getDate()).padStart(2, "0");
+    const month = String(d.getMonth() + 1).padStart(2, "0");
+    const year = String(d.getFullYear()).slice(-2);
+    return `Exp ${day}/${month}/${year}`;
+  }
+
+  return trimmed.length <= 12 ? `Exp ${trimmed}` : trimmed.slice(0, 12);
+}
+
+/**
  * Resolves the payload encoded in the printed QR code.
  */
 export function resolveQrPayload(
@@ -245,7 +282,7 @@ export function buildPremiumVoucherPrintHTML(
     const barcode = showBarcode ? code128Svg(raw, isCompact24 ? 24 : 36) : "";
     const planName = v.package_name || "Wi‑Fi access";
     const duration = v.duration_label || "";
-    const expiry = v.expires_label || "90 days";
+    const expiry = formatCompactExpiry(v.expires_label);
     const footnote = voucherFootnote(v);
 
     if (isCompact24) {
@@ -357,8 +394,12 @@ export function buildPremiumVoucherPrintHTML(
             <div class="c-plan">${escapeHtml(planName)}</div>
             <div class="c-code">${escapeHtml(code)}</div>
             <div class="c-meta">
-              ${duration ? `<span>${escapeHtml(duration)}</span> · ` : ""}
+              ${duration ? `<span>${escapeHtml(duration)}</span><span class="c-dot">·</span>` : ""}
               <span>${escapeHtml(footnote)}</span>
+            </div>
+            <div class="c-foot">
+              <span class="c-serial">SN ${escapeHtml(sn)}</span>
+              <span class="c-expiry">${escapeHtml(expiry)}</span>
             </div>
           </div>
         </div>
@@ -554,26 +595,46 @@ export function buildPremiumVoucherPrintHTML(
       height: 16px;
     }
     .card-compact-24 .c-meta {
-      font-size: 7pt;
-      color: #475569;
-      font-weight: 500;
-      margin-top: 1.2mm;
+      font-size: 6.8pt;
+      color: #334155;
+      font-weight: 600;
+      margin-top: 1mm;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      line-height: 1.2;
     }
     .card-compact-24 .c-dot {
       margin: 0 3px;
-      color: #94a3b8;
+      color: #cbd5e1;
+      font-weight: 400;
     }
     .card-compact-24 .c-foot {
       display: flex;
       justify-content: space-between;
-      font-size: 6pt;
-      color: #94a3b8;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
+      align-items: center;
+      gap: 1.5mm;
+      font-size: 5.6pt;
       margin-top: 1mm;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+    .card-compact-24 .c-serial,
+    .card-compact-24 .c-expiry {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .card-compact-24 .c-serial {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-weight: 600;
+      color: #94a3b8;
+      letter-spacing: 0.04em;
+    }
+    .card-compact-24 .c-expiry {
+      font-weight: 700;
+      color: #64748b;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
     }
 
     /* A4 Micro 28 Grid (4 x 7 = 28 / sheet) */
@@ -633,8 +694,25 @@ export function buildPremiumVoucherPrintHTML(
       letter-spacing: 0.08em;
       color: #09090b;
     }
-    .card-micro-28 .c-meta { font-size: 6.5pt; color: #64748b; margin-top: 1mm; }
-    .card-micro-28 .c-foot { font-size: 5.5pt; color: #94a3b8; text-transform: uppercase; margin-top: 0.5mm; }
+    .card-micro-28 .c-meta {
+      font-size: 6.5pt;
+      color: #334155;
+      font-weight: 600;
+      margin-top: 0.8mm;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .card-micro-28 .c-foot {
+      font-size: 5.5pt;
+      color: #94a3b8;
+      font-family: ui-monospace, monospace;
+      text-transform: uppercase;
+      margin-top: 0.5mm;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
 
     /* A4 Card 10 Grid (2 x 5 = 10 / sheet) */
     .sheet-a4-card-10 {
@@ -709,7 +787,39 @@ export function buildPremiumVoucherPrintHTML(
       font-family: ui-monospace, monospace;
       font-size: 11pt; font-weight: 800; letter-spacing: 0.1em; color: #000;
     }
-    .card-roll-58-eco .c-meta { font-size: 6.5pt; color: #555; }
+    .card-roll-58-eco .c-meta {
+      font-size: 6.8pt;
+      color: #334155;
+      font-weight: 600;
+      margin-top: 0.8mm;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .card-roll-58-eco .c-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1.5mm;
+      font-size: 5.5pt;
+      margin-top: 0.8mm;
+      white-space: nowrap;
+    }
+    .card-roll-58-eco .c-serial,
+    .card-roll-58-eco .c-expiry {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .card-roll-58-eco .c-serial {
+      font-family: ui-monospace, monospace;
+      color: #94a3b8;
+      font-weight: 600;
+    }
+    .card-roll-58-eco .c-expiry {
+      color: #64748b;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
     .card-roll-58-eco .c-cut-line { font-size: 7pt; color: #aaa; text-align: center; margin-top: 2mm; }
 
     .sheet-roll-80-eco { width: 76mm; margin: 0 auto; }
@@ -732,7 +842,39 @@ export function buildPremiumVoucherPrintHTML(
       font-family: ui-monospace, monospace;
       font-size: 14pt; font-weight: 800; letter-spacing: 0.12em; color: #000;
     }
-    .card-roll-80-eco .c-meta { font-size: 7pt; color: #555; }
+    .card-roll-80-eco .c-meta {
+      font-size: 7.2pt;
+      color: #334155;
+      font-weight: 600;
+      margin-top: 1mm;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .card-roll-80-eco .c-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 2mm;
+      font-size: 6pt;
+      margin-top: 1mm;
+      white-space: nowrap;
+    }
+    .card-roll-80-eco .c-serial,
+    .card-roll-80-eco .c-expiry {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .card-roll-80-eco .c-serial {
+      font-family: ui-monospace, monospace;
+      color: #94a3b8;
+      font-weight: 600;
+    }
+    .card-roll-80-eco .c-expiry {
+      color: #64748b;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
     .card-roll-80-eco .c-cut-line { font-size: 8pt; color: #aaa; text-align: center; margin-top: 2mm; }
 
     /* Legacy A4 & Roll layout styles */

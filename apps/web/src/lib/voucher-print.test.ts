@@ -2,10 +2,23 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildPremiumVoucherPrintHTML,
+  formatCompactExpiry,
   groupVoucherCode,
   resolveQrPayload,
   voucherFootnote,
 } from "./voucher-print.ts";
+
+test("formatCompactExpiry converts verbose strings to compact non-wrapping labels", () => {
+  assert.equal(formatCompactExpiry("90 days from issue"), "Exp 90d");
+  assert.equal(formatCompactExpiry("90 days"), "Exp 90d");
+  assert.equal(formatCompactExpiry("30 days"), "Exp 30d");
+  assert.equal(formatCompactExpiry("24 hours"), "Exp 24h");
+  assert.equal(formatCompactExpiry(undefined), "Exp 90d");
+  assert.equal(formatCompactExpiry(""), "Exp 90d");
+  assert.equal(formatCompactExpiry("Valid 90d"), "Valid 90d");
+  assert.equal(formatCompactExpiry("Exp 90d"), "Exp 90d");
+  assert.equal(formatCompactExpiry("2027-01-03"), "Exp 03/01/27");
+});
 
 test("groupVoucherCode groups 10 chars as 5-5", () => {
   assert.equal(groupVoucherCode("AB12CD34EF"), "AB12C-D34EF");

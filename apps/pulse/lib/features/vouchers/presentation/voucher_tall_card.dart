@@ -512,17 +512,22 @@ class VoucherTallCard extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    serialHint,
-                    style: const TextStyle(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w600,
-                      fontFamily: 'monospace',
-                      color: Color(0xFF64748B),
+                  Flexible(
+                    child: Text(
+                      serialHint,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w600,
+                        fontFamily: 'monospace',
+                        color: Color(0xFF64748B),
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 8),
                   const Text(
-                    'VALID FOR 90 DAYS',
+                    'EXP 90D',
                     style: TextStyle(
                       fontSize: 8.5,
                       fontWeight: FontWeight.w700,
