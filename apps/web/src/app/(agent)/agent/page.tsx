@@ -208,6 +208,7 @@ export default function AgentConsole() {
           package_name: "Wi‑Fi access",
           expires_label: "90 days",
         })),
+        { layout: "a4-compact-24", showQr: true, showPrice: true },
       );
     });
   }

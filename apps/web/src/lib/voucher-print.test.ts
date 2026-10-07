@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   buildPremiumVoucherPrintHTML,
   groupVoucherCode,
+  resolveQrPayload,
   voucherFootnote,
 } from "./voucher-print.ts";
 
@@ -24,17 +25,43 @@ test("groupVoucherCode ignores dashes already in the input", () => {
 });
 
 test("voucherFootnote states only what the caller knows", () => {
-  assert.equal(voucherFootnote({ shared_users: 1, max_redemptions: 1 }), "One device · Single use");
+  assert.equal(voucherFootnote({ shared_users: 1, max_redemptions: 1 }), "1 device · Single use");
   assert.equal(
     voucherFootnote({ shared_users: 4, max_redemptions: 25 }),
     "4 devices · 25 redemptions",
   );
   assert.equal(voucherFootnote({ shared_users: 3 }), "3 devices");
   assert.equal(voucherFootnote({ max_redemptions: 1 }), "Single use");
-  assert.equal(voucherFootnote({}), "Redeem at the login page");
+  assert.equal(voucherFootnote({}), "Wi‑Fi access");
 });
 
-test("printed card uses the grouped code and its own footnote", () => {
+test("resolveQrPayload resolves portal URL with slug and code", () => {
+  const url = resolveQrPayload("B7K49MP2X5", {
+    portalBaseUrl: "https://connect.syntropy.com.ng",
+    slug: "ikeja-cafe",
+  });
+  assert.equal(
+    url,
+    "https://connect.syntropy.com.ng/p/ikeja-cafe?code=B7K49MP2X5",
+  );
+});
+
+test("resolveQrPayload resolves gateway IP direct login", () => {
+  const url = resolveQrPayload("B7K49MP2X5", {
+    qrTarget: "gateway",
+    gatewayIp: "10.5.50.1",
+  });
+  assert.equal(url, "http://10.5.50.1/login?code=B7K49MP2X5");
+});
+
+test("resolveQrPayload returns raw code for code-only target", () => {
+  const payload = resolveQrPayload("B7K49MP2X5", {
+    qrTarget: "code-only",
+  });
+  assert.equal(payload, "B7K49MP2X5");
+});
+
+test("printed card uses default a4-compact-24 layout with QR code and grouped code", () => {
   const html = buildPremiumVoucherPrintHTML([
     {
       code: "SS1939546808",
@@ -45,5 +72,54 @@ test("printed card uses the grouped code and its own footnote", () => {
   ]);
   assert.ok(html.includes("SS19-3954-6808"));
   assert.ok(html.includes("2 devices · 5 redemptions"));
-  assert.ok(!html.includes("One device · single use"));
+  assert.ok(html.includes("card-compact-24"));
+  assert.ok(html.includes("grid-a4-compact-24"));
+  assert.ok(html.includes("SCAN TO GO"));
+  assert.ok(html.includes("<svg")); // QR code SVG included
+  assert.ok(!html.includes('<div class="c-barcode">')); // Barcode hidden by default in compact
+});
+
+test("printed card supports roll-58-eco layout", () => {
+  const html = buildPremiumVoucherPrintHTML(
+    [
+      {
+        code: "B7K49MP2X5",
+        price_kobo: 50000,
+        package_name: "1-Day Unlimited",
+      },
+    ],
+    { layout: "roll-58-eco" },
+  );
+  assert.ok(html.includes("card-roll-58-eco"));
+  assert.ok(html.includes("58mm auto"));
+  assert.ok(html.includes("1-Day Unlimited"));
+  assert.ok(html.includes("<svg"));
+});
+
+test("printed card respects showQr=false and showBarcode=true", () => {
+  const html = buildPremiumVoucherPrintHTML(
+    [
+      {
+        code: "B7K49MP2X5",
+        price_kobo: 50000,
+      },
+    ],
+    { showQr: false, showBarcode: true },
+  );
+  assert.ok(!html.includes("SCAN TO GO"));
+  assert.ok(html.includes("c-barcode"));
+});
+
+test("copies parameter multiplies cards correctly", () => {
+  const html = buildPremiumVoucherPrintHTML(
+    [
+      {
+        code: "B7K49MP2X5",
+        price_kobo: 50000,
+      },
+    ],
+    { copies: 3 },
+  );
+  const count = (html.match(/class="card card-compact-24"/g) || []).length;
+  assert.equal(count, 3);
 });

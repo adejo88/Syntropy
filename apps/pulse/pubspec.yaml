@@ -43,6 +43,7 @@ dependencies:
   shared_preferences: ^2.5.3
   timezone: ^0.10.1
   printing: ^5.15.1
+  barcode: ^2.2.9
   pdf: ^3.13.1
   share_plus: ^13.3.1
   url_launcher: ^6.3.3

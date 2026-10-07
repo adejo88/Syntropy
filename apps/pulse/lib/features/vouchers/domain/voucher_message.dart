@@ -1,3 +1,4 @@
+import 'package:syntropy_pulse/domain/money.dart';
 import 'package:syntropy_pulse/domain/phone.dart';
 import 'package:syntropy_pulse/features/operate/domain/operate_models.dart';
 
@@ -35,6 +36,30 @@ String voucherText({required String planName, required List<IssuedVoucher> vouch
   }
   final title = planName.isEmpty ? 'Wi-Fi vouchers' : 'Wi-Fi vouchers for $planName';
   return '$title\n$shown\nOpen the Wi-Fi portal and enter a code under "Voucher".';
+}
+
+/// Formatted digital ticket text for WhatsApp or Telegram message dispatch.
+String formatTicketMessage({
+  required String planName,
+  required IssuedVoucher voucher,
+  int durationSec = 0,
+  String portalUrl = 'https://connect.syntropy.com.ng',
+}) {
+  final code = voucher.code;
+  final price = formatNaira(voucher.priceKobo);
+  final dur = durationSec > 0 ? planLength(durationSec) : 'Active on login';
+  final plan = planName.isEmpty ? 'Wi-Fi Access' : planName;
+  return '🎟️ SYNTROPY WI-FI ACCESS PASS\n'
+      '━━━━━━━━━━━━━━━━━━━━\n'
+      'Plan: $plan\n'
+      'Price: $price\n'
+      'Duration: $dur\n'
+      'Devices: 1 Device\n\n'
+      'VOUCHER CODE:\n'
+      '$code\n\n'
+      'Open the Wi-Fi portal and enter this code under "Voucher", or visit:\n'
+      '$portalUrl?code=$code\n'
+      '━━━━━━━━━━━━━━━━━━━━';
 }
 
 Uri whatsappUri({required String text, String phone = ''}) {

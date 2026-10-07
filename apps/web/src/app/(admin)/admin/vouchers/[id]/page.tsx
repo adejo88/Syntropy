@@ -244,7 +244,7 @@ export default function VoucherDetailPage() {
             max_redemptions: item.max_redemptions,
           },
         ],
-        { layout: "a4-2x4", showPrice: true, showBarcode: true, copies: 1 },
+        { layout: "a4-compact-24", showPrice: true, showQr: true, showBarcode: false, copies: 1 },
       );
       if (!opened) toast.error("The browser blocked the print pop-up window.");
     } finally {

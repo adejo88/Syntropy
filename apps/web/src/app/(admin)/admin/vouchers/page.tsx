@@ -118,9 +118,10 @@ export default function AdminVouchersPage() {
   const [issuing, setIssuing] = useState(false);
   const [lastIssued, setLastIssued] = useState<Issued[]>([]);
   const [printOpen, setPrintOpen] = useState(false);
-  const [printLayout, setPrintLayout] = useState<PrintLayout>("a4-2x4");
+  const [printLayout, setPrintLayout] = useState<PrintLayout>("a4-compact-24");
   const [printPrice, setPrintPrice] = useState(true);
-  const [printBarcode, setPrintBarcode] = useState(true);
+  const [printBarcode, setPrintBarcode] = useState(false);
+  const [printQr, setPrintQr] = useState(true);
   const [printCopies, setPrintCopies] = useState(1);
   const [printQueue, setPrintQueue] = useState<Issued[]>([]);
   const [reprinting, setReprinting] = useState<string | null>(null);
@@ -286,6 +287,7 @@ export default function AdminVouchersPage() {
         layout: printLayout,
         showPrice: printPrice,
         showBarcode: printBarcode,
+        showQr: printQr,
         copies: printCopies,
       },
     );
@@ -771,6 +773,13 @@ export default function AdminVouchersPage() {
             <div className="flex flex-wrap gap-x-6 gap-y-2">
               <label className="flex items-center gap-2 text-sm">
                 <Checkbox
+                  checked={printQr}
+                  onCheckedChange={(v) => setPrintQr(v === true)}
+                />
+                Show QR code
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
                   checked={printPrice}
                   onCheckedChange={(v) => setPrintPrice(v === true)}
                 />
@@ -913,10 +922,15 @@ const CASING_OPTIONS: DropdownOption[] = [
 ];
 
 const LAYOUT_OPTIONS: DropdownOption[] = [
-  { value: "a4-2x4", label: "A4 · large cards", detail: "8 per sheet" },
-  { value: "a4-3x3", label: "A4 · dense grid", detail: "9 per sheet" },
-  { value: "roll-58", label: "58 mm thermal", detail: "receipt roll" },
-  { value: "roll-80", label: "80 mm thermal", detail: "receipt roll" },
+  { value: "a4-compact-24", label: "A4 · 24 vouchers (Compact Eco)", detail: "3×8 grid · 67% paper saving" },
+  { value: "a4-micro-28", label: "A4 · 28 vouchers (Micro)", detail: "4×7 grid · maximum density" },
+  { value: "a4-card-10", label: "A4 · 10 vouchers (Cards)", detail: "2×5 luxury business cards" },
+  { value: "roll-58-eco", label: "58 mm POS (Eco)", detail: "35 mm ticket · low paper use" },
+  { value: "roll-80-eco", label: "80 mm POS (Eco)", detail: "34 mm ticket · low paper use" },
+  { value: "a4-2x4", label: "A4 · 8 vouchers (Legacy)", detail: "large format" },
+  { value: "a4-3x3", label: "A4 · 9 vouchers (Legacy)", detail: "square format" },
+  { value: "roll-58", label: "58 mm thermal (Standard)", detail: "receipt roll" },
+  { value: "roll-80", label: "80 mm thermal (Standard)", detail: "receipt roll" },
 ];
 
 // Kept in step with agents.CodeFormat's alphabets so the preview cannot promise

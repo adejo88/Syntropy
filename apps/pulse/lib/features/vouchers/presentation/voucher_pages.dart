@@ -13,6 +13,7 @@ import 'package:syntropy_pulse/features/session/application/session_controller.d
 import 'package:syntropy_pulse/features/session/application/session_state.dart';
 import 'package:syntropy_pulse/features/vouchers/domain/voucher_message.dart';
 import 'package:syntropy_pulse/features/vouchers/presentation/voucher_delivery.dart';
+import 'package:syntropy_pulse/features/vouchers/presentation/voucher_tall_card.dart';
 import 'package:syntropy_pulse/l10n/app_localizations.dart';
 
 final packagesProvider = FutureProvider<List<PackageRecord>>((ref) {
@@ -311,6 +312,7 @@ class VoucherIssuedPage extends ConsumerStatefulWidget {
 }
 
 class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
+  final GlobalKey _cardKey = GlobalKey();
   String? _notice;
 
   Future<void> _run(Future<void> Function() action, {String? done}) async {
@@ -322,6 +324,108 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
     }
   }
 
+  Future<void> _shareCardImage(IssuedVoucher single, String text) async {
+    try {
+      final bytes = await captureCardPng(_cardKey);
+      await _run(() => shareVoucherImage(bytes, text: text));
+    } on Object catch (error) {
+      if (mounted) setState(() => _notice = 'Card image: $error');
+    }
+  }
+
+  Future<void> _showSendToPhoneSheet(BuildContext context, IssuedVoucher single) async {
+    final l10n = AppLocalizations.of(context)!;
+    final colors = pulseColorsOf(context);
+    final phoneController = TextEditingController(text: widget.issue.phone);
+    final ticketText = formatTicketMessage(
+      planName: widget.issue.planName,
+      voucher: single,
+    );
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: colors.surfaceCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return Padding(
+          padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(ctx).viewInsets.bottom + 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'SEND TO PHONE NUMBER',
+                    style: Theme.of(ctx).textTheme.labelLarge?.copyWith(
+                          color: colors.cyan,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.1,
+                        ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 20),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Send digital access pass directly to client via WhatsApp or Telegram.',
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(color: colors.silver),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: phoneController,
+                keyboardType: TextInputType.phone,
+                autofocus: widget.issue.phone.isEmpty,
+                decoration: InputDecoration(
+                  labelText: 'Customer Phone (e.g. 08031234567)',
+                  prefixIcon: const Icon(Icons.phone_outlined),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                onPressed: () async {
+                  Navigator.of(ctx).pop();
+                  final phone = phoneController.text.trim();
+                  final uri = whatsappUri(text: ticketText, phone: phone);
+                  await _run(() => openVoucherLink(uri));
+                },
+                icon: const Icon(Icons.chat_bubble_outline, size: 18),
+                label: Text(l10n.whatsapp),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  Navigator.of(ctx).pop();
+                  await _shareCardImage(single, ticketText);
+                },
+                icon: const Icon(Icons.image_outlined, size: 18),
+                label: const Text('Share Card Image'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  Navigator.of(ctx).pop();
+                  final uri = telegramUri(ticketText);
+                  await _run(() => openVoucherLink(uri));
+                },
+                icon: const Icon(Icons.send_outlined, size: 18),
+                label: Text(l10n.telegram),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
@@ -329,6 +433,7 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
     final issue = widget.issue;
     final text = voucherText(planName: issue.planName, vouchers: issue.vouchers);
     final single = issue.vouchers.length == 1 ? issue.vouchers.first : null;
+
     return Scaffold(
       appBar: AppBar(title: Text(l10n.vouchers)),
       body: ListView(
@@ -336,61 +441,27 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
         children: [
           Text(l10n.codesOnce, style: Theme.of(context).textTheme.bodyMedium),
           const SizedBox(height: 16),
-          PulseCard(
-            padding: const EdgeInsets.all(20),
-            borderColor: colors.cyan.withValues(alpha: 0.4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (single != null) ...[
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        issue.planName.toUpperCase(),
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: colors.cyan,
-                              letterSpacing: 1.1,
-                              fontWeight: FontWeight.w700,
-                            ),
-                      ),
-                      Text(
-                        formatNaira(single.priceKobo),
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(color: colors.cyan),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: colors.deepSpace,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.6)),
-                    ),
-                    alignment: Alignment.center,
-                    child: SelectableText(
-                      single.code,
-                      style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                            fontSize: 28,
-                            fontFamily: 'monospace',
-                            letterSpacing: 1.5,
-                            color: Colors.white,
-                          ),
-                    ),
-                  ),
-                  if (issue.phone.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Icon(Icons.phone_android, size: 16, color: colors.silver),
-                        const SizedBox(width: 6),
-                        Text(issue.phone, style: Theme.of(context).textTheme.bodyLarge),
-                      ],
-                    ),
-                  ],
-                ] else ...[
+          if (single != null) ...[
+            Center(
+              child: RepaintBoundary(
+                key: _cardKey,
+                child: VoucherTallCard(
+                  voucher: single,
+                  planName: issue.planName,
+                  portalBaseUrl: 'https://connect.syntropy.com.ng',
+                  onCopy: () {
+                    if (mounted) setState(() => _notice = l10n.copied);
+                  },
+                ),
+              ),
+            ),
+          ] else ...[
+            PulseCard(
+              padding: const EdgeInsets.all(20),
+              borderColor: colors.cyan.withValues(alpha: 0.4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
                     '${issue.planName.toUpperCase()} · ${issue.vouchers.length} VOUCHERS',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -425,9 +496,9 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
                       ),
                     ),
                 ],
-              ],
+              ),
             ),
-          ),
+          ],
           if (_notice != null) ...[
             const SizedBox(height: 12),
             Container(
@@ -444,6 +515,20 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
             ),
           ],
           const SizedBox(height: 24),
+          if (single != null) ...[
+            FilledButton.icon(
+              onPressed: () => _showSendToPhoneSheet(context, single),
+              icon: const Icon(Icons.send_rounded, size: 18),
+              label: const Text('Send to Phone Number'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () => _shareCardImage(single, text),
+              icon: const Icon(Icons.image_outlined, size: 18),
+              label: const Text('Share Card Image'),
+            ),
+            const SizedBox(height: 10),
+          ],
           FilledButton.icon(
             onPressed: () => _run(() => openVoucherLink(whatsappUri(text: text, phone: issue.phone))),
             icon: const Icon(Icons.chat_bubble_outline, size: 18),
