@@ -242,11 +242,20 @@ func HotspotALoginHTML() string {
   <meta http-equiv="refresh" content="3;url=$(link-redirect)" />
   <title>Syntropy — Connected</title>
   <style>
-    body{font-family:sans-serif;text-align:center;padding:2rem}
-    a{color:#00B8A9;font-weight:700}
+    body{font-family:sans-serif;background:#F2F7F5;color:#0F1D2D;text-align:center;margin:0;padding:1.5rem}
+    .box{max-width:22rem;margin:2rem auto;padding:1.5rem;background:#fff;border:1px solid #e2e8f0;border-radius:1rem;box-shadow:0 4px 6px -1px rgba(0,0,0,0.05)}
+    .check{width:44px;height:44px;margin:0 auto .75rem;background:#dcfce7;color:#15803d;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700}
+    h1{font-size:1.15rem;margin:0 0 .4rem}
+    p{margin:.4rem 0;color:#64748B;font-size:.9rem;line-height:1.4}
+    .cna-box{display:none;background:#f0fdf4;border:1px solid #86efac;border-radius:.75rem;padding:.85rem;margin:1rem auto 0;text-align:left}
+    .cna-box b{color:#166534}
+    .cna-box p{color:#15803d;margin:.25rem 0 0;font-size:.85rem}
+    a.btn{display:inline-block;margin-top:1rem;padding:.85rem 1.4rem;background:#00B8A9;color:#fff;
+      text-decoration:none;border-radius:.75rem;font-weight:700;font-size:.95rem}
   </style>
   <script>
     (function () {
+      var isApple = /CaptiveNetworkSupport/i.test(navigator.userAgent) || /iPhone|iPad|Macintosh/i.test(navigator.userAgent);
       var CNA = "http://connectivitycheck.gstatic.com/generate_204";
       var raw = "$(link-redirect)";
       var u = CNA;
@@ -258,15 +267,37 @@ func HotspotALoginHTML() string {
         var bad = p.indexOf("/p/") === 0 || p === "/login" || p === "/status" || p === "/logout" || /connect\.html$/.test(p) || /login\.html$/.test(p);
         if (!bad && (t.protocol === "http:" || t.protocol === "https:")) u = t.href;
       } catch (e) { /* keep CNA default */ }
+
+      window.addEventListener("DOMContentLoaded", function () {
+        if (isApple) {
+          var ab = document.getElementById("apple-cna-box");
+          if (ab) ab.style.display = "block";
+        }
+      });
+
       setTimeout(function () {
+        // Apple CNA sheet is modal and closed by user tapping Done; do not replace to 204
+        if (isApple && u === CNA) return;
         try { window.location.replace(u); } catch (e) { window.location.href = u; }
       }, 3000);
     })();
   </script>
 </head>
 <body>
-  <p>Connected. Keep this page open a moment so Wi-Fi can finish.</p>
-  <p><a href="$(link-redirect)">Continue</a></p>
+  <div class="box">
+    <div class="check">✓</div>
+    <h1>You are connected!</h1>
+    <p>Internet access is now active on your device.</p>
+
+    <div id="apple-cna-box" class="cna-box">
+      <b>Apple iPhone / iPad / Mac:</b>
+      <p>Tap <b>Done</b> in the top right corner to close this window and start browsing.</p>
+    </div>
+
+    <div>
+      <a class="btn" href="$(link-redirect)">Continue</a>
+    </div>
+  </div>
 </body>
 </html>
 `

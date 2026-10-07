@@ -259,15 +259,18 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 		orgID     uuid.UUID
 		eventType string
 		payload   json.RawMessage
+		attempts  int
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT id, org_id, event_type, payload
+		SELECT id, org_id, event_type, payload, attempts
 		FROM outbox
 		WHERE status = 'pending' AND next_attempt_at <= NOW()
-		ORDER BY created_at
+		ORDER BY 
+			CASE WHEN event_type IN ('provision', 'verify_and_fulfill') THEN 1 ELSE 2 END ASC,
+			created_at ASC
 		FOR UPDATE SKIP LOCKED
 		LIMIT 1
-	`).Scan(&id, &orgID, &eventType, &payload)
+	`).Scan(&id, &orgID, &eventType, &payload, &attempts)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -376,6 +379,14 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 	}
 
 	if processErr != nil {
+		if attempts >= 3 {
+			_, _ = r.pool.Exec(ctx, `
+				UPDATE outbox SET status = 'dead', last_error = $2, processed_at = NOW()
+				WHERE id = $1 AND status = 'processing'
+			`, id, "max_retries_exceeded: "+processErr.Error())
+			slog.Warn("outbox event permanently failed after retries", "id", id, "type", eventType, "attempts", attempts, "error", processErr)
+			return true, nil
+		}
 		_, _ = r.pool.Exec(ctx, `
 			UPDATE outbox SET status = 'pending', last_error = $2, next_attempt_at = NOW() + interval '10 seconds'
 			WHERE id = $1 AND status = 'processing'

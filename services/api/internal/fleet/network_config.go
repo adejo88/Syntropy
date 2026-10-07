@@ -137,9 +137,11 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 		report = append(report, ApplyReportItem{Code: "ports", Message: "No bridge ports selected", OK: false})
 	} else {
 		for _, ifc := range ports {
-			ops = append(ops, addOp("/interface/bridge/port", map[string]string{
+			op := addOp("/interface/bridge/port", map[string]string{
 				"bridge": bridge, "interface": ifc, "comment": "syntropy-hs-port",
-			}))
+			})
+			op.Optional = true
+			ops = append(ops, op)
 		}
 		report = append(report, ApplyReportItem{
 			Code: "ports", Message: "Bridge ports added: " + strings.Join(ports, ", "), OK: true,
@@ -296,6 +298,13 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 	// --- NTP health (idempotent) ---
 	ops = append(ops, setOp("/system/ntp/client", nil, map[string]string{"enabled": "yes"}))
 	report = append(report, ApplyReportItem{Code: "ntp", Message: "NTP configured", OK: true})
+
+	// --- RADIUS incoming (CoA / Disconnect on UDP 3799) ---
+	ops = append(ops, setOp("/radius/incoming", nil, map[string]string{
+		"accept": "yes",
+		"port":   "3799",
+	}))
+	report = append(report, ApplyReportItem{Code: "radius_incoming", Message: "RADIUS CoA listener enabled on port 3799", OK: true})
 
 	// --- Identity ---
 	if nasID != "" {

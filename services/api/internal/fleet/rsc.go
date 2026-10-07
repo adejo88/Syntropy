@@ -1331,7 +1331,7 @@ func hostOnlyNoPort(raw string) string {
 	return s
 }
 
-// filterBridgePorts drops empty names and the WAN interface (never bridge uplink).
+// filterBridgePorts drops empty names, the WAN interface, and loopback/bridge/tunnel interfaces.
 func filterBridgePorts(ports []string, wan string) []string {
 	wan = strings.TrimSpace(wan)
 	if wan == "" {
@@ -1342,6 +1342,12 @@ func filterBridgePorts(ports []string, wan string) []string {
 	for _, p := range ports {
 		p = strings.TrimSpace(p)
 		if p == "" || p == wan || seen[p] {
+			continue
+		}
+		pLower := strings.ToLower(p)
+		if pLower == "lo" || strings.HasPrefix(pLower, "bridge") ||
+			strings.HasPrefix(pLower, "wg") || strings.HasPrefix(pLower, "vlan") ||
+			strings.HasPrefix(pLower, "gre") || strings.HasPrefix(pLower, "ovpn") {
 			continue
 		}
 		// Basic RouterOS interface name safety

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 )
 
 // CoARequest is sent to hub-agent POST /internal/v1/coa.
@@ -33,8 +34,12 @@ func (c *HubClient) SendCoA(ctx context.Context, req CoARequest) (CoAResponse, e
 	if !c.Enabled() {
 		return CoAResponse{Accepted: false, Code: "HUB_DISABLED", Message: "hub-agent not configured"}, nil
 	}
+	// Bound CoA request timeout so unreachable NAS UDP sockets do not block worker threads.
+	coaCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+
 	b, _ := json.Marshal(req)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/internal/v1/coa", bytes.NewReader(b))
+	httpReq, err := http.NewRequestWithContext(coaCtx, http.MethodPost, c.base+"/internal/v1/coa", bytes.NewReader(b))
 	if err != nil {
 		return CoAResponse{}, err
 	}

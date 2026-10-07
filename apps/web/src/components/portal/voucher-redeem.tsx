@@ -245,6 +245,13 @@ export function VoucherRedeem({
           </p>
         </div>
 
+        {!mac && (
+          <div className="rounded-none border border-border bg-muted/40 p-3 text-xs text-muted-foreground flex items-center gap-2">
+            <Wifi className="size-4 shrink-0 text-foreground" aria-hidden />
+            <span>Ensure you are connected to the Wi‑Fi network before redeeming.</span>
+          </div>
+        )}
+
         {/* Voucher Form — the one task on this screen */}
         <form onSubmit={form.handleSubmit(onValid)} className="space-y-5">
           <div className="space-y-2">

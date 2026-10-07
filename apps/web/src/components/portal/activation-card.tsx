@@ -221,6 +221,13 @@ export function ActivationCard({
         <p className="text-sm text-muted-foreground">
           {parts.length > 0 ? `Enjoy — ${parts.join(" · ")}.` : "Enjoy your Wi‑Fi."}
         </p>
+        {typeof navigator !== "undefined" &&
+          (/iPhone|iPad|Macintosh/i.test(navigator.userAgent) ||
+            /CaptiveNetworkSupport/i.test(navigator.userAgent)) && (
+          <div className="rounded-none border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+            iPhone / iPad: Tap <strong>Done</strong> in the top-right corner to close this window.
+          </div>
+        )}
         <Link
           href={`/p/${encodeURIComponent(slug)}/stats${window.location.search || ""}`}
           className="inline-flex min-h-11 items-center gap-1.5 text-xs font-bold uppercase tracking-widest text-foreground underline underline-offset-4"

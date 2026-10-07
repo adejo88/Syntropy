@@ -103,6 +103,7 @@ var allowedMenus = map[string]struct{}{
 	"/ip/neighbor/discovery-settings": {},
 	"/tool/bandwidth-server":          {},
 	"/ip/cloud":                       {},
+	"/radius/incoming":                {},
 }
 
 // OpResult is the honest per-op outcome.

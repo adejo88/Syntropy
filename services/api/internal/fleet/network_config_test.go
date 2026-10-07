@@ -93,7 +93,7 @@ func TestRenderRSCCompleteSiteKitPorts(t *testing.T) {
 }
 
 func TestFilterBridgePorts(t *testing.T) {
-	got := filterBridgePorts([]string{"ether1", "ether2", "ether2", "evil;drop", "wlan1"}, "ether1")
+	got := filterBridgePorts([]string{"ether1", "ether2", "ether2", "evil;drop", "lo", "bridge-syntropy-mgmt", "wg-syntropy", "wlan1"}, "ether1")
 	if len(got) != 2 || got[0] != "ether2" || got[1] != "wlan1" {
 		t.Fatalf("unexpected %v", got)
 	}

@@ -104,7 +104,7 @@ func allowedMenuKey(menu string) bool {
 		"/interface/wifi/configuration", "/interface/list", "/interface/list/member",
 		"/interface/pppoe-server/server", "/ppp/profile", "/ppp/pppoe-server",
 		"/system/scheduler", "/system/graphing/resource", "/system/ntp/client",
-		"/system/identity", "/system/reboot":
+		"/system/identity", "/system/reboot", "/radius/incoming":
 		return true
 	}
 	return false

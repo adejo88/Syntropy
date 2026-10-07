@@ -35,15 +35,18 @@ sql {
 	pool {
 		# Budget: Postgres max_connections=100 must cover pgbouncer (40) +
 		# api/worker pools + superuser reserve; keep FR well under the rest.
-		start = 10
-		min = 10
-		max = 32
-		spare = 5
-		uses = 0
-		retry_delay = 2
-		connect_timeout = 3.0
-		lifetime = 0
-		idle_timeout = 60
+		start = 5
+		min = 5
+		max = 24
+		spare = 3
+		# Recycle connections after 1,000 queries to prevent memory leaks / stale state
+		uses = 1000
+		retry_delay = 1
+		connect_timeout = 2.0
+		# Connection lifetime 30 minutes (1800s): connections are recycled,
+		# preventing stale socket retention and pool poisoning during DB recovery.
+		lifetime = 1800
+		idle_timeout = 30
 	}
 
 	# Attribute used for group membership lookups (required by default queries)
