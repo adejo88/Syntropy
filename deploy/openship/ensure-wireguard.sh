@@ -139,5 +139,30 @@ if [ "$current" != "$image" ]; then
 fi
 
 docker start syntropy-os-hub-agent >/dev/null
+
+# The linuxserver server-mode conf (PEERS=0) writes the wg0 address without a
+# prefix, so wg-quick assigns /32 and adds no subnet route; with no peers there
+# are no AllowedIPs entries for wg-quick to route the subnet either. Without
+# this enforcement every hub->router inner packet leaves via eth0 and dies
+# (2026-10-06 field incident: handshakes + keepalives fine, zero data flow).
+docker exec syntropy-os-wireguard sh -c \
+  'ip -4 addr show dev wg0 | grep -q "inet 10.0.0.1/24 " || ip addr replace 10.0.0.1/24 dev wg0'
+docker exec syntropy-os-wireguard ip route replace 10.0.0.0/24 dev wg0
+
+# OpenShip publishes the RADIUS container on 127.0.0.1 only, so a router on
+# the internet gets "connection refused" and the captive login falls back to
+# the portal. Deliver public UDP 1812/1813 to that localhost socket.
+echo "publishing RADIUS UDP 1812/1813"
+docker run --rm --privileged --pid=host alpine:3.21 \
+  sh -c 'apk add --no-cache util-linux iptables >/dev/null && nsenter -t 1 -n -m -- sh -c "
+    set -eu
+    sysctl -w net.ipv4.conf.all.route_localnet=1 >/dev/null
+    for port in 1812 1813; do
+      iptables -t nat -C PREROUTING -p udp --dport \$port -j DNAT --to-destination 127.0.0.1:\$port 2>/dev/null \
+        || iptables -t nat -A PREROUTING -p udp --dport \$port -j DNAT --to-destination 127.0.0.1:\$port
+    done
+    echo radius-published
+  "'
+
 docker stop "$image_container" >/dev/null 2>&1 || true
 echo "wireguard and hub-agent are up on ${net}"

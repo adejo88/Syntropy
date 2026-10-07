@@ -6,7 +6,7 @@
 | :--- | :--- | :--- |
 | Host WireGuard | Before/with deploy | **Native** on the VPS; deploy verifies (`--install-wg` if missing) |
 | Docker stack | Platform deploy | `deploy/vps/deploy.sh` → Caddy (TLS) + web + api + worker + postgres + FreeRADIUS + hub-agent |
-| Organization | provision-admin CLI | **DB only** — inventory from env (no Docker from API) |
+| Organization | Activation code (web UI) | Customer redeems at `/get-started`; provision-admin stays as disaster recovery |
 | Routers | Admin wizard | hub-agent + FreeRADIUS SQL + `.rsc` from inventory |
 
 Public HTTP(S) is **only** Caddy on **80/443**. API and web are internal; FreeRADIUS UDP **1812/1813** and WireGuard UDP **51820** stay on the host.
@@ -56,7 +56,23 @@ Full details: [deploy/vps/README.md](../../deploy/vps/README.md).
 docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build
 ```
 
-6. Create the first operator workspace from the shell (self-serve signup is closed on a public host — see [ADR 0013](../adr/0013-tenant-provisioning-posture.md)):
+6. Claim the platform admin account (self-serve signup is closed on a public host — see [ADR 0013](../adr/0013-tenant-provisioning-posture.md)):
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env logs api | grep setup_url
+```
+
+   Set `SYNTROPY_PLATFORM_ADMIN_EMAIL` in the env for this step to apply. The api prints a
+   one-time setup URL (24h validity) on every startup until the password is chosen; open it,
+   set your password, then sign in at `/login`. The account carries the `plat` claim, which
+   unlocks **Platform → Activation codes** in `/admin`.
+
+   Every new tenant afterwards: mint a code in the UI (count, expiry, note), send it to the
+   customer, and they finish at `/get-started` — org, first site, operator account and sealed
+   RADIUS secret are provisioned by the same pipeline `provision-admin` used. Full codes are
+   shown once; the server keeps only an HMAC digest and a masked hint.
+
+   `provision-admin` remains available for disaster recovery:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env \
@@ -70,7 +86,7 @@ docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.e
 
 ## Product path after deploy
 
-1. provision-admin (or `SYNTROPY_ALLOW_SIGNUP=1` + `/get-started`) → workspace + inventory
+1. Activation code redeemed at `/get-started` (platform admin minted it in `/admin/activation-codes`) → workspace + inventory
 2. Sign in at `/login` → control center
 3. Add router → Setup (uses `org_network_profiles`)  
 4. Plans / vouchers when online  

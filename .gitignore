@@ -2,8 +2,11 @@
 .DS_Store
 .idea/
 .vscode/
+.zcode/
+.kilo/
 *.swp
 *.swo
+
 
 # Env & secrets
 .env

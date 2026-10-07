@@ -150,6 +150,7 @@ if [[ "$CADDY_SITE" == *.* && "$CADDY_SITE" != :* ]]; then
 fi
 echo "  App:     ${SCHEME}://${PUBLIC_HOST}/"
 echo "  Health:  ${SCHEME}://${PUBLIC_HOST}/healthz"
-echo "  Next:    First org from the shell (signup is closed on a public host — ADR 0013):"
-echo "           ssh $TARGET \"cd $REMOTE_DIR && docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml --profile tools run --rm provision-admin -email ops@… -org '…'\""
+echo "  Next:    Claim the platform admin (signup is closed on a public host — ADR 0013):"
+echo "           ssh $TARGET \"cd $REMOTE_DIR && docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml logs api | grep setup_url\""
+echo "           open the setup URL, set your password, sign in at /admin, mint tenant codes."
 echo "  Re-run:  $0 $TARGET"

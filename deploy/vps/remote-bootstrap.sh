@@ -469,5 +469,10 @@ else
 fi
 echo "  Hub-agent:    http://127.0.0.1:8090/healthz (loopback; not public)"
 echo "  WG iface:     ${SYNTROPY_WG_INTERFACE:-unknown}"
-echo "  Next:         ${COMPOSE[*]} --profile tools run --rm provision-admin -email ops@example.com -org \"Your org\""
-echo "                (self-serve signup is closed on a public host — ADR 0013; SYNTROPY_ALLOW_SIGNUP=1 to open it)"
+echo "  Next:         open the platform-admin setup link printed by the api:"
+echo "                  ${COMPOSE[*]} logs api | grep setup_url"
+echo "                  -> choose your admin password, sign in at /admin,"
+echo "                     then mint tenant codes under Platform > Activation codes."
+echo "                (self-serve signup is closed on a public host — ADR 0013;"
+echo "                 customers onboard at /get-started with an activation code;"
+echo "                 provision-admin stays available for disaster recovery)"
