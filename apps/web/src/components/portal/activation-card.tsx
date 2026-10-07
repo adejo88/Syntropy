@@ -99,8 +99,7 @@ export function ActivationCard({
   const canConnect = phase === "ready" && Boolean(username && password && loginURL);
 
   const alreadyAttempted = Boolean(username && loginURL && autoLoginAlreadyAttempted(loginURL, username));
-  const [countdown, setCountdown] = useState(3);
-  const [cancelled, setCancelled] = useState(alreadyAttempted);
+  const [connecting, setConnecting] = useState(false);
   const [online, setOnline] = useState<CaptiveState | null>(null);
   const [showManual, setShowManual] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -159,23 +158,22 @@ export function ActivationCard({
     };
   }, [phase, slug, mac, ip, online, redeemedAt]);
 
-  // Visible, cancellable auto-connect. A failed login sends the phone back
+  // Immediate auto-connect on fresh credentials. A failed login sends the phone back
   // here with the same restore token; do not navigate again or the portal
   // and the router login page bounce forever.
   useEffect(() => {
-    if (!canConnect || cancelled || online || autoOnce.current || alreadyAttempted) return;
-    if (countdown <= 0) {
-      autoOnce.current = true;
-      connect("auto");
-      return;
-    }
-    const t = setTimeout(() => setCountdown((n) => n - 1), 1000);
-    return () => clearTimeout(t);
+    if (!canConnect || online || autoOnce.current || alreadyAttempted) return;
+    autoOnce.current = true;
+    setConnecting(true);
+    connect("auto");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canConnect, cancelled, online, countdown, alreadyAttempted]);
+  }, [canConnect, online, alreadyAttempted]);
 
   function connect(via: "auto" | "manual") {
     if (!username || !password || !loginURL) return;
+    setConnecting(true);
+    // Reset connecting state after 8s fallback in case navigation is delayed or cancelled
+    setTimeout(() => setConnecting(false), 8000);
     trackPortalEvent("connect_tapped", { slug, via });
     markAutoLoginAttempted(loginURL, username);
     const href = buildHotspotConnectHref({
@@ -231,13 +229,27 @@ export function ActivationCard({
             iPhone / iPad: Tap <strong>Done</strong> in the top-right corner to close this window.
           </div>
         )}
-        <Link
-          href={`/p/${encodeURIComponent(slug)}/stats${window.location.search || ""}`}
-          className="inline-flex min-h-11 items-center gap-1.5 text-xs font-bold uppercase tracking-widest text-foreground underline underline-offset-4"
-        >
-          <Activity className="size-3.5" aria-hidden />
-          <span>View data &amp; session stats</span>
-        </Link>
+        <div className="flex flex-col items-center gap-3 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                window.open("", "_self");
+                window.close();
+              } catch {}
+            }}
+            className="inline-flex min-h-11 items-center justify-center gap-1.5 text-xs font-bold uppercase tracking-widest text-emerald-700 dark:text-emerald-400 underline underline-offset-4"
+          >
+            Done &mdash; Close Window
+          </button>
+          <Link
+            href={`/p/${encodeURIComponent(slug)}/stats${window.location.search || ""}`}
+            className="inline-flex min-h-11 items-center gap-1.5 text-xs font-bold uppercase tracking-widest text-muted-foreground hover:text-foreground underline underline-offset-4"
+          >
+            <Activity className="size-3.5" aria-hidden />
+            <span>View data &amp; session stats</span>
+          </Link>
+        </div>
       </div>
     );
   }
@@ -300,36 +312,39 @@ export function ActivationCard({
       )}
 
       {phase === "ready" && (
-        <div className="space-y-2">
+        <div className="space-y-3">
           {canConnect ? (
             <>
-              <Button
-                type="button"
-                onClick={() => connect("manual")}
-                className="h-12 w-full rounded-none bg-primary text-primary-foreground text-sm font-bold uppercase tracking-widest flex items-center justify-center gap-2"
-              >
-                <span>Connect now</span>
-                <ArrowRight className="size-4" aria-hidden />
-              </Button>
-              {!cancelled && countdown > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCancelled(true);
-                    trackPortalEvent("autoconnect_cancelled", { slug });
-                  }}
-                  aria-label="Cancel automatic connect"
-                  className="flex min-h-11 w-full items-center justify-center gap-1.5 text-[13px] font-semibold text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  <span className="font-mono">Connecting in {countdown}s</span>
-                  <X className="size-3.5" aria-hidden />
-                  <span className="uppercase tracking-wider">Cancel</span>
-                </button>
-              )}
-              {cancelled && (
-                <p className="text-[13px] text-muted-foreground text-center">
-                  Automatic connect cancelled — tap Connect now when you&apos;re ready.
-                </p>
+              {connecting ? (
+                <div className="space-y-3">
+                  <Button
+                    type="button"
+                    disabled
+                    className="h-12 w-full rounded-none bg-primary text-primary-foreground text-sm font-bold uppercase tracking-widest flex items-center justify-center gap-2"
+                  >
+                    <Loader2 className="size-4 animate-spin" aria-hidden />
+                    <span>Connecting to Wi‑Fi...</span>
+                  </Button>
+                  <p className="text-[13px] text-muted-foreground text-center animate-pulse">
+                    Starting your session on this router.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    onClick={() => connect("manual")}
+                    className="h-12 w-full rounded-none bg-primary text-primary-foreground text-sm font-bold uppercase tracking-widest flex items-center justify-center gap-2"
+                  >
+                    <span>Connect now</span>
+                    <ArrowRight className="size-4" aria-hidden />
+                  </Button>
+                  {alreadyAttempted && (
+                    <p className="text-[13px] text-muted-foreground text-center">
+                      If your Wi‑Fi didn&apos;t start automatically, tap Connect now.
+                    </p>
+                  )}
+                </>
               )}
             </>
           ) : (

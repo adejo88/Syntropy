@@ -259,19 +259,20 @@ func HotspotALoginHTML(portalBase, slug string) string {
   <style>
     body{font-family:sans-serif;background:#F2F7F5;color:#0F1D2D;text-align:center;margin:0;padding:1.5rem}
     .box{max-width:22rem;margin:2rem auto;padding:1.5rem;background:#fff;border:1px solid #e2e8f0;border-radius:1rem;box-shadow:0 4px 6px -1px rgba(0,0,0,0.05)}
-    .check{width:44px;height:44px;margin:0 auto .75rem;background:#dcfce7;color:#15803d;border-radius:50%%;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700}
+    .check{width:44px;height:44px;margin:0 auto .75rem;background:#dcfce7;color:#15803d;border-radius:50%%%%;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700}
     h1{font-size:1.15rem;margin:0 0 .4rem}
     p{margin:.4rem 0;color:#64748B;font-size:.9rem;line-height:1.4}
     .cna-box{display:none;background:#f0fdf4;border:1px solid #86efac;border-radius:.75rem;padding:.85rem;margin:1rem auto 0;text-align:left}
     .cna-box b{color:#166534}
     .cna-box p{color:#15803d;margin:.25rem 0 0;font-size:.85rem}
-    a.btn{display:inline-block;margin-top:1rem;padding:.85rem 1.4rem;background:#00B8A9;color:#fff;
-      text-decoration:none;border-radius:.75rem;font-weight:700;font-size:.95rem}
+    .btn{display:inline-block;width:100%%%%;box-sizing:border-box;margin-top:1rem;padding:.85rem 1.4rem;background:#00B8A9;color:#fff;
+      border:0;border-radius:.75rem;font-weight:700;font-size:.95rem;cursor:pointer;text-decoration:none}
     a.sublink{display:inline-block;margin-top:.75rem;color:#00B8A9;font-weight:600;font-size:.85rem;text-decoration:none}
     a.sublink:hover{text-decoration:underline}
+    .muted{color:#64748B;font-size:.8rem}
   </style>
   <noscript>
-    <meta http-equiv="refresh" content="3;url=%s" />
+    <meta http-equiv="refresh" content="2;url=https://www.google.com" />
   </noscript>
   <script>
     (function () {
@@ -291,24 +292,31 @@ func HotspotALoginHTML(portalBase, slug string) string {
         }
       } catch (e) { target = defaultTarget; }
 
+      function tryClose() {
+        try {
+          window.close();
+        } catch (e) {}
+        setTimeout(function () {
+          try {
+            if (target && target !== defaultTarget) {
+              window.location.replace(target);
+            } else {
+              window.location.replace("https://www.google.com");
+            }
+          } catch (e) {}
+        }, 300);
+      }
+
+      window.tryClose = tryClose;
+
       window.addEventListener("DOMContentLoaded", function () {
-        var btn = document.getElementById("syn-continue-btn");
-        if (btn) {
-          btn.href = target;
-          if (target !== defaultTarget) {
-            btn.textContent = "Continue to Website";
-          }
-        }
         if (isApple) {
           var ab = document.getElementById("apple-cna-box");
           if (ab) ab.style.display = "block";
+        } else {
+          setTimeout(tryClose, 400);
         }
       });
-
-      setTimeout(function () {
-        if (isApple) return;
-        try { window.location.replace(target); } catch (e) { window.location.href = target; }
-      }, 2500);
     })();
   </script>
 </head>
@@ -324,15 +332,18 @@ func HotspotALoginHTML(portalBase, slug string) string {
     </div>
 
     <div>
-      <a id="syn-continue-btn" class="btn" href="%s">Continue to Dashboard</a>
+      <button id="syn-close-btn" class="btn" type="button" onclick="window.tryClose()">Done &mdash; Close Window</button>
     </div>
     <div>
-      <a class="sublink" href="https://www.google.com">Or browse the web &rarr;</a>
+      <a class="sublink" href="https://www.google.com">Start browsing the web &rarr;</a>
+    </div>
+    <div>
+      <a class="sublink muted" href="%s">View session stats</a>
     </div>
   </div>
 </body>
 </html>
-`, statsEsc, statsURL, statsEsc)
+`, statsURL, statsEsc)
 }
 
 // HotspotErrorHTML is shown on Access-Reject. It must not meta-refresh to Gate

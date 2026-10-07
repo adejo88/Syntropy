@@ -389,9 +389,6 @@ func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
 		"source":         sess.Source,
 	}
 	if sess.Username != "" && sess.Password != "" {
-		if h.pool != nil {
-			_, _ = acctsync.CloseUsername(r.Context(), h.pool, sess.Username)
-		}
 		out["hotspot_login"] = map[string]string{"username": sess.Username, "password": sess.Password}
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)

@@ -118,8 +118,8 @@ func TestHotspotALoginHTMLNoPopup(t *testing.T) {
 	if !strings.Contains(html, `https://gate.example/p/shop/stats`) {
 		t.Fatal("alogin must default target to stats dashboard")
 	}
-	if !strings.Contains(html, `Continue to Dashboard`) {
-		t.Fatal("alogin must have Continue to Dashboard button")
+	if !strings.Contains(html, `Done &mdash; Close Window`) {
+		t.Fatal("alogin must have Done &mdash; Close Window button")
 	}
 }
 
