@@ -198,23 +198,34 @@ test("buildHotspotLogin drops double-encoded dst and Gate origin", () => {
   assert.equal(gate.fields.dst, CNA_SUCCESS_URL);
 });
 
-test("decodeDestination drops NAS login/status/connect so CNA is not parked on them", () => {
+test("decodeDestination drops NAS login/status/connect and generate_204 so CNA does not get stuck", () => {
   assert.equal(decodeDestination("http://main.wifi/connect.html"), "");
   assert.equal(decodeDestination("http://main.wifi/login"), "");
   assert.equal(decodeDestination("http://main.wifi/status"), "");
   assert.equal(
     decodeDestination("http://connectivitycheck.gstatic.com/generate_204"),
-    "http://connectivitycheck.gstatic.com/generate_204",
+    "",
   );
 });
 
-test("buildHotspotLogin defaults dst to the Android CNA success URL", () => {
+test("buildHotspotLogin defaults dst to external destination when missing", () => {
   const r = buildHotspotLogin({
     target: "http://main.wifi/login",
     username: "e_abc",
     password: "x",
   });
   assert.equal(r.fields.dst, CNA_SUCCESS_URL);
+});
+
+test("buildHotspotLogin routes to stats page when slug and portalOrigin are present", () => {
+  const r = buildHotspotLogin({
+    target: "http://main.wifi/login",
+    username: "e_abc",
+    password: "x",
+    portalOrigin: "https://gate.example",
+    slug: "shop",
+  });
+  assert.equal(r.fields.dst, "https://gate.example/p/shop/stats");
 });
 
 test("nasStatusURL is the hotspot status page on the same NAS", () => {

@@ -50,6 +50,7 @@ export default function PortalVoucherPage() {
     typeof rawSlug === "string" ? rawSlug : Array.isArray(rawSlug) ? rawSlug[0] : "";
 
   const mac = search.get("mac") || "";
+  const ip = search.get("ip") || "";
   const linkLogin = search.get("link-login") || "";
   const dst = search.get("dst") || search.get("link-orig") || "";
   const qrCode = search.get("code") || "";
@@ -177,12 +178,12 @@ export default function PortalVoucherPage() {
     };
   }, [slug, router, buyHref, qrCode, forcedVoucher]);
 
-  // RFC 8908 state probe: when the captive ?mac= is present, ask whether this
+  // RFC 8908 state probe: when the captive ?mac= or ?ip= is present, ask whether this
   // device already has a live session ("seamless return"). Display only —
   // never gates redeem/buy flows.
   useEffect(() => {
     let cancelled = false;
-    fetchCaptiveState(slug, mac || undefined)
+    fetchCaptiveState(slug, mac || undefined, ip || undefined)
       .then((state) => {
         if (!cancelled) setCaptive(state);
       })
@@ -193,7 +194,7 @@ export default function PortalVoucherPage() {
       cancelled = true;
       setCaptive(null);
     };
-  }, [slug, mac]);
+  }, [slug, mac, ip]);
 
   async function recoverWithPhone(digits: string): Promise<string | null> {
     try {
@@ -337,6 +338,7 @@ export default function PortalVoucherPage() {
           <ActivationCard
             slug={slug}
             mac={mac}
+            ip={ip}
             phase={access ? "ready" : provisioning ? "preparing" : "timeout"}
             username={access?.username}
             password={access?.password}

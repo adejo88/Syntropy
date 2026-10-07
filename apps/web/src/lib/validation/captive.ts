@@ -34,10 +34,14 @@ export function captiveStateUrl(
   apiBase: string,
   slug: string,
   mac?: string,
+  ip?: string,
 ): string {
   const base = (apiBase || "").replace(/\/+$/, "");
-  const q = mac ? `?mac=${encodeURIComponent(mac)}` : "";
-  return `${base}/v1/captive/${encodeURIComponent(slug)}${q}`;
+  const params = new URLSearchParams();
+  if (mac) params.set("mac", mac);
+  if (ip) params.set("ip", ip);
+  const q = params.toString();
+  return `${base}/v1/captive/${encodeURIComponent(slug)}${q ? `?${q}` : ""}`;
 }
 
 /** Fetch and validate an RFC 8908 state document. fetchImpl injectable for tests. */

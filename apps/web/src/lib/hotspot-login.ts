@@ -91,6 +91,31 @@ export function resolveHotspotLogin(
   return null;
 }
 
+/** Default post-login landing destination (200 OK, never 204 No Content). */
+export const DEFAULT_HOTSPOT_DESTINATION = "https://www.google.com";
+
+/**
+ * Historical name: post-login landing destination.
+ * Kept for backwards compatibility; points to a 200 OK destination, never generate_204.
+ */
+export const CNA_SUCCESS_URL = DEFAULT_HOTSPOT_DESTINATION;
+
+function isCaptiveProbe(u: URL): boolean {
+  const host = u.hostname.toLowerCase();
+  const path = u.pathname.toLowerCase();
+  if (
+    host === "connectivitycheck.gstatic.com" ||
+    host === "clients3.google.com" ||
+    host.includes("connectivitycheck")
+  ) {
+    return true;
+  }
+  if (path.includes("generate_204")) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Destination passed to the router as ?dst= (post-login landing page).
  * Only http(s) absolute URLs survive — anything else is dropped so a crafted
@@ -102,7 +127,7 @@ export function safeDestination(dst: string | null | undefined): string {
 
 /**
  * Undo MikroTik `$(link-orig-esc)` double-encoding and drop destinations that
- * would bounce the CNA back into the Gate walled garden.
+ * would bounce the CNA back into the Gate walled garden or park on captive probes / servlets.
  */
 export function decodeDestination(
   raw: string | null | undefined,
@@ -117,11 +142,17 @@ export function decodeDestination(
       const origin = (portalOrigin ?? "").trim();
       if (origin) {
         try {
-          if (u.origin === new URL(origin).origin) return "";
+          if (u.origin === new URL(origin).origin) {
+            // Drop portal origin unless it is specifically the session stats page
+            if (!u.pathname.endsWith("/stats")) {
+              return "";
+            }
+          }
         } catch {
           /* ignore bad portal origin */
         }
       }
+      if (isCaptiveProbe(u)) return "";
       if (isNasServletPath(u.pathname)) return "";
       return s;
     } catch {
@@ -165,9 +196,6 @@ export function mikrotikChapPassword(
     concatBytes(latin1Bytes(chapId), latin1Bytes(password), latin1Bytes(challenge)),
   );
 }
-
-/** Android CNA closes only after this URL returns 204 (empty). Not /status. */
-export const CNA_SUCCESS_URL = "http://connectivitycheck.gstatic.com/generate_204";
 
 function isNasServletPath(pathname: string): boolean {
   const p = pathname.replace(/\/+$/, "") || "/";
@@ -218,6 +246,7 @@ export type HotspotLoginInput = {
   chapId?: string | null;
   chapChallenge?: string | null;
   portalOrigin?: string | null;
+  slug?: string | null;
 };
 
 export type HotspotLoginRequest = {
@@ -239,8 +268,13 @@ export type HotspotLoginRequest = {
  */
 export function buildHotspotLogin(input: HotspotLoginInput): HotspotLoginRequest {
   const action = input.target.split("?")[0];
-  const dst =
-    decodeDestination(input.dst, input.portalOrigin) || CNA_SUCCESS_URL;
+  const origin = (input.portalOrigin ?? "").trim();
+  const slug = (input.slug ?? "").trim();
+  const defaultDst =
+    slug && origin
+      ? `${origin.replace(/\/+$/, "")}/p/${slug}/stats`
+      : DEFAULT_HOTSPOT_DESTINATION;
+  const dst = decodeDestination(input.dst, input.portalOrigin) || defaultDst;
   // Always PAP plaintext. CHAP-hashing the voucher/payment password while
   // login-by includes http-pap makes FreeRADIUS compare an MD5 hex to
   // Cleartext-Password → Access-Reject → login.html bounce to Gate.

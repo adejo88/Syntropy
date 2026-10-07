@@ -84,7 +84,7 @@ func TestHotspotLoginHTMLOmitsChap(t *testing.T) {
 }
 
 func TestHotspotConnectHTMLSameOriginPAP(t *testing.T) {
-	html := HotspotConnectHTML()
+	html := HotspotConnectHTML("https://gate.example", "shop")
 	for _, want := range []string{
 		`method="post"`,
 		`action="$(link-login-only)"`,
@@ -93,7 +93,7 @@ func TestHotspotConnectHTMLSameOriginPAP(t *testing.T) {
 		`name="dst"`,
 		`synParam("username")`,
 		`f.submit()`,
-		`connectivitycheck.gstatic.com/generate_204`,
+		`https://gate.example/p/shop/stats`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("connect.html missing %q", want)
@@ -108,15 +108,18 @@ func TestHotspotConnectHTMLSameOriginPAP(t *testing.T) {
 }
 
 func TestHotspotALoginHTMLNoPopup(t *testing.T) {
-	html := HotspotALoginHTML()
+	html := HotspotALoginHTML("https://gate.example", "shop")
 	if strings.Contains(html, "window.open") || strings.Contains(html, "popup") {
 		t.Fatal("alogin must not open a popup — CNA blocks it")
 	}
 	if !strings.Contains(html, "$(link-redirect)") {
 		t.Fatal("alogin must follow dst/link-redirect")
 	}
-	if !strings.Contains(html, `content="3;url=$(link-redirect)"`) {
-		t.Fatal("alogin must delay the CNA probe so the hotspot host is authorized first")
+	if !strings.Contains(html, `https://gate.example/p/shop/stats`) {
+		t.Fatal("alogin must default target to stats dashboard")
+	}
+	if !strings.Contains(html, `Continue to Dashboard`) {
+		t.Fatal("alogin must have Continue to Dashboard button")
 	}
 }
 
@@ -149,6 +152,9 @@ func TestServeHotspotFile(t *testing.T) {
 		if file == "connect.html" && !strings.Contains(body, "$(link-login-only)") {
 			t.Fatal("connect.html must post to NAS login")
 		}
+		if file == "alogin.html" && !strings.Contains(body, "/p/shop/stats") {
+			t.Fatal("alogin.html must route to stats dashboard")
+		}
 	}
 	req := httptest.NewRequest(http.MethodGet, "/hotspot/shop/evil.html", nil)
 	rec := httptest.NewRecorder()
@@ -159,7 +165,7 @@ func TestServeHotspotFile(t *testing.T) {
 }
 
 func TestHotspotConnectHTMLBug2MissingCredentialsVisibleError(t *testing.T) {
-	html := HotspotConnectHTML()
+	html := HotspotConnectHTML("https://gate.example", "shop")
 	if !strings.Contains(html, "Missing credentials") {
 		t.Fatal("connect.html must show visible 'Missing credentials' header on missing parameters (Bug #2)")
 	}
@@ -169,8 +175,8 @@ func TestHotspotConnectHTMLBug2MissingCredentialsVisibleError(t *testing.T) {
 }
 
 func TestHotspotALoginHTMLBug4WalledGardenPathFilter(t *testing.T) {
-	html := HotspotALoginHTML()
-	if !strings.Contains(html, `bad = p.indexOf("/p/") === 0`) {
+	html := HotspotALoginHTML("https://gate.example", "shop")
+	if !strings.Contains(html, `p.indexOf("/p/") === 0`) {
 		t.Fatal("alogin.html must filter out /p/ portal paths to avoid parking CNA on walled garden (Bug #4)")
 	}
 	if !strings.Contains(html, `p === "/login"`) || !strings.Contains(html, `p === "/status"`) {

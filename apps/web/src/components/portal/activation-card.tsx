@@ -33,6 +33,7 @@ export type ActivationPhase = "preparing" | "ready" | "timeout";
 type ActivationCardProps = {
   slug: string;
   mac?: string;
+  ip?: string;
   phase: ActivationPhase;
   username?: string;
   password?: string;
@@ -79,6 +80,7 @@ function markAutoLoginAttempted(target: string, username: string) {
 export function ActivationCard({
   slug,
   mac,
+  ip,
   phase,
   username,
   password,
@@ -133,7 +135,7 @@ export function ActivationCard({
     let timer: ReturnType<typeof setTimeout>;
     const probe = async () => {
       try {
-        const state = await fetchCaptiveState(slug, mac || undefined);
+        const state = await fetchCaptiveState(slug, mac || undefined, ip || undefined);
         if (cancelled) return;
         if (state.captive === false) {
           setOnline(state);
@@ -155,7 +157,7 @@ export function ActivationCard({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [phase, slug, mac, online, redeemedAt]);
+  }, [phase, slug, mac, ip, online, redeemedAt]);
 
   // Visible, cancellable auto-connect. A failed login sends the phone back
   // here with the same restore token; do not navigate again or the portal
@@ -182,6 +184,7 @@ export function ActivationCard({
       password,
       dst,
       portalOrigin: window.location.origin,
+      slug,
     });
     try {
       window.location.replace(href);

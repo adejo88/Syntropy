@@ -640,8 +640,9 @@ export type SessionStats = {
 export async function fetchCaptiveState(
   slug: string,
   mac?: string,
+  ip?: string,
 ): Promise<CaptiveState> {
-  return getCaptiveState(captiveStateUrl(apiBase(), slug, mac));
+  return getCaptiveState(captiveStateUrl(apiBase(), slug, mac, ip));
 }
 
 /**

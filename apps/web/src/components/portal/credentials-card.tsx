@@ -63,6 +63,7 @@ export function submitHotspotLogin(
   username: string,
   password: string,
   dstOverride?: string | null,
+  slug?: string,
 ) {
   if (typeof window === "undefined") return;
   const href = buildHotspotConnectHref({
@@ -71,6 +72,7 @@ export function submitHotspotLogin(
     password,
     dst: dstOverride,
     portalOrigin: window.location.origin,
+    slug,
   });
   try {
     window.location.replace(href);
