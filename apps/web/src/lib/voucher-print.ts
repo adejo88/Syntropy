@@ -149,7 +149,11 @@ export function resolveQrPayload(
   // Target: "portal"
   let base = opts?.portalBaseUrl;
   if (!base && typeof window !== "undefined" && window.location?.origin) {
-    base = window.location.origin;
+    const host = window.location.hostname;
+    // Do not embed unroutable localhost into printed QR code meant for mobile phones
+    if (host !== "localhost" && host !== "127.0.0.1" && host !== "0.0.0.0") {
+      base = window.location.origin;
+    }
   }
   if (!base) {
     base = "https://connect.syntropy.com.ng";

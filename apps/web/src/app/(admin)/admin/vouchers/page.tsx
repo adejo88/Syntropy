@@ -122,6 +122,7 @@ export default function AdminVouchersPage() {
   const [printPrice, setPrintPrice] = useState(true);
   const [printBarcode, setPrintBarcode] = useState(false);
   const [printQr, setPrintQr] = useState(true);
+  const [printQrTarget, setPrintQrTarget] = useState<"portal" | "code-only" | "gateway">("portal");
   const [printCopies, setPrintCopies] = useState(1);
   const [printQueue, setPrintQueue] = useState<Issued[]>([]);
   const [reprinting, setReprinting] = useState<string | null>(null);
@@ -288,6 +289,7 @@ export default function AdminVouchersPage() {
         showPrice: printPrice,
         showBarcode: printBarcode,
         showQr: printQr,
+        qrTarget: printQrTarget,
         copies: printCopies,
       },
     );
@@ -793,6 +795,17 @@ export default function AdminVouchersPage() {
                 Show barcode
               </label>
             </div>
+            {printQr && (
+              <div className="space-y-1.5">
+                <Label htmlFor="qr-target" className="text-xs">QR code content</Label>
+                <Dropdown
+                  id="qr-target"
+                  value={printQrTarget}
+                  onChange={(v) => setPrintQrTarget(v as "portal" | "code-only" | "gateway")}
+                  options={QR_TARGET_OPTIONS}
+                />
+              </div>
+            )}
             <div className="space-y-2">
               <Label htmlFor="copies">Copies</Label>
               <IntField
@@ -931,6 +944,12 @@ const LAYOUT_OPTIONS: DropdownOption[] = [
   { value: "a4-3x3", label: "A4 · 9 vouchers (Legacy)", detail: "square format" },
   { value: "roll-58", label: "58 mm thermal (Standard)", detail: "receipt roll" },
   { value: "roll-80", label: "80 mm thermal (Standard)", detail: "receipt roll" },
+];
+
+const QR_TARGET_OPTIONS: DropdownOption[] = [
+  { value: "portal", label: "Captive portal link", detail: "Camera opens portal with code auto-filled" },
+  { value: "code-only", label: "Voucher code only", detail: "Camera shows text & copy button" },
+  { value: "gateway", label: "Router gateway IP", detail: "http://10.10.0.1/login direct" },
 ];
 
 // Kept in step with agents.CodeFormat's alphabets so the preview cannot promise
