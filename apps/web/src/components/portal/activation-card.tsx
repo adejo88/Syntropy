@@ -56,9 +56,21 @@ function autoLoginKey(target: string, username: string): string {
   return `syntropy_hs_login_${window.location.pathname}_${target}_${username}`;
 }
 
-function markAutoLoginAttempted(target: string, username: string) {
+function autoLoginAlreadyAttempted(target: string, username: string): boolean {
+  const key = autoLoginKey(target, username);
+  if (!key) return false;
   try {
-    sessionStorage.setItem(autoLoginKey(target, username), "1");
+    return sessionStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markAutoLoginAttempted(target: string, username: string) {
+  const key = autoLoginKey(target, username);
+  if (!key) return;
+  try {
+    sessionStorage.setItem(key, "1");
   } catch {
     /* private mode */
   }
@@ -84,8 +96,9 @@ export function ActivationCard({
   const loginURL = resolveHotspotLogin(linkLogin, extraHosts, fallbackLogin);
   const canConnect = phase === "ready" && Boolean(username && password && loginURL);
 
+  const alreadyAttempted = Boolean(username && loginURL && autoLoginAlreadyAttempted(loginURL, username));
   const [countdown, setCountdown] = useState(3);
-  const [cancelled, setCancelled] = useState(false);
+  const [cancelled, setCancelled] = useState(alreadyAttempted);
   const [online, setOnline] = useState<CaptiveState | null>(null);
   const [showManual, setShowManual] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -144,9 +157,11 @@ export function ActivationCard({
     };
   }, [phase, slug, mac, online, redeemedAt]);
 
-  // Visible, cancellable auto-connect.
+  // Visible, cancellable auto-connect. A failed login sends the phone back
+  // here with the same restore token; do not navigate again or the portal
+  // and the router login page bounce forever.
   useEffect(() => {
-    if (!canConnect || cancelled || online || autoOnce.current) return;
+    if (!canConnect || cancelled || online || autoOnce.current || alreadyAttempted) return;
     if (countdown <= 0) {
       autoOnce.current = true;
       connect("auto");
@@ -155,7 +170,7 @@ export function ActivationCard({
     const t = setTimeout(() => setCountdown((n) => n - 1), 1000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canConnect, cancelled, online, countdown]);
+  }, [canConnect, cancelled, online, countdown, alreadyAttempted]);
 
   function connect(via: "auto" | "manual") {
     if (!username || !password || !loginURL) return;

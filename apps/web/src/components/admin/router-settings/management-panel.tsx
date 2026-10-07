@@ -1,23 +1,34 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Activity,
   Copy,
+  Info,
   Loader2,
   Power,
   PowerOff,
   RotateCcw,
   ShieldBan,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   authFetch,
   type Router,
+  type RouterStatus,
 } from "@/lib/api";
-import { RouterBootstrapDialog } from "@/components/admin/router-bootstrap-dialog";
+import {
+  ROUTER_ACTIONS,
+  actionGate,
+  type RouterActionId,
+} from "@/lib/router-actions";
+import { Wrench } from "lucide-react";
+import { RouterSetupDialog } from "@/components/admin/router-setup-dialog";
+import { RouterAccessPointsCard } from "@/components/admin/router-settings/access-points-card";
+import { ConfirmActionDialog } from "@/components/admin/confirm-action-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -37,17 +48,41 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { copyToClipboard } from "@/lib/clipboard";
 
+// UI-10/11/13: every action renders from the ROUTER_ACTIONS table and passes
+// the same gate (online + fresh tunnel for tunnel-pushed class C, typed
+// confirmation for class D). Two-phase applies keep the house pattern:
+// preview script -> apply over tunnel -> honest per-op report -> script
+// fallback when the push is unavailable.
+
+type ScriptKind = "tether" | "metrics" | "reboot";
+
+const SCRIPT_FOR_ACTION: Partial<Record<RouterActionId, ScriptKind>> = {
+  tether: "tether",
+  metrics: "metrics",
+  reboot: "reboot",
+};
+
+const SCRIPT_TITLES: Record<ScriptKind, string> = {
+  tether: ROUTER_ACTIONS.tether.label,
+  metrics: ROUTER_ACTIONS.metrics.label,
+  reboot: ROUTER_ACTIONS.reboot.label,
+};
+
 export function RouterManagementPanel({
   token,
   router,
+  status,
   onSaved,
 }: {
   token: string;
   router: Router;
+  /** Live status: gates class C/D on tunnel reachability (UI-10). */
+  status?: RouterStatus | null;
   onSaved: () => void;
 }) {
   const nav = useRouter();
   const disabled = router.status === "disabled";
+  const online = Boolean(status?.online);
   const [busy, setBusy] = useState<string | null>(null);
   const [script, setScript] = useState<{ title: string; rsc: string } | null>(
     null,
@@ -59,21 +94,51 @@ export function RouterManagementPanel({
     report?: { index: number; menu?: string; action?: string; ok: boolean; error?: string; note?: string }[];
   } | null>(null);
   const [loadingScript, setLoadingScript] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirming, setConfirming] = useState<RouterActionId | "delete" | null>(
+    null,
+  );
+  const [setupOpen, setSetupOpen] = useState(false);
+  const setupReturnFocus = useRef<HTMLElement | null>(null);
 
-  async function patchStatus(status: "disabled" | "offline") {
-    setBusy(status);
+  // Gate freshness recomputes on every poll-driven re-render (15s) — the
+  // same display-staleness pattern as the fleet card.
+  // eslint-disable-next-line react-hooks/purity -- display-only gate age
+  const now = Date.now();
+  const gate = (id: RouterActionId) =>
+    actionGate(ROUTER_ACTIONS[id], {
+      online,
+      lastHandshakeAt: status?.last_handshake_at,
+      telemetryAt: status?.telemetry_at,
+      disabled,
+      now,
+    });
+
+  // Gated actions render wrapped in a native-title span: tooltips must work
+  // on disabled buttons, which suppress pointer events.
+  function renderGated(id: RouterActionId, node: React.ReactNode) {
+    const g = gate(id);
+    if (g.allowed) return node;
+    return (
+      <span title={g.reason} className="inline-flex cursor-not-allowed">
+        {node}
+      </span>
+    );
+  }
+
+  async function patchStatus(next: "disabled" | "offline") {
+    const action = next === "disabled" ? ROUTER_ACTIONS.disable : ROUTER_ACTIONS.enable;
+    setBusy(action.id);
     try {
       const res = await authFetch(`/v1/routers/${router.id}`, token, {
         method: "PATCH",
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status: next }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         toast.error(body.error?.message || "Could not update status");
         return;
       }
-      toast.success(status === "disabled" ? "Router disabled" : "Router enabled");
+      toast.success(action.label + " — " + action.impact.split(".")[0].toLowerCase() + ".");
       onSaved();
     } catch {
       toast.error("Network error");
@@ -82,9 +147,9 @@ export function RouterManagementPanel({
     }
   }
 
-  async function openScript(kind: "tether" | "metrics" | "reboot", apply = false) {
+  async function openScript(kind: ScriptKind, apply = false) {
     setLoadingScript(true);
-    setScript({ title: kind, rsc: "" });
+    setScript({ title: SCRIPT_TITLES[kind], rsc: "" });
     setPush(null);
     const path =
       kind === "tether"
@@ -92,11 +157,6 @@ export function RouterManagementPanel({
         : kind === "metrics"
           ? `/v1/routers/${router.id}/metrics-enable-rsc`
           : `/v1/routers/${router.id}/reboot-rsc`;
-    const titles = {
-      tether: "Block tethering",
-      metrics: "Enable live metrics",
-      reboot: "Reboot router",
-    };
     try {
       const res = await authFetch(apply ? `${path}?apply=true` : path, token);
       if (!res.ok) {
@@ -105,7 +165,7 @@ export function RouterManagementPanel({
         return;
       }
       const body = await res.json();
-      setScript({ title: titles[kind], rsc: body.rsc || "" });
+      setScript({ title: SCRIPT_TITLES[kind], rsc: body.rsc || "" });
       if (apply) {
         setPush({
           applied: body.applied,
@@ -126,6 +186,14 @@ export function RouterManagementPanel({
     }
   }
 
+  /** UI-11: run a class C action as preview -> confirmed apply -> report. */
+  async function runAction(id: RouterActionId) {
+    const kind = SCRIPT_FOR_ACTION[id];
+    if (!kind) return;
+    setConfirming(null);
+    await openScript(kind, true);
+  }
+
   async function hardDelete() {
     setBusy("delete");
     try {
@@ -142,7 +210,7 @@ export function RouterManagementPanel({
         body.error?.message ||
           "Cannot delete — disable it instead if it has sales or access history.",
       );
-      setConfirmDelete(false);
+      setConfirming(null);
     } catch {
       toast.error("Network error");
     } finally {
@@ -150,16 +218,24 @@ export function RouterManagementPanel({
     }
   }
 
+  const scriptKindForTitle = (title: string): ScriptKind =>
+    title === SCRIPT_TITLES.tether ? "tether" : title === SCRIPT_TITLES.reboot ? "reboot" : "metrics";
+
+  const confirmedAction =
+    confirming === "delete" ? ROUTER_ACTIONS.delete : confirming ? ROUTER_ACTIONS[confirming] : null;
+
   return (
     <div className="grid gap-4 lg:grid-cols-2">
+      <RouterAccessPointsCard token={token} routerId={router.id} online={online} />
       <Card size="sm">
         <CardHeader>
           <CardTitle className="normal-case tracking-tight text-base">
             Lifecycle
           </CardTitle>
           <CardDescription>
-            Disable hides the captive portal for this NAS. Delete is only
-            allowed when the router has never sold access.
+            Disable hides the captive portal for this NAS and pauses new sales —
+            reversible. Delete is permanent and only succeeds when the router
+            has never sold access.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
@@ -171,12 +247,12 @@ export function RouterManagementPanel({
               disabled={busy !== null}
               onClick={() => void patchStatus("offline")}
             >
-              {busy === "offline" ? (
+              {busy === ROUTER_ACTIONS.enable.id ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (
                 <Power className="size-4" />
               )}
-              Enable
+              {ROUTER_ACTIONS.enable.label}
             </Button>
           ) : (
             <Button
@@ -186,71 +262,109 @@ export function RouterManagementPanel({
               disabled={busy !== null}
               onClick={() => void patchStatus("disabled")}
             >
-              {busy === "disabled" ? (
+              {busy === ROUTER_ACTIONS.disable.id ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (
                 <PowerOff className="size-4" />
               )}
-              Disable
+              {ROUTER_ACTIONS.disable.label}
             </Button>
           )}
-          <Button
+          {renderGated(
+            "delete",
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={busy !== null || !gate("delete").allowed}
+              onClick={() => setConfirming("delete")}
+            >
+              <Trash2 className="size-4" />
+              Delete
+            </Button>,
+          )}
+          <button
             type="button"
-            variant="destructive"
-            size="sm"
-            disabled={busy !== null}
-            onClick={() => setConfirmDelete(true)}
+            onClick={(event) => {
+              setupReturnFocus.current = event.currentTarget;
+              setSetupOpen(true);
+            }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-none border border-border bg-background px-3 text-xs font-semibold hover:border-primary hover:text-primary"
           >
-            <Trash2 className="size-4" />
-            Delete
-          </Button>
-          <RouterBootstrapDialog
-            token={token}
-            routerId={router.id}
-            routerName={router.name}
-            portalSlug={router.portal_slug}
-          />
+            <Wrench className="size-3.5" />
+            Resume setup
+          </button>
         </CardContent>
       </Card>
 
       <Card size="sm">
         <CardHeader>
           <CardTitle className="normal-case tracking-tight text-base">
-            Scripts
+            Router operations
           </CardTitle>
           <CardDescription>
-            Paste in MikroTik New Terminal over WireGuard. Reboot does not
-            factory-reset.
+            {online
+              ? "Pushed over the WireGuard tunnel after you confirm the impact."
+              : "Tunnel is down: operations are gated. Generate the script and apply it on the router instead."}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void openScript("tether")}
-          >
-            <ShieldBan className="size-4" />
-            Block tethering
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void openScript("metrics")}
-          >
-            <Activity className="size-4" />
-            Enable metrics
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void openScript("reboot")}
-          >
-            <RotateCcw className="size-4" />
-            Reboot script
-          </Button>
+          {renderGated(
+            "reboot",
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!gate("reboot").allowed || busy !== null}
+              onClick={() => setConfirming("reboot")}
+            >
+              <RotateCcw className="size-4" />
+              {ROUTER_ACTIONS.reboot.label}
+            </Button>,
+          )}
+          {renderGated(
+            "hardening",
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!gate("hardening").allowed || busy !== null}
+              onClick={() => setConfirming("hardening")}
+            >
+              <ShieldCheck className="size-4" />
+              {ROUTER_ACTIONS.hardening.label}
+            </Button>,
+          )}
+          {renderGated(
+            "metrics",
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!gate("metrics").allowed || busy !== null}
+              onClick={() => setConfirming("metrics")}
+            >
+              <Activity className="size-4" />
+              {ROUTER_ACTIONS.metrics.label}
+            </Button>,
+          )}
+          {renderGated(
+            "tether",
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!gate("tether").allowed || busy !== null}
+              onClick={() => setConfirming("tether")}
+            >
+              <ShieldBan className="size-4" />
+              {ROUTER_ACTIONS.tether.label}
+            </Button>,
+          )}
+          <p className="mt-1 flex w-full items-start gap-1.5 text-[11px] text-muted-foreground">
+            <Info className="mt-0.5 size-3 shrink-0" />
+            Reboot keeps all configuration. Rebooting never factory-resets the router.
+          </p>
         </CardContent>
       </Card>
 
@@ -302,14 +416,7 @@ export function RouterManagementPanel({
                     variant="outline"
                     disabled={!script?.rsc}
                     onClick={() =>
-                      void openScript(
-                        script?.title === "Block tethering"
-                          ? "tether"
-                          : script?.title === "Reboot router"
-                            ? "reboot"
-                            : "metrics",
-                        true,
-                      )
+                      void openScript(scriptKindForTitle(script?.title ?? ""), true)
                     }
                   >
                     Apply over WireGuard
@@ -337,39 +444,28 @@ export function RouterManagementPanel({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete {router.name}?</DialogTitle>
-            <DialogDescription>
-              Permanent. Fails if this NAS has entitlements or payments — use
-              Disable instead.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setConfirmDelete(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={busy === "delete"}
-              onClick={() => void hardDelete()}
-            >
-              {busy === "delete" ? (
-                <Loader2 className="size-4 animate-spin" />
-              ) : (
-                <Trash2 className="size-4" />
-              )}
-              Delete
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <RouterSetupDialog
+        token={token}
+        routerId={router.id}
+        open={setupOpen}
+        onOpenChange={setSetupOpen}
+        returnFocusRef={setupReturnFocus}
+      />
+
+      <ConfirmActionDialog
+        open={confirmedAction != null}
+        onOpenChange={(open) => {
+          if (!open) setConfirming(null);
+        }}
+        action={confirmedAction ?? ROUTER_ACTIONS.reboot}
+        routerName={router.name}
+        busy={busy !== null}
+        confirmLabel={confirming === "delete" ? "Delete permanently" : undefined}
+        onConfirm={() => {
+          if (confirming === "delete") void hardDelete();
+          else if (confirming) void runAction(confirming);
+        }}
+      />
     </div>
   );
 }

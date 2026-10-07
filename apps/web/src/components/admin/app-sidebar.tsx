@@ -13,6 +13,7 @@ import {
   Receipt,
   ScrollText,
   Settings,
+  Ticket,
   KeyRound,
   UserCheck,
   Users,
@@ -29,6 +30,7 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
 import { NavMain } from "@/components/admin/nav-main";
+import { getTokenClaims } from "@/components/admin/use-admin-session";
 import { NavSecondary } from "@/components/admin/nav-secondary";
 import { NavUser } from "@/components/admin/nav-user";
 
@@ -68,6 +70,19 @@ const navGroups = [
   },
 ];
 
+const navPlatform = [
+  {
+    label: "Platform",
+    items: [
+      {
+        href: "/admin/activation-codes",
+        label: "Activation codes",
+        icon: Ticket,
+      },
+    ],
+  },
+];
+
 const navSecondary = [
   { href: "/admin/settings", label: "Settings", icon: Settings },
   { href: "/admin/audit", label: "Audit log", icon: History },
@@ -82,6 +97,10 @@ export function AppSidebar({
   token: string | null;
   onLogout: () => void;
 }) {
+  // Platform surfaces only render for tokens carrying the plat claim; the API
+  // enforces the same claim server-side.
+  const isPlatformAdmin = Boolean(getTokenClaims(token ?? "")?.plat);
+
   return (
     <Sidebar collapsible="offcanvas" {...props}>
       <SidebarHeader>
@@ -108,7 +127,7 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        <NavMain groups={navGroups} />
+        <NavMain groups={isPlatformAdmin ? [...navGroups, ...navPlatform] : navGroups} />
         <NavSecondary items={navSecondary} className="mt-auto" />
       </SidebarContent>
       <SidebarFooter>

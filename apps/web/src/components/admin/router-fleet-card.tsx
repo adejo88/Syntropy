@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { Router, RouterStatus } from "@/lib/api";
+import { stageViewState } from "@/lib/provisioning";
+import { ProvisionStageBadge } from "@/components/admin/provision-stage-badge";
 import { authFetch } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -155,6 +157,10 @@ export function RouterMetricCard({
 }) {
   const { router: r, status: st } = row;
   const online = Boolean(st?.online);
+  // Staleness is a display concern that intentionally recomputes on every
+  // poll-driven re-render (5s), not a render-purity violation to fix here.
+  // eslint-disable-next-line react-hooks/purity
+  const { stage, stuck } = stageViewState(st ?? undefined, Date.now());
   const ip = (st?.wg_allowed_ip || r.wg_allowed_ip || "—").replace("/32", "");
   const live = Boolean(st?.live) && !st?.stale;
   const mem =
@@ -221,6 +227,7 @@ export function RouterMetricCard({
             >
               {online ? (live ? "Live" : "Online") : "Down"}
             </Badge>
+            <ProvisionStageBadge stage={stage} stuck={stuck} />
           </div>
           <CardDescription className="truncate font-mono text-[11px]">
             {ip} · {formatHandshake(st?.last_handshake_at, online)}

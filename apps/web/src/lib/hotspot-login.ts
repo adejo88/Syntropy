@@ -309,7 +309,7 @@ function md5(bytes: Uint8Array): Uint8Array {
   for (let i = 0; i < buf.length; i += 64) {
     const x = new Uint32Array(16);
     for (let j = 0; j < 16; j++) x[j] = view.getUint32(i + j * 4, true);
-    let aa = a, bb = b, cc = c, dd = d;
+    const aa = a, bb = b, cc = c, dd = d;
 
     a = ff(a, b, c, d, x[0], 7, 0xd76aa478);
     d = ff(d, a, b, c, x[1], 12, 0xe8c7b756);

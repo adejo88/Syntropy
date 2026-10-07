@@ -103,12 +103,24 @@ export type Router = {
   desired_network_config?: Record<string, unknown> | null;
 };
 
+// EN-17: onboarding progress, separate from liveness `status`.
+export type ProvisionStage =
+  | ""
+  | "seeding"
+  | "enrolled"
+  | "hardened"
+  | "managed"
+  | "failed";
+
 export type RouterStatus = {
   router_id: string;
   status?: string;
   last_handshake_at?: string | null;
   wg_allowed_ip?: string | null;
   online: boolean;
+  provision_stage?: ProvisionStage;
+  stage_detail?: string;
+  stage_updated_at?: string | null;
   cpu_load_pct?: number | null;
   memory_used_pct?: number | null;
   uptime_sec?: number | null;
@@ -117,6 +129,9 @@ export type RouterStatus = {
   rx_bps?: number | null;
   disk_used_pct?: number | null;
   telemetry_at?: string | null;
+  os_version?: string | null;
+  board_name?: string | null;
+  firmware?: string | null;
   live?: boolean;
   stale?: boolean;
 };
@@ -304,11 +319,25 @@ export type PaymentIntentStatus = {
 
 export type RevenueGroupBy = "day" | "site" | "package" | "channel";
 
+// EN-15: the single-use enrollment token bundle returned with seed-mode
+// bootstraps (the token is already embedded in the rendered script).
+export type EnrollIssue = {
+  token: string;
+  expires_at: string;
+};
+
 export type RouterBootstrap = {
   router_id: string;
   nas_identifier: string;
   portal_slug: string;
-  mode?: "full" | "vpn_only";
+  mode?: "full" | "vpn_only" | "seed";
+  enrollment?: EnrollIssue;
+  // EN-04/UI-04: resolved physical port truth (matches the script footer).
+  port_map?: {
+    wan: string;
+    oob?: string;
+    hotspot?: string[];
+  };
   rsc: string;
   wireguard: {
     private_key_once?: string;
@@ -340,6 +369,22 @@ export type RouterBootstrap = {
     url: string;
     expires_at: string;
   };
+};
+
+// EN-18: onboarding artifact metadata (bodies only leave via the expiring
+// download route — never through this listing).
+export type BootstrapArtifactRow = {
+  id: string;
+  kind: "bootstrap" | "seed";
+  mode: string;
+  generation: number;
+  created_at: string;
+  expires_at: string;
+  download_count: number;
+  max_downloads: number;
+  last_downloaded_at?: string | null;
+  revoked_at?: string | null;
+  superseded: boolean;
 };
 
 export type Expense = {
@@ -600,21 +645,149 @@ export async function fetchCaptiveState(
 }
 
 /**
- * Public self-serve signup posture. When the API is closed to signups the
- * onboarding routes are not mounted at all, so this endpoint answers 404 and
- * we treat that as "closed" rather than surfacing a fetch error to visitors.
+ * Public self-serve posture. When the API is closed to signups the create
+ * route is not mounted at all, so this endpoint answers 404 and we treat that
+ * as "closed" rather than surfacing a fetch error to visitors. activation
+ * stays available: code redemption is the production onboarding path.
  */
-export async function fetchSignupState(): Promise<boolean> {
+export type SignupState = {
+  signup_enabled: boolean;
+  activation_enabled: boolean;
+};
+
+export async function fetchSignupState(): Promise<SignupState> {
   try {
     const res = await fetch(`${apiBase()}/v1/onboarding/signup-state`, {
       cache: "no-store",
     });
-    if (!res.ok) return false;
-    const body = (await res.json()) as { signup_enabled?: boolean };
-    return Boolean(body.signup_enabled);
+    if (!res.ok) {
+      return { signup_enabled: false, activation_enabled: true };
+    }
+    const body = (await res.json()) as Partial<SignupState>;
+    return {
+      signup_enabled: Boolean(body.signup_enabled),
+      // Older APIs predate the field; redeem then 400s with a clear message.
+      activation_enabled: body.activation_enabled !== false,
+    };
   } catch {
-    return false;
+    return { signup_enabled: false, activation_enabled: true };
   }
+}
+
+/** Check a tenant activation code without consuming it. */
+export async function validateActivationCode(code: string): Promise<{
+  code_hint: string;
+  note: string;
+  expires_at: string;
+}> {
+  return publicPost(`${apiBase()}/v1/activation/validate`, { code });
+}
+
+/**
+ * Redeem a tenant activation code: creates the organization and returns the
+ * same payload as the closed signup form (job_id + complete_token), which the
+ * /onboarding/provisioning page consumes.
+ */
+export async function activateOrganization(body: {
+  code: string;
+  org_name: string;
+  owner_name: string;
+  email: string;
+  phone?: string;
+  password: string;
+  country: string;
+  currency: string;
+  first_site_name?: string;
+}): Promise<{ job_id: string; complete_token?: string }> {
+  return publicPost(`${apiBase()}/v1/activation/redeem`, body);
+}
+
+/** One-time platform-admin setup (token from the api startup log). */
+export async function completeAdminSetup(
+  token: string,
+  password: string,
+): Promise<{ ok: boolean }> {
+  return publicPost(`${apiBase()}/v1/platform/admin/setup`, { token, password });
+}
+
+async function publicPost<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = `request ${res.status}`;
+    let code: string | undefined;
+    try {
+      const j = await res.json();
+      code = j?.error?.code;
+      msg = j?.error?.message || j?.message || msg;
+    } catch {
+      /* keep */
+    }
+    const err = new Error(msg) as Error & { code?: string };
+    err.code = code;
+    throw err;
+  }
+  return res.json();
+}
+
+export type ActivationCode = {
+  id: string;
+  code_hint: string;
+  note: string;
+  status: "pending" | "claimed" | "redeemed" | "voided" | string;
+  expires_at: string;
+  created_at: string;
+  redeemed_at?: string | null;
+  redeemed_org?: string | null;
+  redeemed_email?: string | null;
+  voided_at?: string | null;
+};
+
+export async function mintActivationCodes(
+  token: string,
+  body: { count: number; expires_in_days: number; note?: string },
+): Promise<{ codes: Array<{ id: string; code: string; expires_at: string }> }> {
+  const res = await authFetch(`/v1/activation/codes`, token, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  return authJson(res, "mint codes");
+}
+
+export async function listActivationCodes(
+  token: string,
+): Promise<{ codes: ActivationCode[] }> {
+  const res = await authFetch(`/v1/activation/codes`, token, {
+    cache: "no-store",
+  });
+  return authJson(res, "list codes");
+}
+
+export async function voidActivationCode(
+  token: string,
+  codeId: string,
+): Promise<{ ok: boolean }> {
+  const res = await authFetch(`/v1/activation/codes/${codeId}/void`, token, {
+    method: "POST",
+  });
+  return authJson(res, "void code");
+}
+
+async function authJson<T>(res: Response, what: string): Promise<T> {
+  if (!res.ok) {
+    let msg = `${what} ${res.status}`;
+    try {
+      const j = await res.json();
+      msg = j?.error?.message || j?.message || msg;
+    } catch {
+      /* keep */
+    }
+    throw new Error(msg);
+  }
+  return res.json();
 }
 
 /**
@@ -900,6 +1073,18 @@ export function formatBytes(bytes: number | null | undefined): string {
 }
 
 /** Fetch router online status for many routers with bounded concurrency. */
+// EN-18: onboarding artifact metadata for a router, newest generation first.
+export async function fetchBootstrapArtifacts(
+  token: string,
+  routerId: string,
+): Promise<BootstrapArtifactRow[]> {
+  const res = await authFetch(`/v1/routers/${routerId}/bootstrap-artifacts`, token);
+  if (!res.ok) {
+    throw new Error(`Failed to load bootstrap artifacts (${res.status})`);
+  }
+  return (await res.json()) as BootstrapArtifactRow[];
+}
+
 export async function fetchRouterStatuses(
   token: string,
   routerIds: string[],

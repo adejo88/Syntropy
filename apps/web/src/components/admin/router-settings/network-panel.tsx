@@ -78,7 +78,7 @@ export function RouterNetworkPanel({
     desired.wifi?.enabled ?? true,
   );
   const [wifiSsid, setWifiSsid] = useState(
-    desired.wifi?.ssid || "Syntropy WIFI",
+    desired.wifi?.ssid || "Syntropy WiFi",
   );
   const [ports, setPorts] = useState<string[]>(desired.bridge?.ports ?? []);
   const [ifaces, setIfaces] = useState<RouterInterface[]>([]);

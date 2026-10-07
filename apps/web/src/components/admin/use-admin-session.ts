@@ -9,7 +9,12 @@ import {
   subscribeStorage,
 } from "@/lib/auth-storage";
 
-export function getTokenClaims(token: string): { sub?: string; email?: string; role?: string } | null {
+export function getTokenClaims(token: string): {
+  sub?: string;
+  email?: string;
+  role?: string;
+  plat?: boolean;
+} | null {
   if (!token) return null;
   try {
     const parts = token.split(".");
@@ -69,6 +74,11 @@ export function useAdminSession() {
 
   const isValidToken = Boolean(token) && !isTokenExpired(token);
 
-  return { token, login, logout, isAuthed: isValidToken };
+  // Platform authority rides in the access token itself, so the sidebar can
+  // gate platform surfaces client-side; the API still enforces the claim.
+  const isPlatformAdmin =
+    isValidToken && Boolean(getTokenClaims(token ?? "")?.plat);
+
+  return { token, login, logout, isAuthed: isValidToken, isPlatformAdmin };
 }
 

@@ -159,6 +159,7 @@ export default function RouterSettingsPage() {
               <RouterManagementPanel
                 token={token}
                 router={router}
+                status={status}
                 onSaved={() => void load()}
               />
             </TabsContent>

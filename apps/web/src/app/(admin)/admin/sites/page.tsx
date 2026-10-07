@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -12,8 +12,9 @@ import {
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAdminSession } from "@/components/admin/use-admin-session";
 import { CreateSiteSheet } from "@/components/admin/create-site-sheet";
-import { CreateRouterSheet } from "@/components/admin/create-router-sheet";
-import { RouterBootstrapDialog } from "@/components/admin/router-bootstrap-dialog";
+import { AddRouterModal } from "@/components/admin/add-router-modal";
+import { RouterResumeActions } from "@/components/admin/router-resume-actions";
+import { RouterSetupDialog } from "@/components/admin/router-setup-dialog";
 import {
   authFetch,
   fetchRouterStatuses,
@@ -39,6 +40,9 @@ import {
 
 export default function AdminSitesPage() {
   const { token, logout } = useAdminSession();
+  const [addRouterSite, setAddRouterSite] = useState<string | null>(null);
+  const [setupRouterId, setSetupRouterId] = useState<string | null>(null);
+  const setupReturnFocus = useRef<HTMLElement | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
   const [routers, setRouters] = useState<Router[]>([]);
   const [statusById, setStatusById] = useState<Map<string, RouterStatus>>(
@@ -143,6 +147,25 @@ export default function AdminSitesPage() {
       subtitle="Expand a site to see its live router grid. Use Block tethering on each NAS so a paid phone cannot share Personal Hotspot."
       onLogout={logout}
     >
+      <AddRouterModal
+        token={token}
+        sites={sites}
+        defaultSiteId={addRouterSite ?? undefined}
+        open={addRouterSite !== null}
+        onOpenChange={(o: boolean) => {
+          if (!o) setAddRouterSite(null);
+        }}
+        onCreated={(routerId) => setSetupRouterId(routerId)}
+      />
+      <RouterSetupDialog
+        token={token}
+        routerId={setupRouterId}
+        open={setupRouterId !== null}
+        onOpenChange={(next) => {
+          if (!next) setSetupRouterId(null);
+        }}
+        returnFocusRef={setupReturnFocus}
+      />
       <div className="w-full space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -161,11 +184,16 @@ export default function AdminSitesPage() {
           <div className="flex items-center gap-2">
             <CreateSiteSheet token={token} onSuccess={() => void load()} />
             {sites.length > 0 ? (
-              <CreateRouterSheet
-                token={token}
-                sites={sites}
-                onSuccess={() => void load()}
-              />
+              <Button
+                type="button"
+                size="sm"
+                onClick={(event) => {
+                  setupReturnFocus.current = event.currentTarget;
+                  setAddRouterSite("");
+                }}
+              >
+                Add router
+              </Button>
             ) : null}
             <Button
               type="button"
@@ -251,15 +279,17 @@ export default function AdminSitesPage() {
                         <Badge variant="outline" className="font-mono text-[10px]">
                           {siteRouters.length} NAS
                         </Badge>
-                        <CreateRouterSheet
-                          token={token}
-                          sites={sites}
-                          defaultSiteId={site.id}
-                          triggerLabel="Add router"
-                          triggerVariant="outline"
-                          triggerSize="xs"
-                          onSuccess={() => void load()}
-                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={(event) => {
+                            setupReturnFocus.current = event.currentTarget;
+                            setAddRouterSite(site.id);
+                          }}
+                        >
+                          Add router
+                        </Button>
                       </div>
                     </div>
 
@@ -271,13 +301,16 @@ export default function AdminSitesPage() {
                             <p className="text-sm text-muted-foreground mb-3">
                               No routers at this site yet.
                             </p>
-                            <CreateRouterSheet
-                              token={token}
-                              sites={sites}
-                              defaultSiteId={site.id}
-                              triggerLabel="Register first router"
-                              onSuccess={() => void load()}
-                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={(event) => {
+                                setupReturnFocus.current = event.currentTarget;
+                                setAddRouterSite(site.id);
+                              }}
+                            >
+                              Register first router
+                            </Button>
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -292,11 +325,14 @@ export default function AdminSitesPage() {
                                   row={row}
                                   token={token}
                                   footer={
-                                    <RouterBootstrapDialog
+                                    <RouterResumeActions
                                       token={token}
-                                      routerId={r.id}
-                                      routerName={r.name}
-                                      portalSlug={r.portal_slug}
+                                      router={r}
+                                      status={statusById.get(r.id) ?? null}
+                                      onResume={(opener) => {
+                                        setupReturnFocus.current = opener;
+                                        setSetupRouterId(r.id);
+                                      }}
                                     />
                                   }
                                 />
@@ -335,11 +371,14 @@ export default function AdminSitesPage() {
                             row={row}
                             token={token}
                             footer={
-                              <RouterBootstrapDialog
+                              <RouterResumeActions
                                 token={token}
-                                routerId={r.id}
-                                routerName={r.name}
-                                portalSlug={r.portal_slug}
+                                router={r}
+                                status={statusById.get(r.id) ?? null}
+                                onResume={(opener) => {
+                                  setupReturnFocus.current = opener;
+                                  setSetupRouterId(r.id);
+                                }}
                               />
                             }
                           />

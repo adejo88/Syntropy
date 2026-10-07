@@ -12,6 +12,9 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { ApplyReportItem, Router, RouterStatus } from "@/lib/api";
+import { stageLabel, stageViewState } from "@/lib/provisioning";
+import { tunnelFresh } from "@/lib/router-actions";
+import { ProvisionStageBadge } from "@/components/admin/provision-stage-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,6 +47,25 @@ export function RouterOverviewPanel({
     "",
   );
   const anti = Boolean(router.anti_sharing);
+  // UI-12: cached device state always shows its age; the stage badge shows
+  // onboarding progress; firmware line makes RouterOS staleness visible.
+  // eslint-disable-next-line react-hooks/purity -- display-only data age
+  const now = Date.now();
+  const { stuck } = stageViewState(status ?? undefined, now);
+  const freshHandshake = tunnelFresh(status?.last_handshake_at, now);
+  const handshakeAge = status?.last_handshake_at
+    ? Math.max(0, Math.round((now - Date.parse(status.last_handshake_at)) / 1000))
+    : null;
+  const handshakeLabel =
+    handshakeAge == null
+      ? "never"
+      : handshakeAge < 60
+        ? `${handshakeAge}s ago`
+        : handshakeAge < 3600
+          ? `${Math.floor(handshakeAge / 60)}m ago`
+          : `${Math.floor(handshakeAge / 3600)}h ago`;
+  const firmware =
+    [status?.os_version, status?.firmware].filter(Boolean).join(" · ") || null;
 
   const stats: { label: string; value: string; icon: typeof Radio }[] = [
     {
@@ -118,6 +140,23 @@ export function RouterOverviewPanel({
                     ? "Online"
                     : "Down"}
               </Badge>
+              <ProvisionStageBadge stage={status?.provision_stage} stuck={stuck} />
+              <Badge
+                variant="outline"
+                className={cn(
+                  "font-mono text-[10px] uppercase",
+                  status?.stale
+                    ? "border-amber-500/50 text-amber-600 dark:text-amber-400"
+                    : "border-emerald-500/40 text-emerald-600 dark:text-emerald-400",
+                )}
+                title={
+                  status?.telemetry_at
+                    ? `Last telemetry ${new Date(status.telemetry_at).toLocaleString()}`
+                    : "No telemetry received yet"
+                }
+              >
+                {status?.stale ? "Stale data" : status?.live ? "Live data" : "Data age unknown"}
+              </Badge>
               <Badge
                 variant="outline"
                 className={cn(
@@ -171,6 +210,38 @@ export function RouterOverviewPanel({
               <dt className="text-muted-foreground">Hotspot DNS</dt>
               <dd className="font-mono text-xs">
                 {router.hotspot_dns_name || "—"}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2 border-b border-border/50 py-2">
+              <dt className="text-muted-foreground">Last handshake</dt>
+              <dd className="flex items-center gap-1.5">
+                <span
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    freshHandshake ? "bg-emerald-500" : "bg-amber-500",
+                  )}
+                />
+                <span className="font-mono text-xs">{handshakeLabel}</span>
+              </dd>
+            </div>
+            {firmware ? (
+              <div className="flex items-center justify-between gap-2 border-b border-border/50 py-2">
+                <dt className="text-muted-foreground">RouterOS / firmware</dt>
+                <dd className="font-mono text-xs">
+                  {firmware}
+                  {status?.board_name ? (
+                    <span className="text-muted-foreground"> · {status.board_name}</span>
+                  ) : null}
+                </dd>
+              </div>
+            ) : null}
+            <div className="flex items-center justify-between gap-2 border-b border-border/50 py-2">
+              <dt className="text-muted-foreground">Provisioning</dt>
+              <dd className="font-mono text-xs">
+                {stageLabel(status?.provision_stage)}
+                {status?.stage_detail ? (
+                  <span className="text-destructive"> · {status.stage_detail}</span>
+                ) : null}
               </dd>
             </div>
             <div className="flex items-center justify-between gap-2 border-b border-border/50 py-2">
