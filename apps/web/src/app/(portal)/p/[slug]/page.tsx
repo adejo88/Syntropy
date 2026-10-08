@@ -23,7 +23,10 @@ import {
 import type { CaptiveState } from "@/lib/validation/captive";
 import { VoucherRedeem } from "@/components/portal/voucher-redeem";
 import { ActivationCard } from "@/components/portal/activation-card";
-import { hotspotLoginFallback } from "@/lib/hotspot-login";
+import {
+  codeFromCarriedUrl,
+  hotspotLoginFallback,
+} from "@/lib/hotspot-login";
 import {
   PortalChrome,
   portalAccent,
@@ -53,7 +56,11 @@ export default function PortalVoucherPage() {
   const ip = search.get("ip") || "";
   const linkLogin = search.get("link-login") || "";
   const dst = search.get("dst") || search.get("link-orig") || "";
-  const qrCode = search.get("code") || "";
+  // ?code= is the scanned-QR prefill. When a misconfigured walled garden
+  // swallows that URL, the router re-delivers it inside dst/link-orig —
+  // recover the code from there so the guest still lands on a prefilled
+  // redeem form instead of the marketing shell.
+  const qrCode = search.get("code") || codeFromCarriedUrl(dst);
   // Explicit guest choice beats the site-level plans-first default.
   const forcedVoucher = search.get("tab") === "voucher";
 

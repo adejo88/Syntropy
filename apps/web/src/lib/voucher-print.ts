@@ -7,6 +7,14 @@
  */
 
 import { generateQrSvg } from "./qr-svg.ts";
+// Grouping/normalization live in voucher-code so the printed card and the
+// redeem input share one rule; re-exported here for the print API surface.
+import {
+  groupVoucherCode,
+  normalizeVoucherCode,
+} from "./voucher-code.ts";
+
+export { groupVoucherCode, normalizeVoucherCode };
 
 export type PrintVoucher = {
   code: string;
@@ -44,33 +52,6 @@ export type PrintOpts = {
   gatewayIp?: string;
   copies?: number;
 };
-
-/**
- * Display grouping for print. Mirrors radiuswriter.GroupVoucherCode so the
- * printed card matches the code_hint the operator sees in tables.
- */
-export function groupVoucherCode(raw: string): string {
-  const code = normalizeVoucherCode(raw);
-  const n = code.length;
-  if (n <= 4) return code;
-  if (n === 10) return `${code.slice(0, 5)}-${code.slice(5)}`;
-  if (n % 4 === 0) return joinEvery(code, 4);
-  if (n % 3 === 0) return joinEvery(code, 3);
-  if (n % 2 === 0) return `${code.slice(0, n / 2)}-${code.slice(n / 2)}`;
-  return code;
-}
-
-export function normalizeVoucherCode(raw: string): string {
-  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
-}
-
-function joinEvery(code: string, size: number): string {
-  const parts: string[] = [];
-  for (let i = 0; i < code.length; i += size) {
-    parts.push(code.slice(i, i + size));
-  }
-  return parts.join("-");
-}
 
 /**
  * Card footer. Only asserts what the caller actually knows, so a batch whose
@@ -147,6 +128,17 @@ export function resolveQrPayload(
   }
 
   // Target: "portal"
+  const slug = opts?.slug;
+  if (!slug) {
+    // A portal QR without the /p/<slug> path would encode an orphaned root URL
+    // that no route reads — the guest scans it and lands nowhere. Degrade to a
+    // scannable bare code instead, and tell the operator the print is missing
+    // its site context.
+    console.warn(
+      "[voucher-print] qrTarget=portal needs a slug; encoding the code only",
+    );
+    return code;
+  }
   let base = opts?.portalBaseUrl;
   if (!base && typeof window !== "undefined" && window.location?.origin) {
     const host = window.location.hostname;
@@ -159,8 +151,7 @@ export function resolveQrPayload(
     base = "https://connect.syntropy.com.ng";
   }
   base = base.replace(/\/+$/, "");
-  const path = opts?.slug ? `/p/${encodeURIComponent(opts.slug)}` : "";
-  return `${base}${path}?code=${encodeURIComponent(code)}`;
+  return `${base}/p/${encodeURIComponent(slug)}?code=${encodeURIComponent(code)}`;
 }
 
 /** Minimal Code128B barcode encoder → SVG path. */
@@ -279,7 +270,6 @@ export function buildPremiumVoucherPrintHTML(
     const qrSvg = showQr
       ? generateQrSvg(qrUrl, {
           size: isMicro28 ? 64 : isCard10 ? 96 : 80,
-          quietZone: 2,
           title: `Scan to connect: ${code}`,
         })
       : "";

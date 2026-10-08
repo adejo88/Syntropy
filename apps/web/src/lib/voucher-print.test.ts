@@ -74,6 +74,15 @@ test("resolveQrPayload returns raw code for code-only target", () => {
   assert.equal(payload, "B7K49MP2X5");
 });
 
+test("resolveQrPayload degrades portal target to a bare code when no slug is known", () => {
+  // An orphaned root URL (`?code=` with no /p/<slug> path) is scannable but
+  // lands on a route nothing serves — the bare code is the honest fallback.
+  const payload = resolveQrPayload("B7K49MP2X5", {
+    portalBaseUrl: "https://connect.syntropy.com.ng",
+  });
+  assert.equal(payload, "B7K49MP2X5");
+});
+
 test("printed card uses default a4-compact-24 layout with QR code and grouped code", () => {
   const html = buildPremiumVoucherPrintHTML([
     {

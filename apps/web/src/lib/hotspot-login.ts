@@ -108,6 +108,34 @@ export function safeDestination(dst: string | null | undefined): string {
 }
 
 /**
+ * Recover a voucher code from a carried destination URL. When a scanned
+ * voucher QR hits a network whose walled garden misses the portal host, the
+ * router delivers the originally requested URL — `?code=` and all — to Gate
+ * inside dst/link-orig instead of as its own query param. Pull the code back
+ * out so prefill still works; on a correct deployment the direct `?code=`
+ * param wins and this never fires.
+ */
+export function codeFromCarriedUrl(raw: string | null | undefined): string {
+  let s = (raw ?? "").trim();
+  if (!s) return "";
+  for (let i = 0; i < 3; i++) {
+    try {
+      const code = new URL(s).searchParams.get("code");
+      return (code ?? "").trim();
+    } catch {
+      try {
+        const next = decodeURIComponent(s);
+        if (next === s) return "";
+        s = next;
+      } catch {
+        return "";
+      }
+    }
+  }
+  return "";
+}
+
+/**
  * Undo MikroTik `$(link-orig-esc)` double-encoding.
  * Drops any destination pointing back into the portal itself or router servlets,
  * but PRESERVES the client's original captive probe target (e.g. generate_204, hotspot-detect.html)

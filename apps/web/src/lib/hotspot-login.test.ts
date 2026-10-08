@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import {
   allowedHotspotLogin,
+  codeFromCarriedUrl,
   buildHotspotConnectHref,
   buildHotspotLogin,
   decodeDestination,
@@ -300,4 +301,22 @@ test("buildHotspotLogin never sends a space chap-id as CHAP", () => {
   });
   assert.equal(r.fields.password, "Z629N-5KQUM");
   assert.equal(r.fields["chap-id"], undefined);
+});
+
+test("codeFromCarriedUrl recovers a scanned voucher code from a carried dst", () => {
+  // Router re-delivery: the QR's full URL arrives as the dst/link-orig value.
+  assert.equal(
+    codeFromCarriedUrl("https://connect.syntropy.com.ng/p/shop?code=B7K49MP2X5"),
+    "B7K49MP2X5",
+  );
+  // Double-encoded $(link-orig-esc) form.
+  assert.equal(
+    codeFromCarriedUrl(
+      encodeURIComponent("http://10.10.0.1/login?code=AB23CD45EF"),
+    ),
+    "AB23CD45EF",
+  );
+  assert.equal(codeFromCarriedUrl("https://example.com/other?x=1"), "");
+  assert.equal(codeFromCarriedUrl(""), "");
+  assert.equal(codeFromCarriedUrl(null), "");
 });

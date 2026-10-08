@@ -716,6 +716,7 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	if err != nil {
 		return out, err
 	}
+	auditRedeem(ctx, tx, orgID, vID, out.EntitlementID, routerSlug, mac)
 	if err := tx.Commit(ctx); err != nil {
 		return out, err
 	}
@@ -731,6 +732,50 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 		return out, nil
 	}
 	return out, nil
+}
+
+// auditRedeem records the voucher.redeem audit row inside the redeem
+// transaction on its own savepoint. Best effort by construction: a guest
+// redemption has no console actor, and losing the log line must never fail
+// the redeem, so any error rolls back only the savepoint and redemption
+// proceeds unaudited.
+func auditRedeem(ctx context.Context, tx pgx.Tx, orgID, voucherID, entitlementID uuid.UUID, routerSlug, mac string) {
+	auditTx, err := tx.Begin(ctx)
+	if err != nil {
+		return
+	}
+	var used int
+	_ = auditTx.QueryRow(ctx, `
+		SELECT COALESCE(redemptions_used, 0) FROM vouchers WHERE id = $1
+	`, voucherID).Scan(&used)
+	_, err = auditTx.Exec(ctx, `
+		INSERT INTO audit_logs (org_id, actor_type, action, entity_type, entity_id, metadata)
+		VALUES ($1, 'system', 'voucher.redeem', 'voucher', $2, jsonb_build_object(
+			'router_slug', $3,
+			'mac_address', $4,
+			'redemptions_used', $5,
+			'entitlement_id', $6
+		))
+	`, orgID, voucherID, routerSlug, maskMAC(mac), used, entitlementID)
+	if err == nil {
+		err = auditTx.Commit(ctx) // RELEASE SAVEPOINT
+	}
+	if err != nil {
+		_ = auditTx.Rollback(ctx) // ROLLBACK TO SAVEPOINT
+	}
+}
+
+// maskMAC keeps the OUI prefix for support correlation; the full address
+// already lives in session_bindings and radacct.
+func maskMAC(mac string) string {
+	mac = strings.TrimSpace(mac)
+	if mac == "" {
+		return ""
+	}
+	if len(mac) <= 8 {
+		return mac
+	}
+	return mac[:8] + ":xx:xx:xx"
 }
 
 // resumeMatchingGrant returns an existing grant for this voucher on this router

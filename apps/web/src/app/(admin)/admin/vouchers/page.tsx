@@ -16,6 +16,7 @@ import {
   formatDuration,
   formatNaira,
   newIdempotencyKey,
+  type Router,
 } from "@/lib/api";
 import {
   openVoucherPrintWindow,
@@ -126,14 +127,19 @@ export default function AdminVouchersPage() {
   const [printCopies, setPrintCopies] = useState(1);
   const [printQueue, setPrintQueue] = useState<Issued[]>([]);
   const [reprinting, setReprinting] = useState<string | null>(null);
+  // Site the printed QR deep-links into (/p/<portal_slug>). Vouchers are
+  // org-scoped, so the operator picks which hotspot's portal the card opens.
+  const [routers, setRouters] = useState<Router[]>([]);
+  const [printSlug, setPrintSlug] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [vRes, pRes] = await Promise.all([
+      const [vRes, pRes, rRes] = await Promise.all([
         authFetch("/v1/vouchers", token),
         authFetch("/v1/packages", token),
+        authFetch("/v1/routers", token),
       ]);
       if (vRes.ok) {
         const body = await vRes.json();
@@ -150,12 +156,24 @@ export default function AdminVouchersPage() {
           setPkgId((firstActive ?? list[0]).id);
         }
       }
+      if (rRes.ok) {
+        const body = await rRes.json();
+        // Disabled routers are excluded server-side on redeem, so a QR that
+        // points at one would land on a portal the API refuses.
+        const list = (body.items ?? []).filter(
+          (r: Router) => r.status !== "disabled",
+        ) as Router[];
+        setRouters(list);
+        if (!printSlug && list[0]) {
+          setPrintSlug(list[0].portal_slug);
+        }
+      }
     } catch {
       setError("Network error");
     } finally {
       setLoading(false);
     }
-  }, [token, pkgId]);
+  }, [token, pkgId, printSlug]);
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 0);
@@ -290,6 +308,7 @@ export default function AdminVouchersPage() {
         showBarcode: printBarcode,
         showQr: printQr,
         qrTarget: printQrTarget,
+        slug: printQrTarget === "portal" ? printSlug || undefined : undefined,
         copies: printCopies,
       },
     );
@@ -356,6 +375,11 @@ export default function AdminVouchersPage() {
   }
 
   const pkg = packages.find((p) => p.id === pkgId);
+  const qrSiteOptions = routers.map((r) => ({
+    value: r.portal_slug,
+    label: r.name || r.portal_slug,
+    detail: `/p/${r.portal_slug}`,
+  }));
   const sample = sampleCode({
     length: codeLen,
     charset,
@@ -804,6 +828,29 @@ export default function AdminVouchersPage() {
                   onChange={(v) => setPrintQrTarget(v as "portal" | "code-only" | "gateway")}
                   options={QR_TARGET_OPTIONS}
                 />
+              </div>
+            )}
+            {printQr && printQrTarget === "portal" && (
+              <div className="space-y-1.5">
+                <Label htmlFor="qr-site" className="text-xs">QR portal site</Label>
+                {qrSiteOptions.length > 0 ? (
+                  <>
+                    <Dropdown
+                      id="qr-site"
+                      value={printSlug}
+                      onChange={setPrintSlug}
+                      options={qrSiteOptions}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Scanning opens this hotspot&apos;s portal with the code prefilled.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    No hotspot found — the QR will encode the code only until a
+                    router with a portal is provisioned.
+                  </p>
+                )}
               </div>
             )}
             <div className="space-y-2">

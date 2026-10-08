@@ -3,6 +3,10 @@
  *
  * Implements ISO/IEC 18004 QR Code standard for Byte Mode encoding across
  * Versions 1 to 6 with Error Correction Level L (~7%) and M (~15%).
+ * Mask patterns 0-7 are evaluated with the standard penalty score and the
+ * lowest-penalty mask is used, with matching format information — a fixed
+ * mask is legal, but the penalty choice is what keeps small thermal-roll
+ * symbols inside scanner decode margins.
  *
  * Outputs a pure, scalable vector `<svg>` string with all modules combined
  * into a single `<path>` element for optimal browser rendering and zero-latency
@@ -16,7 +20,8 @@ export type QrSvgOptions = {
   ecc?: QrEcc;
   /** Size in pixels/units (width & height). Default: 120 */
   size?: number;
-  /** Quiet zone in modules around the matrix. Default: 2 */
+  /** Quiet zone in modules. ISO/IEC 18004 requires 4 — going below it is why
+   * printed symbols stop scanning on glossy stock. Default: 4 */
   quietZone?: number;
   /** Module fill color. Default: "#000000" */
   color?: string;
@@ -24,6 +29,14 @@ export type QrSvgOptions = {
   bgColor?: string;
   /** Accessibility title for SVG. Default: "QR Code" */
   title?: string;
+};
+
+/** Decoded symbol form handed to tests so they can rasterize + decode it. */
+export type QrMatrix = {
+  /** Module matrix, row-major. true = dark. Side length is version*4 + 17. */
+  modules: boolean[][];
+  /** Quiet zone (light modules) rendered on every side. */
+  quietZone: number;
 };
 
 // Galois Field GF(256) with primitive polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11d)
@@ -46,18 +59,20 @@ function gfMul(x: number, y: number): number {
   return GF_EXP[GF_LOG[x] + GF_LOG[y]];
 }
 
-// Precomputed generator polynomials for Reed-Solomon error correction
+// Generator polynomial ∏(x + α^i), i = 0..degree-1, coefficients MSB-first.
+// It must stay monic — scaling it by ∏α^i (as an earlier revision did) skews
+// every remainder and makes the error-correction codewords undecodable.
 function rsGeneratorPoly(degree: number): Uint8Array {
-  const poly = new Uint8Array(degree + 1);
-  poly[0] = 1;
+  let poly: number[] = [1];
   for (let i = 0; i < degree; i++) {
-    const factor = GF_EXP[i];
-    for (let j = i + 1; j > 0; j--) {
-      poly[j] = poly[j] ^ gfMul(poly[j - 1], factor);
+    const next = new Array<number>(poly.length + 1).fill(0);
+    for (let j = 0; j < poly.length; j++) {
+      next[j] ^= poly[j]; // multiply by x
+      next[j + 1] ^= gfMul(poly[j], GF_EXP[i]); // multiply by α^i
     }
-    poly[0] = gfMul(poly[0], factor);
+    poly = next;
   }
-  return poly.reverse();
+  return new Uint8Array(poly);
 }
 
 function rsComputeEcc(data: Uint8Array, numEcc: number): Uint8Array {
@@ -65,10 +80,11 @@ function rsComputeEcc(data: Uint8Array, numEcc: number): Uint8Array {
   const res = new Uint8Array(numEcc);
   for (const byte of data) {
     const factor = byte ^ res[0];
-    for (let j = 0; j < numEcc - 1; j++) {
-      res[j] = res[j + 1] ^ gfMul(gen[numEcc - 1 - j], factor);
+    res.copyWithin(0, 1);
+    res[numEcc - 1] = 0;
+    for (let j = 0; j < numEcc; j++) {
+      res[j] ^= gfMul(gen[j + 1], factor);
     }
-    res[numEcc - 1] = gfMul(gen[0], factor);
   }
   return res;
 }
@@ -116,13 +132,10 @@ const VERSION_TABLE: VersionInfo[] = [
     version: 5,
     totalCodewords: 134,
     ecL: { ecCodewords: 26, blocks: [[1, 134, 108]] },
-    ecM: {
-      ecCodewords: 48,
-      blocks: [
-        [2, 67, 43],
-        [2, 68, 44],
-      ],
-    },
+    // Single group of two blocks (24 EC each): the 2x(67,43)+2x(68,44) shape
+    // is V5-H, not M — carrying it here made every 63-84 byte payload land on
+    // an interleaved symbol no scanner can decode.
+    ecM: { ecCodewords: 48, blocks: [[2, 67, 43]] },
     alignments: [6, 30],
   },
   {
@@ -241,19 +254,119 @@ function encodePayload(
   return finalCodewords;
 }
 
+// Format information: 2-bit ECC indicator + 3-bit mask, protected by
+// BCH(15,5) with generator 10100110111, then XORed with 0x5412. Scanners
+// refuse the symbol outright when these bits disagree with the codewords,
+// so they must be derived from the same ECC level the data was encoded with.
+const ECC_FORMAT_BITS: Record<QrEcc, number> = { L: 0b01, M: 0b00 };
+
+function formatInfoBits(ecc: QrEcc, mask: number): number {
+  const data = (ECC_FORMAT_BITS[ecc] << 3) | mask;
+  let rem = data << 10;
+  for (let i = 14; i >= 10; i--) {
+    if ((rem >> i) & 1) rem ^= 0x537 << (i - 10);
+  }
+  return ((data << 10) | rem) ^ 0x5412;
+}
+
+// The eight ISO/IEC 18004 data masks, evaluated over non-function modules.
+const MASKS: ((row: number, col: number) => boolean)[] = [
+  (r, c) => (r + c) % 2 === 0,
+  (r) => r % 2 === 0,
+  (_r, c) => c % 3 === 0,
+  (r, c) => (r + c) % 3 === 0,
+  (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+  (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+  (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+  (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
+];
+
+// Penalty score per ISO/IEC 18004 §8.8.2: N1 runs, N2 same-color 2x2 blocks,
+// N3 finder-like patterns, N4 dark/light balance. The lowest score wins.
+function penaltyScore(modules: boolean[][]): number {
+  const size = modules.length;
+  let score = 0;
+
+  // N1: runs of 5+ identical modules in every row and column.
+  const linePenalty = (get: (i: number) => boolean) => {
+    let run = 1;
+    for (let i = 1; i < size; i++) {
+      if (get(i) === get(i - 1)) {
+        run++;
+        if (run === 5) score += 3;
+        else if (run > 5) score += 1;
+      } else {
+        run = 1;
+      }
+    }
+  };
+  for (let r = 0; r < size; r++) {
+    linePenalty((c) => modules[r][c]);
+  }
+  for (let c = 0; c < size; c++) {
+    linePenalty((r) => modules[r][c]);
+  }
+
+  // N2: every 2x2 block of a single color.
+  for (let r = 0; r < size - 1; r++) {
+    for (let c = 0; c < size - 1; c++) {
+      const v = modules[r][c];
+      if (
+        modules[r][c + 1] === v &&
+        modules[r + 1][c] === v &&
+        modules[r + 1][c + 1] === v
+      ) {
+        score += 3;
+      }
+    }
+  }
+
+  // N3: 1011101 with four light modules on either side, in rows and columns.
+  const likeFinder: number[][] = [
+    [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1],
+    [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0],
+  ];
+  const windowHit = (get: (i: number) => boolean, start: number, pat: number[]) => {
+    for (let k = 0; k < pat.length; k++) {
+      if ((get(start + k) ? 1 : 0) !== pat[k]) return false;
+    }
+    return true;
+  };
+  for (const pat of likeFinder) {
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c <= size - 11; c++) {
+        if (windowHit((i) => modules[r][i], c, pat)) score += 40;
+        if (windowHit((i) => modules[i][r], c, pat)) score += 40;
+      }
+    }
+  }
+
+  // N4: distance of the dark-module share from 50%.
+  let dark = 0;
+  for (const row of modules) {
+    for (const v of row) if (v) dark++;
+  }
+  const total = size * size;
+  score += Math.floor((Math.abs((dark * 100) / total - 50) / 5)) * 10;
+
+  return score;
+}
+
 // Matrix construction and function patterns
-function buildMatrix(vInfo: VersionInfo, codewords: Uint8Array): boolean[][] {
+function buildFunctionPatterns(
+  vInfo: VersionInfo,
+): { matrix: boolean[][]; isFunction: boolean[][] } {
   const size = vInfo.version * 4 + 17;
-  const matrix: (boolean | null)[][] = Array.from({ length: size }, () =>
-    Array(size).fill(null),
+  const matrix: boolean[][] = Array.from({ length: size }, () =>
+    Array(size).fill(false),
   );
   const isFunction: boolean[][] = Array.from({ length: size }, () =>
     Array(size).fill(false),
   );
 
-  const setModule = (r: number, c: number, val: boolean, isFunc = true) => {
+  const setModule = (r: number, c: number, val: boolean) => {
     matrix[r][c] = val;
-    if (isFunc) isFunction[r][c] = true;
+    isFunction[r][c] = true;
   };
 
   // 1. Finder patterns (top-left, top-right, bottom-left)
@@ -280,7 +393,7 @@ function buildMatrix(vInfo: VersionInfo, codewords: Uint8Array): boolean[][] {
     const coords = vInfo.alignments;
     for (const r of coords) {
       for (const c of coords) {
-        if (matrix[r][c] !== null) continue; // Skip if overlapping finder
+        if (isFunction[r][c]) continue; // Skip if overlapping finder
         for (let dr = -2; dr <= 2; dr++) {
           for (let dc = -2; dc <= 2; dc++) {
             const isBlack =
@@ -294,8 +407,8 @@ function buildMatrix(vInfo: VersionInfo, codewords: Uint8Array): boolean[][] {
 
   // 3. Timing patterns
   for (let i = 8; i < size - 8; i++) {
-    if (matrix[6][i] === null) setModule(6, i, i % 2 === 0);
-    if (matrix[i][6] === null) setModule(i, 6, i % 2 === 0);
+    if (!isFunction[6][i]) setModule(6, i, i % 2 === 0);
+    if (!isFunction[i][6]) setModule(i, 6, i % 2 === 0);
   }
 
   // 4. Dark module
@@ -303,16 +416,26 @@ function buildMatrix(vInfo: VersionInfo, codewords: Uint8Array): boolean[][] {
 
   // 5. Reserve format information areas
   for (let i = 0; i < 9; i++) {
-    if (matrix[8][i] === null) isFunction[8][i] = true;
-    if (matrix[i][8] === null) isFunction[i][8] = true;
+    isFunction[8][i] = true;
+    isFunction[i][8] = true;
   }
   for (let i = 0; i < 8; i++) {
-    if (matrix[8][size - 1 - i] === null) isFunction[8][size - 1 - i] = true;
-    if (matrix[size - 1 - i][8] === null) isFunction[size - 1 - i][8] = true;
+    isFunction[8][size - 1 - i] = true;
+    isFunction[size - 1 - i][8] = true;
   }
 
-  // 6. Data module placement in zig-zag 2-column steps
-  let bitIdx = 0;
+  return { matrix, isFunction };
+}
+
+// Data module placement in zig-zag 2-column steps, returning the raw
+// (unmasked) data bits with their coordinates for the mask evaluation.
+function placeData(
+  vInfo: VersionInfo,
+  isFunction: boolean[][],
+  codewords: Uint8Array,
+): { row: number; col: number; bit: boolean }[] {
+  const size = vInfo.version * 4 + 17;
+  const cells: { row: number; col: number; bit: boolean }[] = [];
   const totalBits = codewords.length * 8;
   const getBit = (idx: number) => {
     if (idx >= totalBits) return false;
@@ -320,6 +443,7 @@ function buildMatrix(vInfo: VersionInfo, codewords: Uint8Array): boolean[][] {
     return ((b >> (7 - (idx & 7))) & 1) === 1;
   };
 
+  let bitIdx = 0;
   let up = true;
   for (let right = size - 1; right > 0; right -= 2) {
     if (right === 6) right--; // Skip vertical timing column
@@ -330,44 +454,86 @@ function buildMatrix(vInfo: VersionInfo, codewords: Uint8Array): boolean[][] {
     for (const r of rows) {
       for (const c of [right, right - 1]) {
         if (!isFunction[r][c]) {
-          const bit = getBit(bitIdx++);
-          matrix[r][c] = bit;
+          cells.push({ row: r, col: c, bit: getBit(bitIdx++) });
         }
       }
     }
     up = !up;
   }
+  return cells;
+}
 
-  // 7. Apply standard Mask Pattern 0: (row + col) % 2 === 0
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      if (!isFunction[r][c]) {
-        const mask = (r + c) % 2 === 0;
-        matrix[r][c] = matrix[r][c]! !== mask;
-      }
+function writeFormatBits(
+  vInfo: VersionInfo,
+  matrix: boolean[][],
+  bits: number,
+): void {
+  const size = vInfo.version * 4 + 17;
+  // ISO/IEC 18004 places format bit 0 (the LSB of the BCH codeword) at (0,8)
+  // and bit 14 at (8,0). Writing them MSB-first here — as this generator used
+  // to — reverses every format string, and scanners reject the symbol at the
+  // format check before ever reading data.
+  for (let i = 0; i < 15; i++) {
+    const bit = ((bits >> i) & 1) === 1;
+    // Top-left copy
+    if (i <= 5) matrix[i][8] = bit;
+    else if (i === 6) matrix[7][8] = bit;
+    else if (i === 7) matrix[8][8] = bit;
+    else if (i === 8) matrix[8][7] = bit;
+    else matrix[8][14 - i] = bit;
+
+    // Second copy split around the other finders
+    if (i < 8) matrix[8][size - 1 - i] = bit;
+    else matrix[size - 15 + i][8] = bit;
+  }
+}
+
+function assembleMatrix(
+  vInfo: VersionInfo,
+  ecc: QrEcc,
+  skeleton: { matrix: boolean[][]; isFunction: boolean[][] },
+  cells: { row: number; col: number; bit: boolean }[],
+  mask: number,
+): boolean[][] {
+  const out = skeleton.matrix.map((row) => row.slice());
+  const maskFn = MASKS[mask];
+  for (const cell of cells) {
+    out[cell.row][cell.col] = cell.bit !== maskFn(cell.row, cell.col);
+  }
+  writeFormatBits(vInfo, out, formatInfoBits(ecc, mask));
+  return out;
+}
+
+/**
+ * Encode `text` into the raw module matrix. Exported so tests (and any future
+ * raster consumer) can decode the symbol back instead of asserting on SVG text.
+ */
+export function buildQrMatrix(
+  text: string,
+  options?: Pick<QrSvgOptions, "ecc" | "quietZone">,
+): QrMatrix {
+  const ecc: QrEcc = options?.ecc || "M";
+  const quietZone = options?.quietZone ?? 4;
+
+  const vInfo = chooseVersion(new TextEncoder().encode(text).length, ecc);
+  const codewords = encodePayload(text, vInfo, ecc);
+  const skeleton = buildFunctionPatterns(vInfo);
+  const cells = placeData(vInfo, skeleton.isFunction, codewords);
+
+  let bestMask = 0;
+  let bestScore = Infinity;
+  let bestMatrix: boolean[][] | null = null;
+  for (let mask = 0; mask < MASKS.length; mask++) {
+    const candidate = assembleMatrix(vInfo, ecc, skeleton, cells, mask);
+    const score = penaltyScore(candidate);
+    if (score < bestScore) {
+      bestScore = score;
+      bestMask = mask;
+      bestMatrix = candidate;
     }
   }
 
-  // 8. Format Information: Mask 000 + ECC M (00) -> 00000 with BCH(15, 5) ^ 0x5412 = 0x5412
-  // Format string for Mask 0:
-  // ECC L (01) + Mask 0 (000) -> 01000 => 0x08 ^ 0x5412 with BCH = 0x77c4 (0b111011111000100)
-  // ECC M (00) + Mask 0 (000) -> 00000 => 0x00 ^ 0x5412 with BCH = 0x5412 (0b101010000010010)
-  const formatBits = 0x5412; // Mask 0, ECC M
-  for (let i = 0; i < 15; i++) {
-    const bit = ((formatBits >> (14 - i)) & 1) === 1;
-    // Top-left
-    if (i < 6) setModule(i, 8, bit);
-    else if (i === 6) setModule(7, 8, bit);
-    else if (i === 7) setModule(8, 8, bit);
-    else if (i === 8) setModule(8, 7, bit);
-    else setModule(8, 14 - i, bit);
-
-    // Split format around other finders
-    if (i < 8) setModule(8, size - 1 - i, bit);
-    else setModule(size - 15 + i, 8, bit);
-  }
-
-  return matrix as boolean[][];
+  return { modules: bestMatrix ?? assembleMatrix(vInfo, ecc, skeleton, cells, bestMask), quietZone };
 }
 
 /**
@@ -377,24 +543,20 @@ export function generateQrSvg(
   text: string,
   options?: QrSvgOptions,
 ): string {
-  const ecc: QrEcc = options?.ecc || "M";
   const size = options?.size ?? 120;
-  const quietZone = options?.quietZone ?? 2;
   const color = options?.color || "#000000";
   const bgColor = options?.bgColor || "#ffffff";
   const title = options?.title || "QR Code";
 
-  const vInfo = chooseVersion(new TextEncoder().encode(text).length, ecc);
-  const codewords = encodePayload(text, vInfo, ecc);
-  const matrix = buildMatrix(vInfo, codewords);
-  const matrixSize = matrix.length;
+  const { modules, quietZone } = buildQrMatrix(text, options);
+  const matrixSize = modules.length;
   const fullSize = matrixSize + quietZone * 2;
 
   // Build combined SVG path
   let pathD = "";
   for (let r = 0; r < matrixSize; r++) {
     for (let c = 0; c < matrixSize; c++) {
-      if (matrix[r][c]) {
+      if (modules[r][c]) {
         const x = c + quietZone;
         const y = r + quietZone;
         pathD += `M${x},${y}h1v1h-1z`;

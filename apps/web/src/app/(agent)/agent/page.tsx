@@ -208,7 +208,11 @@ export default function AgentConsole() {
           package_name: "Wi‑Fi access",
           expires_label: "90 days",
         })),
-        { layout: "a4-compact-24", showQr: true, showPrice: true },
+        { layout: "a4-compact-24", showQr: true, showPrice: true,
+          // Agent sessions carry no site context (org-scoped resellers), and a
+          // portal QR without the /p/<slug> path encodes a URL nothing serves.
+          // Encode the bare code — it scans to text the guest can type.
+          qrTarget: "code-only" },
       );
     });
   }
