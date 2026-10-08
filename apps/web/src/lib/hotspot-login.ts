@@ -91,14 +91,16 @@ export function resolveHotspotLogin(
   return null;
 }
 
-/** Default post-login landing destination (200 OK, never 204 No Content). */
-export const DEFAULT_HOTSPOT_DESTINATION = "https://www.google.com";
-
 /**
- * Historical name: post-login landing destination.
- * Kept for backwards compatibility; points to a 200 OK destination, never generate_204.
+ * Post-login destination policy: carry the client's own captive-probe URL
+ * (captive.apple.com/hotspot-detect.html, generate_204, msftconnecttest) —
+ * each OS auto-dismisses its captive window only when the login webview
+ * itself loads the URL it probed. When the probe URL did not survive (dst
+ * dropped or absent), send none: connect.html falls back to the NAS's own
+ * $(link-orig), and alogin.html shows a static card. Never substitute an
+ * external destination — the CNA would park on a site the OS cannot read as
+ * a success signal and never close.
  */
-export const CNA_SUCCESS_URL = DEFAULT_HOTSPOT_DESTINATION;
 
 /** Destination passed to the router as ?dst= (post-login landing page). */
 export function safeDestination(dst: string | null | undefined): string {
@@ -247,7 +249,9 @@ export type HotspotLoginRequest = {
  */
 export function buildHotspotLogin(input: HotspotLoginInput): HotspotLoginRequest {
   const action = input.target.split("?")[0];
-  const dst = decodeDestination(input.dst, input.portalOrigin) || DEFAULT_HOTSPOT_DESTINATION;
+  // Empty dst is intentional: the NAS falls back to its own $(link-orig) —
+  // see the destination-policy note above.
+  const dst = decodeDestination(input.dst, input.portalOrigin);
   // Always PAP plaintext. CHAP-hashing the voucher/payment password while
   // login-by includes http-pap makes FreeRADIUS compare an MD5 hex to
   // Cleartext-Password → Access-Reject → login.html bounce to Gate.

@@ -182,15 +182,19 @@ func HotspotConnectHTML(portalBase, slug string) string {
       try { return decodeURIComponent(m[1].replace(/\+/g, " ")); } catch (e) { return m[1]; }
     }
     function synDst(raw) {
-      if (!raw) return "$(link-orig)";
+      // No portal dst → the NAS's own record of what this client first
+      // requested ($(link-orig)), which is the device probe in the captive
+      // entry path and the native auto-dismiss signal after login.
+      var cand = (raw || "").trim() || "$(link-orig)";
+      if (!cand) return "";
       try {
-        var u = new URL(raw, document.location.href);
+        var u = new URL(cand, document.location.href);
         var p = (u.pathname || "").replace(/\/+$/, "") || "/";
-        if (p === "/login" || p === "/status" || p === "/logout" || /connect\.html$/.test(p) || /login\.html$/.test(p)) return "$(link-orig)";
-        if (p === "/p" || p.indexOf("/p/") === 0) return "$(link-orig)";
-        if (u.protocol !== "http:" && u.protocol !== "https:") return "$(link-orig)";
+        if (p === "/login" || p === "/status" || p === "/logout" || p === "/alogin" || /connect\.html$/.test(p) || /login\.html$/.test(p)) return "";
+        if (p === "/p" || p.indexOf("/p/") === 0) return "";
+        if (u.protocol !== "http:" && u.protocol !== "https:") return "";
         return u.href;
-      } catch (e) { return "$(link-orig)"; }
+      } catch (e) { return ""; }
     }
     function synConnect() {
       var f = document.forms.login;
@@ -230,8 +234,16 @@ func HotspotConnectHTML(portalBase, slug string) string {
 `
 }
 
-// HotspotALoginHTML is shown after Access-Accept. No popup= — CNA mini-browsers
-// block window.open and bounce the user back to Gate.
+// HotspotALoginHTML is shown after Access-Accept. It navigates the captive
+// mini-browser to the device's OWN captive-probe URL ($(link-redirect)):
+// Apple hotspot-detect.html ("Success" body), Android generate_204 (204 No
+// Content), Windows connecttest.txt. That in-webview success response is the
+// only deterministic signal each OS uses to auto-dismiss its captive window —
+// the redirect is vendor-agnostic, with no user-agent gating. When no usable
+// destination survived login (guest opened the portal directly, so no probe
+// URL exists), stay on a static card: inventing an external destination would
+// park the CNA on a site the OS cannot read as success. No popup= — CNA
+// mini-browsers block window.open and bounce the user back to Gate.
 func HotspotALoginHTML(portalBase, slug string) string {
 	return `<!DOCTYPE html>
 <html lang="en">
@@ -245,75 +257,63 @@ func HotspotALoginHTML(portalBase, slug string) string {
     .check{width:44px;height:44px;margin:0 auto .75rem;background:#dcfce7;color:#15803d;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700}
     h1{font-size:1.15rem;margin:0 0 .4rem}
     p{margin:.4rem 0;color:#64748B;font-size:.9rem;line-height:1.4}
-    .cna-box{display:none;background:#f0fdf4;border:1px solid #86efac;border-radius:.75rem;padding:.85rem;margin:1rem auto 0;text-align:left}
-    .cna-box b{color:#166534}
-    .cna-box p{color:#15803d;margin:.25rem 0 0;font-size:.85rem}
     .btn{display:inline-block;width:100%;box-sizing:border-box;margin-top:1rem;padding:.85rem 1.4rem;background:#00B8A9;color:#fff;
       border:0;border-radius:.75rem;font-weight:700;font-size:.95rem;cursor:pointer;text-decoration:none}
-    a.sublink{display:inline-block;margin-top:.75rem;color:#00B8A9;font-weight:600;font-size:.85rem;text-decoration:none}
-    a.sublink:hover{text-decoration:underline}
   </style>
   <noscript>
     <meta http-equiv="refresh" content="0; url=$(link-redirect)" />
   </noscript>
   <script>
     (function () {
-      var isApple = /CaptiveNetworkSupport/i.test(navigator.userAgent) || /iPhone|iPad|Macintosh/i.test(navigator.userAgent);
-      var raw = "$(link-redirect)";
-      var target = "https://www.google.com";
-      try {
-        var t = new URL(raw, document.location.href);
-        var p = (t.pathname || "").replace(/\/+$/, "") || "/";
-        var isServlet = p === "/login" || p === "/status" || p === "/logout" || /connect\.html$/.test(p) || /login\.html$/.test(p);
-        var isPortal = p === "/p" || p.indexOf("/p/") === 0;
-        if (!isServlet && !isPortal && (t.protocol === "http:" || t.protocol === "https:")) {
-          target = t.href;
-        }
-      } catch (e) {}
-
-      function proceed() {
+      var raw = ("$(link-redirect)").trim();
+      var target = null;
+      if (raw) {
+        try {
+          var t = new URL(raw, document.location.href);
+          var p = (t.pathname || "").replace(/\/+$/, "") || "/";
+          var isServlet = p === "/login" || p === "/status" || p === "/logout" || p === "/alogin" || /connect\.html$/.test(p) || /login\.html$/.test(p);
+          var isPortal = p === "/p" || p.indexOf("/p/") === 0;
+          if (!isServlet && !isPortal && (t.protocol === "http:" || t.protocol === "https:")) {
+            target = t.href;
+          }
+        } catch (e) {}
+      }
+      if (target) {
         try {
           window.location.replace(target);
         } catch (e) {
           window.location.href = target;
         }
+        return;
       }
-
-      window.proceed = proceed;
-
-      // On Android / non-Apple, immediately redirect to $(link-redirect)
-      // (which reaches generate_204 and returns 204 No Content, triggering
-      // Android to automatically finish CaptivePortalLoginActivity).
-      if (!isApple) {
-        proceed();
+      // No native destination survived login. Show the static card; the OS
+      // re-probes on its own and the guest closes the window manually.
+      function showFallback() {
+        var fb = document.getElementById("syn-fallback");
+        var go = document.getElementById("syn-redirecting");
+        if (fb) fb.style.display = "block";
+        if (go) go.style.display = "none";
       }
-
-      window.addEventListener("DOMContentLoaded", function () {
-        if (isApple) {
-          var ab = document.getElementById("apple-cna-box");
-          if (ab) ab.style.display = "block";
-        }
-      });
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", showFallback);
+      } else {
+        showFallback();
+      }
     })();
   </script>
 </head>
 <body>
-  <div class="box">
+  <div id="syn-redirecting" class="box">
+    <div class="check">✓</div>
+    <h1>You are connected!</h1>
+    <p>Internet access is now active — opening your browser&hellip;</p>
+  </div>
+  <div id="syn-fallback" class="box" style="display:none">
     <div class="check">✓</div>
     <h1>You are connected!</h1>
     <p>Internet access is now active on your device.</p>
-
-    <div id="apple-cna-box" class="cna-box">
-      <b>Apple iPhone / iPad / Mac:</b>
-      <p>Tap <b>Done</b> in the top right corner to start browsing.</p>
-    </div>
-
-    <div>
-      <button id="syn-proceed-btn" class="btn" type="button" onclick="window.proceed()">Done &mdash; Start Browsing</button>
-    </div>
-    <div>
-      <a class="sublink" href="https://www.google.com">Browse the web &rarr;</a>
-    </div>
+    <p>Tap <b>Done</b> in the top right corner to close this window, then open any app or website.</p>
+    <button class="btn" type="button" onclick="window.close()">Done &mdash; Start Browsing</button>
   </div>
 </body>
 </html>

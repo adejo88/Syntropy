@@ -5,7 +5,6 @@ import {
   allowedHotspotLogin,
   buildHotspotConnectHref,
   buildHotspotLogin,
-  CNA_SUCCESS_URL,
   decodeDestination,
   hotspotConnectURL,
   hotspotLoginFallback,
@@ -195,7 +194,7 @@ test("buildHotspotLogin drops double-encoded dst and Gate origin", () => {
     dst: "https://gate.example/p/shop",
     portalOrigin: "https://gate.example",
   });
-  assert.equal(gate.fields.dst, CNA_SUCCESS_URL);
+  assert.equal(gate.fields.dst, "");
 });
 
 test("decodeDestination drops NAS login/status/connect and preserves captive probes for native OS dismissal", () => {
@@ -212,13 +211,13 @@ test("decodeDestination drops NAS login/status/connect and preserves captive pro
   );
 });
 
-test("buildHotspotLogin defaults dst to external destination when missing", () => {
+test("buildHotspotLogin sends no dst when the destination did not survive", () => {
   const r = buildHotspotLogin({
     target: "http://main.wifi/login",
     username: "e_abc",
     password: "x",
   });
-  assert.equal(r.fields.dst, CNA_SUCCESS_URL);
+  assert.equal(r.fields.dst, "");
 });
 
 test("buildHotspotLogin preserves captive probe destination and never routes to stats page", () => {
@@ -239,7 +238,7 @@ test("buildHotspotLogin preserves captive probe destination and never routes to 
     portalOrigin: "https://gate.example",
     slug: "shop",
   });
-  assert.equal(fallback.fields.dst, CNA_SUCCESS_URL);
+  assert.equal(fallback.fields.dst, "");
 });
 
 test("nasStatusURL is the hotspot status page on the same NAS", () => {
@@ -276,6 +275,19 @@ test("buildHotspotConnectHref navigates to connect.html with PAP query", () => {
     u.searchParams.get("dst"),
     "http://captive.apple.com/hotspot-detect.html",
   );
+});
+
+test("buildHotspotConnectHref omits dst so the NAS falls back to its own link-orig", () => {
+  const href = buildHotspotConnectHref({
+    target: "http://10.10.0.1/login",
+    username: "e_abc",
+    password: "x",
+    dst: "https://gate.example/p/shop",
+    portalOrigin: "https://gate.example",
+  });
+  const u = new URL(href);
+  assert.equal(u.pathname, "/connect.html");
+  assert.equal(u.searchParams.get("dst"), null);
 });
 
 test("buildHotspotLogin never sends a space chap-id as CHAP", () => {

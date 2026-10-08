@@ -123,6 +123,31 @@ func TestHotspotALoginHTMLNoPopup(t *testing.T) {
 	}
 }
 
+// The captive window only auto-dismisses when the login webview itself loads
+// the device's own probe URL ($(link-redirect)): Apple reads "Success" from
+// captive.apple.com/hotspot-detect.html, Android reads the generate_204 204.
+// The redirect must therefore be unconditional — no user-agent gate (the old
+// isApple branch parked iPhones on a "Tap Done" page) and no invented
+// destination (an arbitrary URL gives the OS no success signal).
+func TestHotspotALoginHTMLNativeAutoClose(t *testing.T) {
+	html := HotspotALoginHTML("https://gate.example", "shop")
+	if !strings.Contains(html, "window.location.replace(target)") {
+		t.Fatal("alogin must navigate to the carried destination so every OS closes its own captive window")
+	}
+	if strings.Contains(html, "isApple") {
+		t.Fatal("alogin must not gate the native redirect on a user-agent — Apple included")
+	}
+	if strings.Contains(html, "google.com") {
+		t.Fatal("alogin must never invent a destination — only the device's own probe URL closes the CNA")
+	}
+	if !strings.Contains(html, `id="syn-fallback"`) {
+		t.Fatal("alogin needs a static fallback card for when no destination survived login")
+	}
+	if !strings.Contains(html, `p === "/alogin"`) {
+		t.Fatal("alogin must treat its own servlet path as a dead destination, or an empty link-redirect reloads this page forever")
+	}
+}
+
 func TestHotspotErrorHTMLDoesNotBounceToGate(t *testing.T) {
 	html := HotspotErrorHTML("https://gate.example", "shop")
 	if strings.Contains(html, "http-equiv=\"refresh\"") {
@@ -184,6 +209,27 @@ func TestHotspotALoginHTMLBug4WalledGardenPathFilter(t *testing.T) {
 	}
 	if !strings.Contains(html, `p === "/login"`) || !strings.Contains(html, `p === "/status"`) {
 		t.Fatal("alogin.html must filter servlet paths (Bug #4)")
+	}
+}
+
+// A portal (/p/…) or NAS-servlet destination must be submitted as empty dst so
+// RouterOS falls back to its own $(link-orig) — the device probe in the
+// captive entry path. Echoing the portal path back as dst would loop the CNA
+// through the walled garden after login; a missing dst at all falls back to
+// the same NAS default.
+func TestHotspotConnectHTMLSynDstDropsUnsafeDestinations(t *testing.T) {
+	html := HotspotConnectHTML("https://gate.example", "shop")
+	if !strings.Contains(html, `p.indexOf("/p/") === 0) return ""`) {
+		t.Fatal("synDst must drop portal paths — empty dst lets RouterOS fall back to link-orig (Bug #4)")
+	}
+	if !strings.Contains(html, `"$(link-orig)"`) {
+		t.Fatal("synDst must fall back to the NAS link-orig when the portal carried no dst")
+	}
+	if !strings.Contains(html, `p === "/alogin"`) {
+		t.Fatal("synDst must drop the alogin servlet path")
+	}
+	if !strings.Contains(html, `return ""`) {
+		t.Fatal("synDst must return empty (never an unsafe URL) for guarded destinations")
 	}
 }
 

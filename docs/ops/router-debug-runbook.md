@@ -125,3 +125,28 @@ then confirm the WG handshake returns within 3 minutes.
 - **Factory `admin` disabled by the hardening push:** log in as the named
   `synops-*` credential recorded at bootstrap (delivered once — this is why).
   If lost, use the reset path above.
+
+## 9. Captive portal auto-close (template verification)
+
+The auto-dismiss contract lives in the router-hosted `alogin.html`: after
+Access-Accept it must navigate the captive window to `$(link-redirect)` — the
+device's own probe URL (`captive.apple.com/hotspot-detect.html` on Apple,
+`generate_204` on Android) — which is the only signal each OS uses to close the
+window itself. If guests report "portal stays open after voucher", check the
+served and on-router template first:
+
+```
+# From the ops side: the API must serve the unconditional redirect
+curl -s https://api.syntropy.com.ng/hotspot/<slug>/alogin.html | grep -c "window.location.replace(target)"
+
+# On the router: force a template refresh (normally every 6h via scheduler)
+/system script run syntropy-hotspot-html
+/file print where name~"hotspot"          # timestamps must be fresh
+```
+
+On-router sanity: `/file print detail where name="hotspot/alogin.html"` then
+compare against the API URL above — a stale file (old `isApple` branch, a
+`google.com` target) means the guest's phone parks on the "Tap Done" page
+instead of the CNA closing itself. Acceptance on a bench phone: redeem a
+voucher, and the captive window must close by itself within ~10 s, zero taps.
+Rollback lever is the API deployment only — the NAS keeps no template history.
