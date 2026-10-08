@@ -96,19 +96,6 @@ func HotspotLoginHTML(portalBase, slug string) string {
   <meta http-equiv="refresh" content="1;url=%s" />
   $(endif)
   <title>Syntropy — Wi-Fi Login</title>
-  <!--
-  <?xml version="1.0" encoding="UTF-8"?>
-  <WISPAccessGatewayParam xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-    <Redirect>
-      <AccessProcedure>1.0</AccessProcedure>
-      <AccessLocation>Syntropy</AccessLocation>
-      <LocationName>$(identity)</LocationName>
-      <LoginURL>$(link-login-only)</LoginURL>
-      <MessageType>100</MessageType>
-      <ResponseCode>0</ResponseCode>
-    </Redirect>
-  </WISPAccessGatewayParam>
-  -->
   <style>
     body{font-family:sans-serif;background:#F2F7F5;color:#0F1D2D;text-align:center;margin:0;padding:1.5rem}
     .box{max-width:22rem;margin:2rem auto;padding:1.5rem;background:#fff;border:1px solid #e2e8f0;border-radius:1rem}
@@ -142,6 +129,24 @@ func HotspotLoginHTML(portalBase, slug string) string {
   </script>
 </head>
 <body>
+  <!-- WISPr 1.0 smart-client block, served as active markup (MikroTik expands
+       $(…) server-side even inside comments, but proper XML/HTML-parsing
+       clients only see it outside one). The hidden wrapper keeps the XML
+       text invisible to browsers; byte-scanning legacy clients find it
+       either way. -->
+  <div hidden>
+    <?xml version="1.0" encoding="UTF-8"?>
+    <WISPAccessGatewayParam xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <Redirect>
+        <AccessProcedure>1.0</AccessProcedure>
+        <AccessLocation>Syntropy</AccessLocation>
+        <LocationName>$(identity)</LocationName>
+        <LoginURL>$(link-login-only)</LoginURL>
+        <MessageType>100</MessageType>
+        <ResponseCode>0</ResponseCode>
+      </Redirect>
+    </WISPAccessGatewayParam>
+  </div>
   <div class="box">
     <p style="font-weight:800;margin:0">Syntropy</p>
     <p style="font-size:.62rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#64748B;margin:.15rem 0 1rem">WiFi Billing System</p>

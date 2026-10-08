@@ -76,6 +76,48 @@ func TestHotspotLoginHTMLWISPr(t *testing.T) {
 	}
 }
 
+// stripHTMLComments removes <!-- … --> segments so callers can assert that
+// markup survives as active content (a WISPr block buried in a comment is
+// invisible to XML-parsing smart clients, not just to browsers).
+func stripHTMLComments(s string) string {
+	var b strings.Builder
+	for {
+		start := strings.Index(s, "<!--")
+		if start < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		b.WriteString(s[:start])
+		end := strings.Index(s[start:], "-->")
+		if end < 0 {
+			return b.String() // unterminated comment: remainder is comment text
+		}
+		s = s[start+end+3:]
+	}
+}
+
+// WISPr smart clients XML-parse the splash. Byte-scanners find the block even
+// inside an HTML comment, but proper XML/HTML parsers skip comments — so the
+// block must be served as active markup, wrapped in a hidden element so
+// browsers do not render stray XML text.
+func TestHotspotLoginHTMLWISPrServedOutsideComment(t *testing.T) {
+	html := HotspotLoginHTML("https://gate.example", "shop")
+	active := stripHTMLComments(html)
+	for _, want := range []string{
+		"<WISPAccessGatewayParam",
+		"<LoginURL>$(link-login-only)</LoginURL>",
+		"<MessageType>100</MessageType>",
+		"<AccessProcedure>1.0</AccessProcedure>",
+	} {
+		if !strings.Contains(active, want) {
+			t.Fatalf("WISPr XML must be served as active markup outside HTML comments; missing %q", want)
+		}
+	}
+	if !strings.Contains(active, `<div hidden>`) {
+		t.Fatal("WISPr block must be wrapped in a hidden element so browsers do not render stray XML text")
+	}
+}
+
 func TestHotspotLoginHTMLOmitsChap(t *testing.T) {
 	html := HotspotLoginHTML("https://gate.example", "shop")
 	if strings.Contains(html, "chap-id") || strings.Contains(html, "chap-challenge") {

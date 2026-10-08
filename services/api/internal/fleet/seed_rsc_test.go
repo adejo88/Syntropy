@@ -124,7 +124,7 @@ func TestRenderSeedRSCContract(t *testing.T) {
 		// shared sections still present
 		"syntropy-input-final-drop",
 		"syntropy-block-doq",
-		"option sets add name=syn-capport-set options=syn-capport",
+		`/ip dhcp-server set [find name=hs-dhcp] lease-script="`,
 		"/system scheduler add name=syntropy-rollback interval=90s",
 		"rollback timer disarmed",
 		// EN-04 footer truth

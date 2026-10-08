@@ -272,7 +272,7 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 	if strings.Count(p.PortalHost, ":") == 1 && hostOnlyNoPort(p.PortalHost) == portalFQDN {
 		capportHost = p.PortalHost
 	}
-	writeCapportOption(&b, capportHost, p.PortalSlug)
+	writeCapportLease(&b, capportHost, p.PortalSlug)
 	if dnsName != "" {
 		b.WriteString("# Static DNS record for Hotspot login DNS name\n")
 		fmt.Fprintf(&b, ":do { /ip dns static remove [find name=%s] } on-error={}\n", escapeRSC(dnsName))

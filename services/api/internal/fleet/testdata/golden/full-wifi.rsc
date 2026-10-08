@@ -1,5 +1,5 @@
 # =============================================================================
-# Syntropy bootstrap v10.1 - RouterOS 7+ (full Profile)
+# Syntropy bootstrap v10.2 - RouterOS 7+ (full Profile)
 # Full Captive Hotspot Mode: WireGuard + RADIUS AAA + MikroTik Hotspot + Walled Garden
 # mode=full  identity=syn-abc123  api=api.syntropy.io
 # router=550e8400-e29b-41d4-a716-446655440000  generated-at=NORMALIZED
@@ -122,15 +122,12 @@
     authoritative=yes comment=syntropy-hs
 /ip dhcp-server network add address=10.10.0.0/24 gateway=10.10.0.1 dns-server=10.10.0.1 comment=syntropy-hs
 
-# --- 2a. DHCP Option 114 - RFC 8910 Captive Portal API URL ---
+# --- 2a. DHCP Option 114 - RFC 8910 Captive Portal API URL (per DHCP lease) ---
 :do { /ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-set="" } on-error={}
 :do { [:parse "/ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-114=\"\""] } on-error={}
 :do { /ip dhcp-server option sets remove [find name=syn-capport-set] } on-error={}
 :do { /ip dhcp-server option remove [find comment=syntropy-capport] } on-error={}
-/ip dhcp-server option add name=syn-capport code=114 value="'https://gate.syntropy.io/v1/captive/lab-gate'" comment=syntropy-capport
-:do { [:parse "/ip dhcp-server option sets add name=syn-capport-set options=syn-capport"] } on-error={ :log warning "SYNTROPY: dhcp option sets unavailable (ROS < 7.13?) - trying legacy attach" }
-:do { [:parse "/ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-set=syn-capport-set"] } on-error={ :log warning "SYNTROPY: RFC 8910 option-set attach failed - check /ip dhcp-server network print detail" }
-:do { [:parse "/ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-114=syn-capport"] } on-error={ :log warning "SYNTROPY: legacy option 114 attach failed (harmless if option-set attached)" }
+/ip dhcp-server set [find name=hs-dhcp] lease-script=":local capURL \"https://gate.syntropy.io/v1/captive/lab-gate\"; :if (\$leaseBound = \"1\") do={ :local macName \$leaseActMAC; :while ([:typeof [:find \$macName \":\"]] != \"nil\") do={ :local p [:find \$macName \":\"]; :set macName ([:pick \$macName 0 \$p] . \"-\" . [:pick \$macName (\$p + 1) [:len \$macName]]) }; :local optName (\"syn-cap-\" . \$macName); :do { /ip dhcp-server option remove [find name=\$optName] } on-error={}; :do { /ip dhcp-server option add name=\$optName code=114 value=(\"'\" . \$capURL . \"?mac=\" . \$leaseActMAC . \"'\") } on-error={ :log warning \"SYNTROPY: capport lease option add failed\" }; :do { /ip dhcp-server lease set [find where address=\$leaseActIP and server=\$leaseServerName] dhcp-option=\$optName } on-error={ :log warning \"SYNTROPY: capport lease option attach failed\" } } else={ :do { /ip dhcp-server lease set [find where address=\$leaseActIP and server=\$leaseServerName] dhcp-option=\"\" } on-error={} }"
 
 # Static DNS record for Hotspot login DNS name
 :do { /ip dns static remove [find name=login.hotspot] } on-error={}

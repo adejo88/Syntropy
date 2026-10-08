@@ -1,5 +1,5 @@
 # =============================================================================
-# Syntropy bootstrap v10.1 - RouterOS 7+ (vpn_only Profile)
+# Syntropy bootstrap v10.2 - RouterOS 7+ (vpn_only Profile)
 # VPN-Only Mode: WireGuard reverse management tunnel only
 # mode=vpn_only  identity=syn-abc123  api=api.syntropy.io
 # router=550e8400-e29b-41d4-a716-446655440000  generated-at=NORMALIZED

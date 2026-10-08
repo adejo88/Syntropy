@@ -3,6 +3,7 @@ package fleet
 import (
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -74,7 +75,7 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		"bridge-syntropy-hs",
 		"on-error={}",
 		"private-key=\"PRIV\"",
-		"Syntropy bootstrap v10.1",
+		"Syntropy bootstrap v10.2",
 		"Full Captive Hotspot Mode",
 		"/radius add service=hotspot,ppp address=\"radius.syntropy.io\"",
 		"secret=\"secret\"",
@@ -82,7 +83,7 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		"/ip hotspot profile add name=syntropy-profile use-radius=yes",
 		"login-by=http-pap,mac,cookie,mac-cookie",
 		"/ip hotspot add name=hs-syntropy interface=bridge-syntropy-hs profile=syntropy-profile",
-		"code=114 value=\"'https://gate.syntropy.io/v1/captive/lab-gate'\"",
+		`lease-script=":local capURL \"https://gate.syntropy.io/v1/captive/lab-gate\"`,
 		"comment=syntropy-capport",
 		"dst-host=\"gate.syntropy.io\"",
 		"dst-host=\"api.syntropy.io\"",
@@ -273,8 +274,8 @@ func TestRenderRSCHardeningBaseline(t *testing.T) {
 	if guard < 0 || snapshot < 0 || firstChange < 0 || guard > firstChange || snapshot > firstChange {
 		t.Fatal("version guard and pre-change export must run before any configuration change")
 	}
-	if !strings.Contains(rsc, "Syntropy bootstrap v10.1") {
-		t.Fatal("bootstrap version marker must be v10.1")
+	if !strings.Contains(rsc, "Syntropy bootstrap v10.2") {
+		t.Fatal("bootstrap version marker must be v10.2")
 	}
 
 	// HP-02: terminal input drop is the last input rule — guests cannot reach SSH/Winbox/API
@@ -396,6 +397,93 @@ func TestHostOnlyNoPort(t *testing.T) {
 	for in, want := range cases {
 		if got := hostOnlyNoPort(in); got != want {
 			t.Errorf("hostOnlyNoPort(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+// RFC 8910 prerequisite: the option-114 Captive Portal API URI is queried by
+// clients BEFORE they authenticate, so its host must be a walled-garden
+// allowlist entry — asserted end-to-end through the renderer rather than
+// trusting CanonicalWalledGarden's internals. Covers the golden fixture
+// hosts, the production host shape (syntropy.com.ng / api.syntropy.com.ng),
+// and a host:port PortalHost (walled garden matches by hostname, any port).
+// The URI now lives inside the DHCP lease-script, so it is extracted from
+// there.
+func TestRenderRSCCapportHostIsWalledGardened(t *testing.T) {
+	withPort := fullModeParams()
+	withPort.PortalHost = "portal.campus.local:8443"
+	withPort.APIHost = "api.campus.local:8443"
+	cases := []BootstrapParams{
+		fullModeParams(),
+		{
+			NasIdentifier: "syn-abc123", PortalSlug: "shop",
+			RouterID: "550e8400-e29b-41d4-a716-446655440000", Mode: BootstrapModeFull,
+			PortalHost: "syntropy.com.ng", APIHost: "api.syntropy.com.ng",
+		},
+		withPort,
+	}
+
+	capURLRe := regexp.MustCompile(`:local capURL \\"([^"]+)\\"`)
+	gardenRe := regexp.MustCompile(`dst-host="([^"]+)"`)
+	for i, p := range cases {
+		rsc := RenderRSC(p)
+
+		m := capURLRe.FindStringSubmatch(rsc)
+		if m == nil {
+			t.Fatalf("case %d: capport API URL not rendered in the DHCP lease-script for PortalHost %q", i, p.PortalHost)
+		}
+		capURL, err := url.Parse(m[1])
+		if err != nil {
+			t.Fatalf("case %d: option-114 URL %q unparseable: %v", i, m[1], err)
+		}
+
+		gardens := gardenRe.FindAllStringSubmatch(rsc, -1)
+		if gardens == nil {
+			t.Fatalf("case %d: render has no walled-garden entries", i)
+		}
+		allowed := map[string]bool{}
+		for _, g := range gardens {
+			allowed[g[1]] = true
+		}
+		if !allowed[capURL.Hostname()] {
+			t.Fatalf("case %d: option-114 API host %q is not walled-garden allowlisted — pre-auth clients cannot reach the RFC 8908 endpoint (entries: %v)", i, capURL.Hostname(), allowed)
+		}
+		if !allowed[hostOnlyNoPort(p.APIHost)] {
+			t.Fatalf("case %d: API host %q is not walled-garden allowlisted (entries: %v)", i, hostOnlyNoPort(p.APIHost), allowed)
+		}
+	}
+}
+
+// The option-114 API URI must be installed per DHCP LEASE with the client
+// MAC attached — never per network. Behind the hotspot masquerade a
+// network-level URI cannot be attributed to a device, so the RFC 8908
+// endpoint answers captive:true to the OS validator and the captive window
+// never closes after voucher login (bench-proven 2026-10-08: open radacct
+// session, API still captive:true, CaptivePortalLogin never dismissed).
+// Older bootstraps attached the network-level option; the render must clear
+// it so upgraded routers lose the harmful variant.
+func TestRenderRSCCapportIsPerLeaseNotPerNetwork(t *testing.T) {
+	rsc := RenderRSC(fullModeParams())
+
+	for _, banned := range []string{
+		"option sets add name=syn-capport-set",
+		`network set [find comment=syntropy-hs] dhcp-option-114=syn-capport"]`,
+	} {
+		if strings.Contains(rsc, banned) {
+			t.Fatalf("per-network option 114 attach must not be rendered (it answers captive:true behind NAT): %q", banned)
+		}
+	}
+
+	for _, want := range []string{
+		`network set [find comment=syntropy-hs] dhcp-option-set=""`,
+		`/ip dhcp-server set [find name=hs-dhcp] lease-script="`,
+		"code=114",
+		"?mac=",
+		`\$leaseActMAC`, // escaped for script-in-string, not interpolated
+		`value=(\"'\" . \$capURL . \"?mac=\" . \$leaseActMAC . \"'\")`,
+	} {
+		if !strings.Contains(rsc, want) {
+			t.Fatalf("per-lease capport render missing %q", want)
 		}
 	}
 }
@@ -1014,20 +1102,20 @@ func TestRenderRSCFooterPortTruth(t *testing.T) {
 	}
 }
 
-// EN-05 (audit SYN-06): option 114 attaches via the documented option-set
-// mechanism (ROS 7.13+) with the legacy form as a logged fallback — a silent
-// `on-error={}` may never be the only failure signal again.
-func TestRenderRSCCapportOptionSet(t *testing.T) {
+// EN-05 successor: option 114 installs per DHCP LEASE via the hs-dhcp
+// lease-script (per-network URIs answer captive:true behind the hotspot
+// masquerade and keep the captive window open after login — bench-proven
+// 2026-10-08). Failures inside the lease script must log, never be silent.
+func TestRenderRSCCapportLeaseScript(t *testing.T) {
 	rsc := RenderRSC(fullModeParams())
 	for _, want := range []string{
-		"/ip dhcp-server option sets add name=syn-capport-set options=syn-capport",
-		"dhcp-option-set=syn-capport-set",
-		"dhcp-option-114=syn-capport",
-		"SYNTROPY: RFC 8910 option-set attach failed",
-		"SYNTROPY: dhcp option sets unavailable (ROS < 7.13?)",
+		`/ip dhcp-server set [find name=hs-dhcp] lease-script="`,
+		"code=114",
+		`on-error={ :log warning \"SYNTROPY: capport lease option add failed\" }`,
+		`on-error={ :log warning \"SYNTROPY: capport lease option attach failed\" }`,
 	} {
 		if !strings.Contains(rsc, want) {
-			t.Errorf("capport option-set emit missing %q", want)
+			t.Errorf("capport lease-script emit missing %q", want)
 		}
 	}
 	// The clear path must release the network reference before removing the set.
@@ -1035,6 +1123,11 @@ func TestRenderRSCCapportOptionSet(t *testing.T) {
 	setsRmIdx := strings.Index(rsc, "/ip dhcp-server option sets remove")
 	if clearIdx < 0 || setsRmIdx < 0 || clearIdx > setsRmIdx {
 		t.Fatal("capport clear path must clear the network ref before removing the set")
+	}
+	// Lease-script variables must be escaped for script-in-string, not
+	// interpolated by the generator.
+	if !strings.Contains(rsc, `\$leaseBound`) || !strings.Contains(rsc, `\$leaseActMAC`) {
+		t.Fatal("lease-script variables must be \\$-escaped inside the quoted script")
 	}
 }
 

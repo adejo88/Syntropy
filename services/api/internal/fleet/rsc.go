@@ -302,7 +302,7 @@ func RenderRSC(p BootstrapParams) string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "# =============================================================================\n")
-	fmt.Fprintf(&b, "# Syntropy bootstrap v10.1 - RouterOS 7+ (%s Profile)\n", mode)
+	fmt.Fprintf(&b, "# Syntropy bootstrap v10.2 - RouterOS 7+ (%s Profile)\n", mode)
 	if mode == BootstrapModeVPNOnly {
 		b.WriteString("# VPN-Only Mode: WireGuard reverse management tunnel only\n")
 	} else {
@@ -431,13 +431,16 @@ func RenderRSC(p BootstrapParams) string {
 	writeStep(&b, "[3/10] Setting up Hotspot bridge ("+bridge+"), gateway IP ("+hsGW+"), and DHCP pool")
 	writeHotspotBridgeAndDHCP(&b, bridge, hsGW, hsPool)
 
-	// RFC 8910 Option 114 (device-verified: keep the explicit port, like the
-	// template fetch - the phone's CNA fetches this URL verbatim).
+	// RFC 8910 option 114 (device-verified: keep the explicit port, like the
+	// template fetch - the phone's CNA fetches this URL verbatim). Installed
+	// per DHCP lease, not per network — behind the hotspot masquerade a bare
+	// network-level URI cannot be attributed to a device and the RFC 8908
+	// state endpoint would answer captive:true forever.
 	capportHost := portalFQDN
 	if strings.Count(p.PortalHost, ":") == 1 && hostOnlyNoPort(p.PortalHost) == portalFQDN {
 		capportHost = p.PortalHost
 	}
-	writeCapportOption(&b, capportHost, p.PortalSlug)
+	writeCapportLease(&b, capportHost, p.PortalSlug)
 
 	// Static DNS record for Hotspot login DNS name
 	if dnsName != "" {
@@ -1160,21 +1163,40 @@ func fetchCertCheck(rawURL string, insecure, caTrusted bool) string {
 	return " check-certificate=no"
 }
 
-// writeCapportOption emits DHCPv4 Option 114 (RFC 8910 §4.1) advertising the
-// per-router RFC 8908 Captive Portal API URL to clients before they associate.
+// rosScriptEscaper escapes a RouterOS script for embedding inside a quoted
+// string (script-in-string): double quotes and $ variable sigils must be
+// backslash-escaped or the outer command interpolates them. Same convention
+// as the hand-escaped telemetry script.
+var rosScriptEscaper = strings.NewReplacer(`"`, `\"`, `$`, `\$`)
+
+// writeCapportLease emits the RFC 8910/8908 Captive Portal API plumbing for
+// the hotspot DHCP server — per DHCP LEASE, not per network.
 //
-// EN-05 (audit SYN-06): `dhcp-option-114=` on the network is not a documented
-// parameter — the documented mechanism (RouterOS 7.13+, help.mikrotik.com DHCP
-// page) is an option SET attached via `dhcp-option-set=`. Both attach forms are
-// attempted (:parse-wrapped so unsupported menus cannot abort the import) and
-// each logs on failure, so RFC 8910 can never silently vanish again.
-func writeCapportOption(b *strings.Builder, portalFQDN, portalSlug string) {
+// A per-network option 114 cannot work behind the hotspot masquerade: every
+// guest shares the WAN source IP, so a bare API poll can never be attributed
+// to a device and the RFC 8908 endpoint answers `captive:true` forever.
+// Android 13+ trusts that field over its own generate_204 probe, so the
+// per-network option actively kept the captive window open after a successful
+// voucher login (bench-proven 2026-10-08: open radacct session, API still
+// captive:true, CaptivePortalLogin never dismissed). The API URI is therefore
+// installed per lease by the hs-dhcp lease-script with the client MAC
+// attached (?mac=AA:BB:CC:DD:EE:FF) so the state endpoint identifies the
+// device and answers truthfully; released leases detach and remove their
+// option. Any per-network option installed by an older bootstrap is cleared.
+func writeCapportLease(b *strings.Builder, portalFQDN, portalSlug string) {
+	b.WriteString("# --- 2a. DHCP Option 114 - RFC 8910 Captive Portal API URL (per DHCP lease) ---\n")
+	// Clear the per-network option 114 older bootstraps attached to
+	// syntropy-hs (an option set referenced by a network cannot be removed,
+	// so the network ref goes first).
+	b.WriteString(":do { /ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-set=\"\" } on-error={}\n")
+	b.WriteString(":do { [:parse \"/ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-114=\\\"\\\"\"] } on-error={}\n")
+	b.WriteString(":do { /ip dhcp-server option sets remove [find name=syn-capport-set] } on-error={}\n")
+	b.WriteString(":do { /ip dhcp-server option remove [find comment=syntropy-capport] } on-error={}\n")
 	if portalFQDN == "" || portalFQDN == "localhost" || strings.TrimSpace(portalSlug) == "" {
-		b.WriteString("# RFC 8910 Capport skipped (no public PortalHost) - clearing prior Option 114\n")
-		b.WriteString(":do { /ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-set=\"\" } on-error={}\n")
-		b.WriteString(":do { [:parse \"/ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-114=\\\"\\\"\"] } on-error={}\n")
-		b.WriteString(":do { /ip dhcp-server option sets remove [find name=syn-capport-set] } on-error={}\n")
-		b.WriteString(":do { /ip dhcp-server option remove [find comment=syntropy-capport] } on-error={}\n")
+		// No public portal host: leave the per-network option cleared and
+		// skip the lease script — clients fall back to their native probes,
+		// which the alogin template satisfies after voucher login.
+		b.WriteString("\n")
 		return
 	}
 	scheme := "https"
@@ -1182,20 +1204,12 @@ func writeCapportOption(b *strings.Builder, portalFQDN, portalSlug string) {
 		scheme = "http"
 	}
 	capURL := fmt.Sprintf("%s://%s/v1/captive/%s", scheme, portalFQDN, portalSlug)
-	b.WriteString("# --- 2a. DHCP Option 114 - RFC 8910 Captive Portal API URL ---\n")
-	// Clear prior attachments before rebuilding (a set referenced by a network
-	// cannot be removed, so the network ref goes first).
-	b.WriteString(":do { /ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-set=\"\" } on-error={}\n")
-	b.WriteString(":do { [:parse \"/ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-114=\\\"\\\"\"] } on-error={}\n")
-	b.WriteString(":do { /ip dhcp-server option sets remove [find name=syn-capport-set] } on-error={}\n")
-	b.WriteString(":do { /ip dhcp-server option remove [find comment=syntropy-capport] } on-error={}\n")
-	fmt.Fprintf(b, "/ip dhcp-server option add name=syn-capport code=114 value=\"'%s'\" comment=syntropy-capport\n", capURL)
-	// Documented form (ROS 7.13+): option set on the network.
-	b.WriteString(":do { [:parse \"/ip dhcp-server option sets add name=syn-capport-set options=syn-capport\"] } on-error={ :log warning \"SYNTROPY: dhcp option sets unavailable (ROS < 7.13?) - trying legacy attach\" }\n")
-	b.WriteString(":do { [:parse \"/ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-set=syn-capport-set\"] } on-error={ :log warning \"SYNTROPY: RFC 8910 option-set attach failed - check /ip dhcp-server network print detail\" }\n")
-	// Legacy fallback for older 7.x builds; harmless duplication when the
-	// option-set form already attached (same URL, same option code).
-	b.WriteString(":do { [:parse \"/ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-114=syn-capport\"] } on-error={ :log warning \"SYNTROPY: legacy option 114 attach failed (harmless if option-set attached)\" }\n")
+	// Lease script: on bind, mint a lease-scoped option 114 with the client
+	// MAC and attach it to the lease; on release, detach and remove it. The
+	// MAC's colons become dashes for the option name.
+	leaseScript := `:local capURL "%%URL%%"; :if ($leaseBound = "1") do={ :local macName $leaseActMAC; :while ([:typeof [:find $macName ":"]] != "nil") do={ :local p [:find $macName ":"]; :set macName ([:pick $macName 0 $p] . "-" . [:pick $macName ($p + 1) [:len $macName]]) }; :local optName ("syn-cap-" . $macName); :do { /ip dhcp-server option remove [find name=$optName] } on-error={}; :do { /ip dhcp-server option add name=$optName code=114 value=("'" . $capURL . "?mac=" . $leaseActMAC . "'") } on-error={ :log warning "SYNTROPY: capport lease option add failed" }; :do { /ip dhcp-server lease set [find where address=$leaseActIP and server=$leaseServerName] dhcp-option=$optName } on-error={ :log warning "SYNTROPY: capport lease option attach failed" } } else={ :do { /ip dhcp-server lease set [find where address=$leaseActIP and server=$leaseServerName] dhcp-option="" } on-error={} }`
+	leaseScript = strings.ReplaceAll(leaseScript, "%%URL%%", capURL)
+	fmt.Fprintf(b, "/ip dhcp-server set [find name=hs-dhcp] lease-script=\"%s\"\n", rosScriptEscaper.Replace(leaseScript))
 	b.WriteString("\n")
 }
 
