@@ -52,6 +52,53 @@ assert_sane "$tmp/v32.conf" "v3.2 stock"
 grep -q '^# simul_count_query     - query' "$tmp/v32.conf" \
   || fail "v3.2 stock: documentation comment must stay commented"
 
+
+# --- Class opt-in (RFC 2866 §5.5): the 3.2.8 queries.conf `class { }`
+# section ships with commented-out values; the patch must uncomment exactly
+# those three items (and nothing else in the file).
+cat > "$tmp/class.conf" <<'EOF'
+accounting {
+	reference = "%{tolower:type.%{%{Acct-Status-Type}:-%{Request-Processing-Stage}}.query}"
+
+	column_list = "\
+		AcctSessionId, \
+		AcctUniqueId, \
+		${..class.column_name}"
+
+	type {
+		accounting-start {
+			query = "\
+				INSERT INTO ${....acct_table1} \
+					(AcctSessionId, AcctUniqueId, UserName, AcctStartTime, \
+					 AcctInputOctets, AcctOutputOctets \
+					 ${....class.column_name}) \
+				VALUES ('%{Acct-Session-Id}', '%{Acct-Unique-Session-Id}', \
+					'%{SQL-User-Name}', \
+					%{....event_timestamp_epoch}, \
+					'%{%{Acct-Input-Gigawords}:-0}'::bigint << 32, \
+					'%{%{Acct-Output-Gigawords}:-0}'::bigint << 32 \
+					${....class.packet_xlat})"
+		}
+	}
+}
+
+class {
+	column_name =	# ", Class"
+	packet_xlat =	# ", '%{Class}'"
+	reply_xlat =	# ", '%{reply:Class}'"
+}
+EOF
+"$PATCH" "$tmp/class.conf"
+grep -Eq 'column_name[[:space:]]*=[[:space:]]*", Class"$' "$tmp/class.conf" \
+  || fail "class column_name value not uncommented to \", Class\""
+grep -Eq 'packet_xlat[[:space:]]*=[[:space:]]*", .%{Class}."$' "$tmp/class.conf" \
+  || fail "class packet_xlat value not uncommented"
+grep -Eq 'reply_xlat[[:space:]]*=[[:space:]]*", .%{reply:Class}."$' "$tmp/class.conf" \
+  || fail "class reply_xlat value not uncommented"
+# Upstream query text must survive untouched apart from the class opt-in.
+grep -Fq '${..class.column_name}' "$tmp/class.conf" || fail "column_list lost the class hook"
+grep -Fq '${....class.packet_xlat}' "$tmp/class.conf" || fail "start query lost the class hook"
+
 # --- older stock: doc comments + commented assignment ---
 cat > "$tmp/old.conf" <<'EOF'
 # simul_count_query     - query for the number of current connections

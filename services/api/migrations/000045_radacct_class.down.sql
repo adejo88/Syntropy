@@ -1,0 +1,1 @@
+ALTER TABLE radacct DROP COLUMN IF EXISTS class;

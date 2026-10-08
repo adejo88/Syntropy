@@ -468,6 +468,14 @@ func RenderRSC(p BootstrapParams) string {
 	// --- 3. FreeRADIUS client & incoming CoA ---
 	writeStep(&b, "[5/10] Configuring FreeRADIUS AAA client & incoming CoA on UDP 3799")
 	b.WriteString("# --- 3. FreeRADIUS client & incoming CoA ---\n")
+	// BlastRADIUS (CVE-2024-3596): until every NAS runs RouterOS >= 7.15 the
+	// platform stays in the documented compat mode (server-side
+	// require_message_authenticator=no, isolation via radcheck
+	// NAS-Identifier). On 7.15+ set the RADIUS client's "Require Message
+	// Auth" to yes and the matching flag server-side.
+	b.WriteString("# BlastRADIUS note: RouterOS >= 7.15 supports \"Require Message Auth\" on the\n")
+	b.WriteString("# RADIUS client - enable it (and server-side require_message_authenticator=yes)\n")
+	b.WriteString("# once no pre-7.15 device remains on the platform. See docs/research/2026-10-08-radius-aaa-accounting.md\n")
 	b.WriteString(":do { /radius remove [find comment~\"syntropy\"] } on-error={}\n")
 	radSrc := ""
 	if p.RadiusOverWG && strings.TrimSpace(p.RadiusSrcAddress) != "" {

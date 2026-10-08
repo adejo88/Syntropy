@@ -217,11 +217,12 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 	}
 
 	replies := BuildAccessReplyAttrs(AccessPolicy{
-		DurationSec: duration,
-		RateLimit:   rateNorm,
-		DataBytes:   bytesLimit,
-		SharedUsers: shared,
-		ExpiresAt:   expiresAt,
+		EntitlementID: entitlementID.String(),
+		DurationSec:   duration,
+		RateLimit:     rateNorm,
+		DataBytes:     bytesLimit,
+		SharedUsers:   shared,
+		ExpiresAt:     expiresAt,
 	})
 	if svcType == "pppoe" {
 		replies = append(replies,

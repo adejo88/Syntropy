@@ -292,6 +292,9 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 
 	// RADIUS client (credentials from the enroll response).
 	writeStep(&b, "[7/9] Configuring FreeRADIUS client & incoming CoA")
+	// BlastRADIUS (CVE-2024-3596): RouterOS >= 7.15 supports "Require Message
+	// Auth" on the RADIUS client - enable it (and server-side
+	// require_message_authenticator=yes) once no pre-7.15 device remains.
 	b.WriteString(":do { /radius remove [find comment~\"syntropy\"] } on-error={}\n")
 	fmt.Fprintf(&b, "/radius add service=hotspot,ppp address=$%s secret=$%s authentication-port=$%s accounting-port=$%s timeout=3s comment=syntropy-radius\n",
 		seedVarRadHost, seedVarRadSecret, seedVarRadAuth, seedVarRadAcct)

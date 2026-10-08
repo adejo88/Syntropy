@@ -78,6 +78,25 @@ awk '
 mv "${tmp}.postauth" "$tmp"
 
 
+# Enable the upstream Class opt-in (RFC 2866 §5.5): uncomment the three items
+# in the `class { }` section so the default accounting start/interim/stop
+# queries append `, Class` / ', %{Class}' and radacct persists the NAS-echoed
+# Class (= Syntropy entitlement id, set at Access-Accept by radiuswriter).
+# Upstream ships these lines commented; the values keep their double-quoted
+# strings verbatim.
+awk '
+  /^[[:space:]]*class[[:space:]]*[{]/ { inclass = 1; print; next }
+  inclass && /^[}]/ { inclass = 0; print; next }
+  inclass && /^[[:space:]]*(column_name|packet_xlat|reply_xlat)[[:space:]]*=[[:space:]]*#/ {
+    sub(/=[[:space:]]*#[[:space:]]*/, "= ")
+    print
+    next
+  }
+  { print }
+' "$tmp" > "${tmp}.class"
+mv "${tmp}.class" "$tmp"
+
+
 # cat-overwrite so a symlink (/etc/raddb → /etc/freeradius) keeps pointing at
 # the file FreeRADIUS actually parses. mv would replace the link.
 cat "$tmp" > "$q"

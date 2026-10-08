@@ -108,11 +108,15 @@ func RateToWISPrBits(one string) int64 {
 
 // AccessPolicy is the MikroTik Access-Accept surface for a provisioned entitlement.
 type AccessPolicy struct {
-	DurationSec int
-	RateLimit   string
-	DataBytes   *int64
-	SharedUsers int
-	ExpiresAt   time.Time
+	// EntitlementID, when set, is emitted as the RADIUS Class attribute:
+	// RFC 2866 §5.5 has the NAS echo it unchanged in every Start/Interim/Stop,
+	// so each radacct row is self-describing without the username convention.
+	EntitlementID string
+	DurationSec   int
+	RateLimit     string
+	DataBytes     *int64
+	SharedUsers   int
+	ExpiresAt     time.Time
 }
 
 // BuildAccessReplyAttrs builds radreply rows for Hotspot/PPPoE Access-Accept.
@@ -148,6 +152,10 @@ func BuildAccessReplyAttrs(p AccessPolicy) [][2]string {
 		{"Acct-Interim-Interval", "60"},
 		{"Mikrotik-Rate-Limit", rate},
 		{"Port-Limit", strconv.Itoa(sharedUsers)},
+	}
+	// Class echo (RFC 2866 §5.5) — see AccessPolicy.EntitlementID.
+	if p.EntitlementID != "" {
+		replies = append(replies, [2]string{"Class", p.EntitlementID})
 	}
 	// HP-15: name an existing per-tier profile (created by bootstrap v10) so the
 	// router-side shared-users limit survives even when RADIUS is unreachable.

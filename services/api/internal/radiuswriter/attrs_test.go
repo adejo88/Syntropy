@@ -132,6 +132,32 @@ func TestBuildAccessReplyAttrsOmitsZeroGigawords(t *testing.T) {
 	}
 }
 
+// RFC 2866 §5.5: Class is echoed by the NAS in every Start/Interim/Stop, so
+// the entitlement id rides on each accounting packet. Emitted only when set —
+// existing provisions without it must not regress.
+func TestBuildAccessReplyAttrsClass(t *testing.T) {
+	attrs := BuildAccessReplyAttrs(AccessPolicy{
+		EntitlementID: "30081fb0-d5ee-46b6-8a0e-757ba9222883",
+		DurationSec:   3600, RateLimit: "5M/5M", SharedUsers: 1,
+	})
+	m := map[string]string{}
+	for _, a := range attrs {
+		m[a[0]] = a[1]
+	}
+	if m["Class"] != "30081fb0-d5ee-46b6-8a0e-757ba9222883" {
+		t.Fatalf("Class should carry the entitlement id verbatim, got %q", m["Class"])
+	}
+
+	noClass := BuildAccessReplyAttrs(AccessPolicy{
+		DurationSec: 3600, RateLimit: "5M/5M", SharedUsers: 1,
+	})
+	for _, a := range noClass {
+		if a[0] == "Class" {
+			t.Fatal("Class must be omitted when EntitlementID is empty")
+		}
+	}
+}
+
 func TestBuildExpirationCheck(t *testing.T) {
 	_, _, _, ok := BuildExpirationCheck(time.Time{})
 	if ok {

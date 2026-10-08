@@ -16,9 +16,15 @@ grep -Eq 'ipaddr[[:space:]]*=[[:space:]]*0\.0\.0\.0/0' "$f" \
 grep -q 'shortname = syntropy-cgnat' "$f" \
   || fail "catch-all shortname must be syntropy-cgnat"
 
-# Wildcard client must not require MA (RC-4d: yes drops older RouterOS).
-awk '/client syntropy-cgnat/,/^}/' "$f" | grep -q 'require_message_authenticator = no' \
-  || fail "syntropy-cgnat must set require_message_authenticator = no"
+# BlastRADIUS (CVE-2024-3596) closure: both clients must REQUIRE
+# Message-Authenticator (RouterOS >= 7.15 sends it on every Access-Request).
+# A revert to = no is a documented per-NAS rollback, never the shipped state.
+for c in localhost syntropy-cgnat; do
+  awk "/client $c/,/^}/" "$f" | grep -q 'require_message_authenticator = yes' \
+    || fail "$c must set require_message_authenticator = yes (BlastRADIUS)"
+  awk "/client $c/,/^}/" "$f" | grep -q 'limit_proxy_state = yes' \
+    || fail "$c must set limit_proxy_state = yes"
+done
 
 grep -c '@RADIUS_SECRET@' "$f" | grep -Eq '^[2-9]$|^[1-9][0-9]' \
   || fail "localhost and catch-all must both use @RADIUS_SECRET@"
