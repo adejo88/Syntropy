@@ -24,6 +24,8 @@ import { sessionErrorMessage } from "@/lib/session-restore";
 import {
   applyVoucherAliases,
   containsAmbiguousChars,
+  groupVoucherCode,
+  normalizeVoucherCode,
   sanitizeVoucherCode,
 } from "@/lib/voucher-code";
 import { trackPortalEvent } from "@/lib/portal-telemetry";
@@ -90,6 +92,10 @@ export function VoucherRedeem({
     resolver: zodResolver(redeemVoucherSchema),
     defaultValues: { code: initialCode ? sanitizeVoucherCode(initialCode) : "" },
   });
+
+  // The field holds the sanitized code; the input renders it grouped exactly
+  // like the printed card, so paper and screen read the same.
+  const code = form.watch("code");
 
   async function handlePaste() {
     try {
@@ -275,22 +281,33 @@ export function VoucherRedeem({
               id="voucher-code"
               type="text"
               autoComplete="off"
+              autoCorrect="off"
               autoCapitalize="characters"
               spellCheck={false}
               enterKeyHint="go"
               inputMode="text"
-              placeholder="ENTER VOUCHER CODE"
+              autoFocus={!initialCode}
+              maxLength={32}
+              placeholder="ABCDE-FGHIJ"
               aria-invalid={Boolean(apiError)}
-              aria-describedby={apiError ? "voucher-error" : undefined}
-              className="h-12 w-full border-0 border-b border-border bg-transparent px-0 py-2.5 text-base md:text-lg font-mono tracking-widest uppercase text-foreground placeholder:text-muted-foreground/60 rounded-none shadow-none focus:border-foreground focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 transition-colors"
+              aria-describedby={apiError ? "voucher-error" : "voucher-code-hint"}
               disabled={form.formState.isSubmitting}
-              {...form.register("code")}
+              value={groupVoucherCode(code ?? "")}
               onChange={(e) =>
-                form.setValue("code", e.target.value.toUpperCase(), {
+                form.setValue("code", normalizeVoucherCode(e.target.value), {
                   shouldDirty: true,
                 })
               }
+              className={cn(
+                "h-16 w-full rounded-none border-2 bg-muted/30 px-3 text-center font-mono text-2xl sm:text-3xl font-bold uppercase tracking-[0.18em] text-foreground placeholder:font-bold placeholder:text-muted-foreground/40 shadow-none outline-none transition-colors disabled:opacity-60",
+                apiError
+                  ? "border-destructive/60"
+                  : "border-border hover:border-muted-foreground/50 focus:border-foreground",
+              )}
             />
+            <p id="voucher-code-hint" className="text-xs text-muted-foreground">
+              Dashes are just for reading — type them or not.
+            </p>
             {form.formState.errors.code && (
               <p className="text-[13px] font-medium text-destructive">
                 {form.formState.errors.code.message}
@@ -311,7 +328,7 @@ export function VoucherRedeem({
 
           <Button
             type="submit"
-            className="h-12 w-full rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-sm font-bold tracking-widest uppercase flex items-center justify-center gap-2 shadow-xs transition-colors active:translate-y-px"
+            className="h-14 w-full rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-sm font-bold tracking-widest uppercase flex items-center justify-center gap-2 shadow-xs transition-colors active:translate-y-px"
             disabled={form.formState.isSubmitting}
           >
             {form.formState.isSubmitting ? (

@@ -31,3 +31,33 @@ export function applyVoucherAliases(sanitized: string): {
   });
   return { code, aliasFixes };
 }
+
+/**
+ * Display grouping shared by printed voucher cards and the redeem input, so a
+ * guest reads the same shape on paper and on screen. Mirrors
+ * radiuswriter.GroupVoucherCode (and voucher-print's copy, which re-exports
+ * this): 10 chars break 5-5, otherwise fours, then threes, then halves.
+ */
+export function groupVoucherCode(raw: string): string {
+  const code = normalizeVoucherCode(raw);
+  const n = code.length;
+  if (n <= 4) return code;
+  if (n === 10) return `${code.slice(0, 5)}-${code.slice(5)}`;
+  if (n % 4 === 0) return joinEvery(code, 4);
+  if (n % 3 === 0) return joinEvery(code, 3);
+  if (n % 2 === 0) return `${code.slice(0, n / 2)}-${code.slice(n / 2)}`;
+  return code;
+}
+
+/** Strict entry normalization: uppercase, drop everything but A-Z0-9. */
+export function normalizeVoucherCode(raw: string): string {
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+function joinEvery(code: string, size: number): string {
+  const parts: string[] = [];
+  for (let i = 0; i < code.length; i += size) {
+    parts.push(code.slice(i, i + size));
+  }
+  return parts.join("-");
+}
