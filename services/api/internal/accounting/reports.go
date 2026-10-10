@@ -42,6 +42,7 @@ type Report struct {
 	Unallocated       int64            `json:"unallocated_kobo"`
 	Unverified        int64            `json:"unverified_funding_kobo"`
 	VoucherCash       int64            `json:"voucher_cash_kobo"`
+	VoucherSales      int64            `json:"voucher_sales_kobo"`
 	Clearing          int64            `json:"provider_clearing_kobo"`
 	InTransit         int64            `json:"settlement_transit_kobo"`
 	Bank              int64            `json:"bank_kobo"`
@@ -122,8 +123,9 @@ func (s *Service) Report(ctx context.Context, org uuid.UUID, p Period) (Report, 
 	e = tx.QueryRow(ctx, `SELECT
  COALESCE(sum(l.debit_kobo) FILTER(WHERE j.event_type='payment.received' AND l.account_code='provider_clearing'),0),
  COALESCE(sum(l.credit_kobo) FILTER(WHERE j.event_type='agent.topup' AND l.account_code='agent_credit'),0),
- COALESCE(sum(l.credit_kobo) FILTER(WHERE j.event_type IN ('refund.processed','chargeback.processed') AND l.account_code='provider_clearing'),0)
- FROM finance_journals j JOIN finance_lines l ON l.journal_id=j.id WHERE j.org_id=$1 AND j.environment<>'test' AND j.effective_at >=$2 AND j.effective_at<$3`, org, p.Start, p.End).Scan(&r.Collections, &r.AgentTopups, &r.Refunds)
+ COALESCE(sum(l.credit_kobo) FILTER(WHERE j.event_type IN ('refund.processed','chargeback.processed') AND l.account_code='provider_clearing'),0),
+ COALESCE(sum(l.debit_kobo) FILTER(WHERE j.event_type='voucher.cash_sale' AND l.account_code='voucher_cash'),0)
+ FROM finance_journals j JOIN finance_lines l ON l.journal_id=j.id WHERE j.org_id=$1 AND j.environment<>'test' AND j.effective_at >=$2 AND j.effective_at<$3`, org, p.Start, p.End).Scan(&r.Collections, &r.AgentTopups, &r.Refunds, &r.VoucherSales)
 	if e != nil {
 		return r, e
 	}

@@ -82,7 +82,7 @@ func TestOrgVoucherCashSaleRecognition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.VoucherCash != 10000 || r.Deferred != 10000 || r.Earned != 0 {
+	if r.VoucherCash != 10000 || r.VoucherSales != 10000 || r.Deferred != 10000 || r.Earned != 0 {
 		t.Fatalf("sale must land as cash + deferred, unearned: %+v", r)
 	}
 	if _, err = pool.Exec(ctx, `SELECT finance_recognize_contract($1,$2)`, ent, start.Add(50*time.Second)); err != nil {
