@@ -1,891 +1,640 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
+import { ExternalLink, Upload } from "lucide-react";
 import {
-  Building2,
-  Check,
-  ExternalLink,
-  Eye,
-  Globe,
-  HeadphonesIcon,
-  Image as ImageIcon,
-  Loader2,
-  MapPin,
-  Palette,
-  Plus,
-  RefreshCw,
-  Save,
-  ShieldCheck,
-  Ticket,
-  Upload,
-  Wifi,
-} from "lucide-react";
-import { toast } from "sonner";
-import { authFetch, type PortalBranding, type Site } from "@/lib/api";
-import { AMENITY_CATALOG, stripEmoji } from "@/lib/amenities";
+  authFetch,
+  type PortalBranding,
+  type Site,
+  type Router,
+} from "@/lib/api";
 import { brandingSchema } from "@/lib/validation/settings";
-import { PortalPreview } from "@/components/admin/settings/portal-preview";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
+import { PortalPreview } from "./portal-preview";
+import { PORTAL_THEME_PRESETS } from "@/components/portal/portal-chrome";
+import {
+  SettingsSection,
+  SettingsLoadState,
+  SettingsSaveBar,
+} from "./settings-section";
+import { useSettingsResource } from "./use-settings-resource";
+import { useSettingsEdit } from "./settings-change-guard";
+import { settingsResponse } from "./settings-api";
 import { cn } from "@/lib/utils";
 
-export const THEME_PRESETS = [
-  { id: "syntropy", name: "Syntropy Teal", primary: "#00B8A9", description: "Default high-contrast teal" },
-  { id: "emerald", name: "Emerald Mint", primary: "#10B981", description: "Fast fiber optics green" },
-  { id: "royal", name: "Royal Blue", primary: "#3B82F6", description: "Corporate enterprise blue" },
-  { id: "solar", name: "Solar Amber", primary: "#F59E0B", description: "High-visibility amber" },
-  { id: "violet", name: "Lounge Violet", primary: "#8B5CF6", description: "Hospitality & lounge purple" },
-  { id: "stealth", name: "Stealth Void", primary: "#0F172A", description: "Dark infrastructure monochrome" },
-];
-
-const emptyBranding: PortalBranding = {
-  logo_url: "",
-  banner_url: "",
-  background_url: "",
-  primary_color: "#00B8A9",
-  accent_color: "#00B8A9",
-  secondary_color: "",
+export const THEME_PRESETS = Object.entries(PORTAL_THEME_PRESETS).map(
+  ([id, preset]) => ({ id, name: preset.name, primary: preset.primary }),
+);
+const DEFAULTS: PortalBranding = {
+  primary_color: "#0069A8",
+  accent_color: "#0069A8",
   theme_preset: "syntropy",
-  welcome_message: "Welcome to Wi‑Fi",
-  tagline: "Pay and connect in seconds",
-  announcement_banner: "",
-  amenities: ["100 Mbps Fiber", "Power Outlets"],
+  welcome_message: "Welcome to Wi-Fi",
+  tagline: "Choose a plan or enter your voucher",
   default_tab: "plans",
-  support_phone: "",
-  support_whatsapp: "",
-  location_note: "",
-  facebook_url: "",
-  instagram_url: "",
-  tiktok_url: "",
-  x_url: "",
-  website_url: "",
-  terms_url: "",
-  custom_terms_text: "",
-  show_ndpa_badge: true,
   show_logo: true,
   enable_online_payment: true,
+  show_ndpa_badge: false,
 };
-
-function normalizeBranding(raw: unknown): PortalBranding {
-  if (!raw || typeof raw !== "object") return { ...emptyBranding };
-  const b = raw as Record<string, unknown>;
-  const amenities = Array.isArray(b.amenities)
-    ? b.amenities.map((x) => stripEmoji(String(x)))
-    : emptyBranding.amenities;
-  return {
-    ...emptyBranding,
-    logo_url: String(b.logo_url ?? ""),
-    banner_url: String(b.banner_url ?? ""),
-    background_url: String(b.background_url ?? ""),
-    primary_color: String(b.primary_color ?? "#00B8A9"),
-    accent_color: String(b.accent_color ?? b.primary_color ?? "#00B8A9"),
-    secondary_color: String(b.secondary_color ?? ""),
-    theme_preset: String(b.theme_preset ?? "syntropy"),
-    welcome_message: String(b.welcome_message ?? emptyBranding.welcome_message),
-    tagline: String(b.tagline ?? emptyBranding.tagline),
-    announcement_banner: String(b.announcement_banner ?? ""),
-    amenities,
-    default_tab: String(b.default_tab ?? "plans"),
-    support_phone: String(b.support_phone ?? ""),
-    support_whatsapp: String(b.support_whatsapp ?? ""),
-    location_note: String(b.location_note ?? ""),
-    facebook_url: String(b.facebook_url ?? ""),
-    instagram_url: String(b.instagram_url ?? ""),
-    tiktok_url: String(b.tiktok_url ?? ""),
-    x_url: String(b.x_url ?? ""),
-    website_url: String(b.website_url ?? ""),
-    terms_url: String(b.terms_url ?? ""),
-    custom_terms_text: String(b.custom_terms_text ?? ""),
-    show_ndpa_badge: b.show_ndpa_badge !== false,
-    show_logo: b.show_logo !== false,
-    enable_online_payment: b.enable_online_payment !== false,
-  };
+function normalize(raw: Site["branding"]): PortalBranding {
+  return { ...DEFAULTS, ...(raw ?? {}) };
+}
+async function loadSites(token: string, signal: AbortSignal) {
+  const body = await settingsResponse<{ items: Site[] }>(
+    await authFetch("/v1/sites", token, { signal }),
+  );
+  return body.items ?? [];
+}
+async function loadRouters(token: string, signal: AbortSignal) {
+  const body = await settingsResponse<{ items: Router[] }>(
+    await authFetch("/v1/routers", token, { signal }),
+  );
+  return body.items ?? [];
 }
 
-type SectionId = "theme" | "identity" | "media" | "behavior" | "support" | "legal";
+export function PortalBrandingPanel({
+  token,
+  canWrite,
+}: {
+  token: string;
+  canWrite: boolean;
+}) {
+  const sites = useSettingsResource(token, loadSites);
+  const routers = useSettingsResource(token, loadRouters);
+  const [selected, setSelected] = useState("");
+  const request = useSettingsEdit(false);
+  const site =
+    sites.data?.find((item) => item.id === selected) ?? sites.data?.[0];
+  return (
+    <SettingsSection
+      title="Portal appearance"
+      scope="Site-specific"
+      description="Customize what guests see when they connect. Choose a site before editing or publishing."
+    >
+      <SettingsLoadState {...sites} retry={() => void sites.reload()} />
+      {!sites.loading &&
+        !sites.error &&
+        (!site ? (
+          <div className="space-y-4 rounded-none border p-6">
+            <h3 className="text-base font-medium">
+              Create a site to customize its portal
+            </h3>
+            <p className="text-sm text-muted-foreground">
+              Appearance is configured separately for each site.
+            </p>
+            <Link
+              href="/admin/sites"
+              className="inline-flex min-h-11 items-center text-sm font-medium underline underline-offset-4"
+            >
+              Manage sites
+            </Link>
+          </div>
+        ) : (
+          <>
+            <div className="max-w-md space-y-2">
+              <Label htmlFor="portal-site">Site</Label>
+              <select
+                id="portal-site"
+                value={site.id}
+                onChange={(event) => {
+                  const id = event.target.value;
+                  request(() => setSelected(id));
+                }}
+                className="h-11 w-full rounded-none border bg-background px-3 text-base focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {sites.data?.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+              <p className="text-sm text-muted-foreground">
+                Applies to portals for {site.name}.
+              </p>
+            </div>
+            <div className="space-y-2">
+              {routers.loading ? (
+                <p className="text-sm text-muted-foreground">
+                  Loading portal links…
+                </p>
+              ) : routers.error ? (
+                <p className="text-sm text-muted-foreground">
+                  Portal links could not be loaded.{" "}
+                  <Button variant="link" onClick={() => void routers.reload()}>
+                    Retry
+                  </Button>
+                </p>
+              ) : routers.data?.some(
+                  (router) => router.site_id === site.id && router.portal_slug,
+                ) ? (
+                <div className="flex flex-wrap gap-3">
+                  {routers.data
+                    .filter(
+                      (router) =>
+                        router.site_id === site.id && router.portal_slug,
+                    )
+                    .map((router) => (
+                      <a
+                        key={router.id}
+                        href={`/p/${encodeURIComponent(router.portal_slug)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex min-h-11 items-center gap-2 text-sm font-medium underline underline-offset-4"
+                      >
+                        Open {router.name} portal
+                        <ExternalLink className="size-4" />
+                      </a>
+                    ))}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  This site has no router portal to open yet.
+                </p>
+              )}
+            </div>
+            <PortalEditor
+              key={site.id}
+              site={site}
+              token={token}
+              canWrite={canWrite}
+              onUpdated={(updated) =>
+                sites.setData(
+                  sites.data!.map((item) =>
+                    item.id === updated.id ? updated : item,
+                  ),
+                )
+              }
+            />
+          </>
+        ))}
+    </SettingsSection>
+  );
+}
 
-const SECTIONS: { id: SectionId; label: string; icon: typeof Palette; description: string }[] = [
-  { id: "theme", label: "Colors", icon: Palette, description: "Brand primary & button accents" },
-  { id: "identity", label: "Copy", icon: Building2, description: "Titles, taglines & announcements" },
-  { id: "media", label: "Media", icon: ImageIcon, description: "Venue logo & background banner" },
-  { id: "behavior", label: "Perks", icon: Ticket, description: "Purchase modes & amenities" },
-  { id: "support", label: "Support", icon: HeadphonesIcon, description: "WhatsApp, phone & desk note" },
-  { id: "legal", label: "Legal", icon: Globe, description: "Terms of service & compliance" },
-];
+function Group({
+  id,
+  title,
+  description,
+  open = false,
+  children,
+}: {
+  id: string;
+  title: string;
+  description: string;
+  open?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <details
+      id={id}
+      open={open || undefined}
+      className="group rounded-none border"
+    >
+      <summary className="cursor-pointer list-none p-4 focus-visible:outline-2 focus-visible:outline-ring">
+        <span className="flex items-center justify-between gap-3 text-base font-semibold">
+          {title}
+          <span
+            aria-hidden
+            className="text-muted-foreground group-open:rotate-45"
+          >
+            +
+          </span>
+        </span>
+        <span className="mt-1 block text-sm text-muted-foreground">
+          {description}
+        </span>
+      </summary>
+      <div className="space-y-5 border-t p-4">{children}</div>
+    </details>
+  );
+}
 
-export function PortalBrandingPanel({ token }: { token: string }) {
-  const [sites, setSites] = useState<Site[]>([]);
-  const [siteId, setSiteId] = useState("");
-  const [branding, setBranding] = useState<PortalBranding>(emptyBranding);
-  const [loading, setLoading] = useState(true);
+function PortalEditor({
+  site,
+  token,
+  canWrite,
+  onUpdated,
+}: {
+  site: Site;
+  token: string;
+  canWrite: boolean;
+  onUpdated: (site: Site) => void;
+}) {
+  const [baseline, setBaseline] = useState(() => normalize(site.branding));
+  const [branding, setBranding] = useState(baseline);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [section, setSection] = useState<SectionId>("theme");
-  const [previewState, setPreviewState] = useState<"plans" | "voucher" | "connected">("plans");
-  const [showUrlFallback, setShowUrlFallback] = useState(false);
-  const [newAmenity, setNewAmenity] = useState("");
-
-  const loadSites = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await authFetch("/v1/sites", token);
-      if (!res.ok) {
-        setError("Failed to load venues");
-        return;
-      }
-      const body = await res.json();
-      const list: Site[] = body.items ?? body ?? [];
-      setSites(list);
-      if (list.length === 0) {
-        setSiteId("");
-        return;
-      }
-      setSiteId((prev) => {
-        const id = prev && list.some((s) => s.id === prev) ? prev : list[0].id;
-        const s = list.find((x) => x.id === id);
-        if (s) setBranding(normalizeBranding(s.branding));
-        return id;
-      });
-    } catch {
-      setError("Could not reach API");
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
-
-  useEffect(() => {
-    const t = window.setTimeout(() => void loadSites(), 0);
-    return () => window.clearTimeout(t);
-  }, [loadSites]);
-
-  const onSelectSite = (id: string) => {
-    setSiteId(id);
-    const s = sites.find((x) => x.id === id);
-    setBranding(normalizeBranding(s?.branding));
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saved, setSaved] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState("");
+  const [view, setView] = useState<"edit" | "preview">("edit");
+  const [preview, setPreview] = useState<"plans" | "voucher" | "connected">(
+    "plans",
+  );
+  const dirty = JSON.stringify(branding) !== JSON.stringify(baseline);
+  useSettingsEdit(dirty, saving || uploading);
+  const change = (
+    key: keyof PortalBranding,
+    value: string | boolean | string[],
+  ) => {
+    setBranding((current) => ({ ...current, [key]: value }));
+    setSaved(false);
   };
-
-  const uploadLogo = async (file: File) => {
-    if (!siteId) return;
+  const field = (
+    key: keyof PortalBranding,
+    label: string,
+    type = "text",
+    help?: string,
+  ) => (
+    <div className="space-y-2">
+      <Label htmlFor={`brand-${key}`}>{label}</Label>
+      <Input
+        id={`brand-${key}`}
+        type={type}
+        value={String(branding[key] ?? "")}
+        onChange={(event) => change(key, event.target.value)}
+        aria-invalid={!!errors[key]}
+        aria-describedby={`brand-${key}-help brand-${key}-error`}
+      />
+      <p id={`brand-${key}-help`} className="text-sm text-muted-foreground">
+        {help}
+      </p>
+      <p id={`brand-${key}-error`} className="text-sm text-destructive">
+        {errors[key]}
+      </p>
+    </div>
+  );
+  const toggle = (
+    key: "show_logo" | "enable_online_payment" | "show_ndpa_badge",
+    label: string,
+    help?: string,
+  ) => (
+    <label className="flex min-h-11 cursor-pointer items-start gap-3">
+      <input
+        type="checkbox"
+        checked={branding[key] === true}
+        onChange={(event) => {
+          change(key, event.target.checked);
+          if (key === "enable_online_payment" && !event.target.checked)
+            change("default_tab", "voucher");
+        }}
+        className="mt-1 size-5 accent-primary focus-visible:outline-2 focus-visible:outline-ring"
+      />
+      <span>
+        <span className="block text-base font-medium">{label}</span>
+        {help && (
+          <span className="mt-1 block text-sm text-muted-foreground">
+            {help}
+          </span>
+        )}
+      </span>
+    </label>
+  );
+  const upload = async (file: File) => {
+    if (!canWrite || uploading || saving) return;
+    setError(null);
+    if (
+      !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
+      file.size === 0 ||
+      file.size > 512 * 1024
+    ) {
+      setError("Use a PNG, JPEG or WebP logo up to 512 KB.");
+      return;
+    }
     setUploading(true);
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await authFetch(`/v1/sites/${siteId}/media/logo`, token, {
-        method: "POST",
-        body: fd,
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        toast.error(body.error?.message || "Upload failed");
-        return;
-      }
-      const body = (await res.json()) as { url: string };
-      setBranding((b) => ({ ...b, logo_url: body.url, show_logo: true }));
-      toast.success("Logo uploaded successfully");
-    } catch {
-      toast.error("Upload failed");
+      const body = new FormData();
+      body.append("file", file);
+      const result = await settingsResponse<{ url: string }>(
+        await authFetch(`/v1/sites/${site.id}/media/logo`, token, {
+          method: "POST",
+          body,
+        }),
+      );
+      const published = { ...baseline, logo_url: result.url };
+      setBaseline(published);
+      setBranding((current) => ({ ...current, logo_url: result.url }));
+      onUpdated({ ...site, branding: published });
+      setUploadMessage(
+        "Logo uploaded and updated on the public portal. Discard cannot undo this upload.",
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not upload the logo.",
+      );
     } finally {
       setUploading(false);
     }
   };
-
-  const save = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!siteId) return;
-
-    const cleanUrl = (v?: string | null) => {
-      const s = v?.trim();
-      return s || null;
-    };
-
+  const publish = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!dirty || saving || uploading || !canWrite) return;
+    setError(null);
     const payload = {
       ...branding,
-      logo_url: cleanUrl(branding.logo_url),
-      banner_url: cleanUrl(branding.banner_url),
-      background_url: cleanUrl(branding.background_url),
-      facebook_url: cleanUrl(branding.facebook_url),
-      instagram_url: cleanUrl(branding.instagram_url),
-      tiktok_url: cleanUrl(branding.tiktok_url),
-      x_url: cleanUrl(branding.x_url),
-      website_url: cleanUrl(branding.website_url),
-      terms_url: cleanUrl(branding.terms_url),
-      amenities: (branding.amenities ?? []).map(stripEmoji).filter(Boolean),
-      show_logo: branding.show_logo !== false,
-      enable_online_payment: branding.enable_online_payment !== false,
     };
-
     const parsed = brandingSchema.safeParse(payload);
     if (!parsed.success) {
-      toast.error(parsed.error.issues[0]?.message ?? "Please check input values");
+      const invalid = Object.fromEntries(
+        parsed.error.issues.map((issue) => [
+          String(issue.path[0]),
+          issue.message,
+        ]),
+      );
+      setErrors(invalid);
+      setView("edit");
+      requestAnimationFrame(() => {
+        const input = document.getElementById(
+          `brand-${Object.keys(invalid)[0]}`,
+        );
+        let parent = input?.parentElement;
+        while (parent) {
+          if (parent instanceof HTMLDetailsElement) parent.open = true;
+          parent = parent.parentElement;
+        }
+        input?.focus();
+      });
       return;
     }
-
+    setErrors({});
     setSaving(true);
     try {
-      const res = await authFetch(`/v1/sites/${siteId}/branding`, token, {
-        method: "PUT",
-        body: JSON.stringify(parsed.data),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        toast.error(errData?.error?.message || "Failed to publish branding");
-        return;
-      }
-      toast.success("Captive portal branding published live");
-      void loadSites();
-    } catch {
-      toast.error("Network error while saving branding");
+      const updated = await settingsResponse<Site>(
+        await authFetch(`/v1/sites/${site.id}/branding`, token, {
+          method: "PUT",
+          body: JSON.stringify({ ...payload, ...parsed.data }),
+        }),
+      );
+      const published = normalize(updated.branding);
+      setBaseline(published);
+      setBranding(published);
+      setSaved(true);
+      onUpdated(updated);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not publish these changes.",
+      );
     } finally {
       setSaving(false);
     }
   };
-
-  const primary = branding.primary_color || "#00B8A9";
-  const activeSite = sites.find((s) => s.id === siteId);
-  const siteName = activeSite?.name || "Venue";
-
-  if (loading) return <Skeleton className="h-96 w-full" />;
-
-  if (sites.length === 0) {
-    return (
-      <Card size="sm" className="max-w-lg border-border">
-        <CardHeader>
-          <CardTitle className="text-base tracking-tight flex items-center gap-2">
-            <Palette className="size-4 text-primary" />
-            No Venues Created Yet
-          </CardTitle>
-          <CardDescription>
-            Captive portal branding is configured per venue location. Create your first site to attach branding and routers.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Link href="/admin/sites" className={cn(buttonVariants({ size: "sm" }))}>
-            <MapPin className="size-3.5 mr-1" />
-            Create a Site Location
-          </Link>
-        </CardContent>
-      </Card>
-    );
-  }
-
   return (
-    <div className="space-y-4 w-full">
-      {/* Compact Studio Header & Target Venue Selector */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2">
-            <Palette className="size-4 text-primary" />
-            <h3 className="text-sm font-bold tracking-tight text-foreground">
-              Captive Portal Studio
-            </h3>
-          </div>
-          <span className="text-muted-foreground/50 hidden sm:inline">•</span>
-          <p className="text-xs text-muted-foreground hidden sm:inline">
-            Guest splash at{" "}
-            <code className="rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground">
-              /p/{activeSite ? activeSite.name.toLowerCase().replace(/\s+/g, "-") : "venue"}
-            </code>
+    <form onSubmit={publish} className="space-y-5">
+      <div
+        className="portal-view-toggle flex gap-2"
+        role="group"
+        aria-label="Portal editor view"
+      >
+        <Button
+          id="portal-edit-view"
+          type="button"
+          variant={view === "edit" ? "secondary" : "outline"}
+          aria-pressed={view === "edit"}
+          onClick={() => {
+            setView("edit");
+          }}
+        >
+          Edit
+        </Button>
+        <Button
+          type="button"
+          variant={view === "preview" ? "secondary" : "outline"}
+          aria-pressed={view === "preview"}
+          onClick={() => setView("preview")}
+        >
+          Preview
+        </Button>
+      </div>
+      <div className="portal-editor-layout grid min-w-0 items-start gap-6">
+        <fieldset
+          disabled={!canWrite || saving || uploading}
+          className={cn(
+            "portal-fields min-w-0 space-y-4",
+            view === "preview" && "portal-hidden",
+          )}
+        >
+          <Group
+            id="appearance"
+            title="Appearance"
+            description="Colors, logo and images"
+            open
+          >
+            <div className="grid grid-cols-2 gap-2">
+              {THEME_PRESETS.map((preset) => (
+                <Button
+                  key={preset.id}
+                  type="button"
+                  variant={
+                    branding.theme_preset === preset.id
+                      ? "secondary"
+                      : "outline"
+                  }
+                  aria-pressed={branding.theme_preset === preset.id}
+                  className="justify-start"
+                  onClick={() => {
+                    setBranding((current) => ({
+                      ...current,
+                      primary_color: preset.primary,
+                      accent_color: preset.primary,
+                      theme_preset: preset.id,
+                    }));
+                    setSaved(false);
+                  }}
+                >
+                  <span
+                    aria-hidden
+                    className="size-4 shrink-0 rounded-full border"
+                    style={{ backgroundColor: preset.primary }}
+                  />
+                  {preset.name}
+                </Button>
+              ))}
+            </div>
+            {field(
+              "primary_color",
+              "Primary color",
+              "text",
+              "Use a hex color such as #00B8A9.",
+            )}
+            {field(
+              "accent_color",
+              "Accent color",
+              "text",
+              "Use a hex color for buttons and highlights.",
+            )}
+            {toggle("show_logo", "Show site logo")}
+            <div className="space-y-2">
+              <Label htmlFor="portal-logo-upload">Upload logo</Label>
+              <p
+                id="portal-upload-help"
+                className="text-sm text-muted-foreground"
+              >
+                PNG, JPEG or WebP · up to 512 KB. Uploading replaces the public
+                logo immediately, before publishing other changes.
+              </p>
+              <div className="flex items-center gap-2">
+                <Upload className="size-4 shrink-0" />
+                <input
+                  id="portal-logo-upload"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  aria-describedby="portal-upload-help"
+                  className="min-w-0 w-full text-sm file:mr-3 file:min-h-11 file:cursor-pointer file:rounded-none file:border file:bg-background file:px-3 file:text-foreground"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void upload(file);
+                    event.target.value = "";
+                  }}
+                />
+              </div>
+              {uploading && (
+                <p role="status" className="text-sm">
+                  Uploading logo…
+                </p>
+              )}
+              {uploadMessage && (
+                <p role="status" className="text-sm">
+                  {uploadMessage}
+                </p>
+              )}
+            </div>
+            <details className="rounded-none border p-3">
+              <summary className="cursor-pointer text-sm font-medium">
+                Advanced image URLs
+              </summary>
+              <div className="mt-4 space-y-4">
+                {field("logo_url", "Logo URL")}
+                {field("banner_url", "Banner URL")}
+                {field("background_url", "Background URL")}
+              </div>
+            </details>
+          </Group>
+          <Group
+            id="welcome"
+            title="Welcome content"
+            description="Headings and welcome copy"
+          >
+            {field("welcome_message", "Welcome heading")}
+            {field("tagline", "Tagline or instructions")}
+            {field("announcement_banner", "Announcement (optional)")}
+          </Group>
+          <Group
+            id="checkout"
+            title="Checkout"
+            description="Online purchases and voucher redemption"
+          >
+            {toggle(
+              "enable_online_payment",
+              "Allow online checkout",
+              "Disabling checkout leaves voucher redemption available.",
+            )}
+            {branding.enable_online_payment && (
+              <div className="space-y-2">
+                <Label htmlFor="brand-default_tab">
+                  First screen guests see
+                </Label>
+                <select
+                  id="brand-default_tab"
+                  value={
+                    branding.default_tab === "voucher" ? "voucher" : "plans"
+                  }
+                  onChange={(event) =>
+                    change("default_tab", event.target.value)
+                  }
+                  className="h-11 w-full rounded-none border bg-background px-3 text-base"
+                >
+                  <option value="plans">Available plans</option>
+                  <option value="voucher">Voucher redemption</option>
+                </select>
+              </div>
+            )}
+          </Group>
+          <Group
+            id="support"
+            title="Support & links"
+            description="Contact details and social profiles"
+          >
+            {field("support_phone", "Support phone", "tel")}
+            {field("support_whatsapp", "WhatsApp support phone", "tel")}
+            {field("location_note", "Help desk location or opening hours")}
+            {field("website_url", "Website URL")}
+            {field("facebook_url", "Facebook URL")}
+            {field("instagram_url", "Instagram URL")}
+            {field("x_url", "X URL")}
+            {field("tiktok_url", "TikTok URL")}
+          </Group>
+          <Group
+            id="terms"
+            title="Terms & privacy"
+            description="Guest terms and privacy notice"
+          >
+            {field("terms_url", "Terms URL")}
+            <div className="space-y-2">
+              <Label htmlFor="brand-custom_terms_text">Custom terms text</Label>
+              <textarea
+                id="brand-custom_terms_text"
+                className="min-h-32 w-full rounded-none border bg-background p-3 text-base focus-visible:outline-2 focus-visible:outline-ring"
+                value={branding.custom_terms_text ?? ""}
+                onChange={(event) =>
+                  change("custom_terms_text", event.target.value)
+                }
+              />
+            </div>
+            {toggle(
+              "show_ndpa_badge",
+              "Show the portal privacy badge",
+              "Displaying this badge is not verification or certification of compliance.",
+            )}
+          </Group>
+        </fieldset>
+        <div
+          className={cn(
+            "portal-preview-panel min-w-0",
+            view === "edit" && "portal-hidden",
+          )}
+        >
+          <PortalPreview
+            dirty={dirty}
+            branding={branding}
+            siteName={site.name}
+            previewState={
+              branding.enable_online_payment === false && preview === "plans"
+                ? "voucher"
+                : preview
+            }
+            onPreviewState={setPreview}
+          />
+          <p className="mt-4 text-sm text-muted-foreground">
+            Sample plan and session data. The preview does not show every
+            support or legal field.
           </p>
         </div>
-
-        {/* Site Dropdown Selector & Instant Publish */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 shadow-2xs">
-            <MapPin className="size-3.5 text-primary shrink-0" />
-            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-              Venue:
-            </span>
-            <select
-              id="brand-site"
-              aria-label="Target Venue"
-              className="bg-transparent text-xs font-semibold text-foreground focus:outline-none cursor-pointer pr-1"
-              value={siteId}
-              onChange={(e) => onSelectSite(e.target.value)}
-            >
-              {sites.map((s) => (
-                <option key={s.id} value={s.id} className="bg-background text-foreground">
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => void save()}
-            disabled={saving || !siteId}
-            className="h-8 text-xs px-3"
-          >
-            {saving ? (
-              <Loader2 className="size-3.5 animate-spin mr-1" />
-            ) : (
-              <Save className="size-3.5 mr-1" />
-            )}
-            Publish
-          </Button>
-        </div>
       </div>
-
-      {error && (
-        <Alert variant="destructive">
-          <AlertTitle>Error</AlertTitle>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
-
-      {/* Side-by-Side Studio: Form Controls + Sticky Live Preview */}
-      <div className="grid items-start gap-8 xl:grid-cols-12">
-        {/* Left Column: Form Controls (7 cols) */}
-        <div className="space-y-4 xl:col-span-7">
-          {/* Section Segmented Tabs Grid (Zero overflow on any screen) */}
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 rounded-lg border border-border bg-muted/40 p-1">
-            {SECTIONS.map((s) => {
-              const Icon = s.icon;
-              const isSelected = section === s.id;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setSection(s.id)}
-                  title={s.description}
-                  className={cn(
-                    "flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-semibold transition-all",
-                    isSelected
-                      ? "bg-background text-foreground shadow-xs font-bold"
-                      : "text-muted-foreground hover:bg-background/50 hover:text-foreground",
-                  )}
-                >
-                  <Icon className="size-3.5 shrink-0" />
-                  <span className="truncate">{s.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <form onSubmit={save} className="space-y-4">
-            {/* Section 1: Colors & Theme */}
-            {section === "theme" && (
-              <Card size="sm">
-                <CardHeader>
-                  <CardTitle className="text-sm font-bold tracking-tight normal-case">
-                    Theme Presets & Brand Color
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Primary button colors, highlights, and accent glows on the captive portal.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  {/* Preset Swatches */}
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {THEME_PRESETS.map((preset) => {
-                      const isSelected = branding.primary_color === preset.primary;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() =>
-                            setBranding((b) => ({
-                              ...b,
-                              primary_color: preset.primary,
-                              accent_color: preset.primary,
-                              theme_preset: preset.id,
-                            }))
-                          }
-                          className={cn(
-                            "flex items-center gap-2.5 rounded-lg border p-2.5 text-left text-xs font-semibold transition-all",
-                            isSelected
-                              ? "border-primary bg-primary/10 text-foreground ring-1 ring-primary"
-                              : "border-border bg-card hover:bg-muted/40 text-muted-foreground hover:text-foreground",
-                          )}
-                        >
-                          <span
-                            className="size-4 shrink-0 rounded-full border border-black/20 shadow-xs"
-                            style={{ backgroundColor: preset.primary }}
-                          />
-                          <span className="truncate">{preset.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Custom Hex Picker */}
-                  <div className="space-y-1.5 pt-2 border-t border-border">
-                    <Label className="text-xs">Custom Accent Color</Label>
-                    <div className="flex items-center gap-2">
-                      <Input
-                        type="color"
-                        value={primary}
-                        onChange={(e) =>
-                          setBranding((b) => ({
-                            ...b,
-                            primary_color: e.target.value,
-                            accent_color: e.target.value,
-                          }))
-                        }
-                        className="h-10 w-14 cursor-pointer p-1 rounded-md"
-                      />
-                      <Input
-                        value={primary}
-                        onChange={(e) =>
-                          setBranding((b) => ({
-                            ...b,
-                            primary_color: e.target.value,
-                            accent_color: e.target.value,
-                          }))
-                        }
-                        className="font-mono text-xs uppercase"
-                        placeholder="#00B8A9"
-                      />
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Section 2: Identity & Copy */}
-            {section === "identity" && (
-              <Card size="sm">
-                <CardHeader>
-                  <CardTitle className="text-sm font-bold tracking-tight normal-case">
-                    Headings & Announcement
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Copy presented to guests before purchasing plans or entering vouchers.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="welcome" className="text-xs">Welcome Heading</Label>
-                    <Input
-                      id="welcome"
-                      placeholder="Welcome to High-Speed Wi‑Fi"
-                      value={branding.welcome_message ?? ""}
-                      onChange={(e) =>
-                        setBranding((b) => ({ ...b, welcome_message: e.target.value }))
-                      }
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="tagline" className="text-xs">Tagline / Instructions</Label>
-                    <Input
-                      id="tagline"
-                      placeholder="Select a plan below to connect instantly"
-                      value={branding.tagline ?? ""}
-                      onChange={(e) =>
-                        setBranding((b) => ({ ...b, tagline: e.target.value }))
-                      }
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="announce" className="text-xs">Announcement Bar (Optional)</Label>
-                    <Input
-                      id="announce"
-                      placeholder="e.g. Free coffee refill with every 10GB pass today!"
-                      value={branding.announcement_banner ?? ""}
-                      onChange={(e) =>
-                        setBranding((b) => ({
-                          ...b,
-                          announcement_banner: e.target.value,
-                        }))
-                      }
-                    />
-                    <p className="text-[10px] text-muted-foreground">
-                      Highlighted top notification bar for seasonal promos or network maintenance alerts.
-                    </p>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Section 3: Media & Logo */}
-            {section === "media" && (
-              <Card size="sm">
-                <CardHeader>
-                  <CardTitle className="text-sm font-bold tracking-tight normal-case">
-                    Logo & Visual Assets
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    PNG, JPEG, or WebP. Max 512 KB.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  {/* Upload Dropzone */}
-                  <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border px-4 py-8 text-xs text-muted-foreground hover:border-primary/50 hover:bg-muted/20 transition-all">
-                    {uploading ? (
-                      <Loader2 className="size-6 animate-spin text-primary" />
-                    ) : (
-                      <Upload className="size-6 text-muted-foreground" />
-                    )}
-                    <span className="font-semibold text-foreground">Click to upload venue logo</span>
-                    <span className="text-[10px]">Recommended: Transparent PNG, 400x120px</span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      className="sr-only"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) void uploadLogo(f);
-                        e.target.value = "";
-                      }}
-                    />
-                  </label>
-
-                  <div className="flex items-center gap-2">
-                    <Checkbox
-                      id="show-logo-chk"
-                      checked={branding.show_logo !== false}
-                      onCheckedChange={(v) =>
-                        setBranding((b) => ({ ...b, show_logo: v === true }))
-                      }
-                    />
-                    <Label htmlFor="show-logo-chk" className="text-xs cursor-pointer">
-                      Display logo on captive portal header
-                    </Label>
-                  </div>
-
-                  <div className="space-y-1.5 pt-2 border-t border-border">
-                    <button
-                      type="button"
-                      className="text-xs font-semibold text-primary hover:underline"
-                      onClick={() => setShowUrlFallback((x) => !x)}
-                    >
-                      {showUrlFallback ? "Hide custom logo URL" : "Or use an external HTTPS logo URL"}
-                    </button>
-                    {showUrlFallback && (
-                      <Input
-                        placeholder="https://cdn.example.com/logo.png"
-                        value={branding.logo_url ?? ""}
-                        onChange={(e) =>
-                          setBranding((b) => ({ ...b, logo_url: e.target.value }))
-                        }
-                        className="font-mono text-xs"
-                      />
-                    )}
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="banner" className="text-xs">Banner Image URL (Optional)</Label>
-                    <Input
-                      id="banner"
-                      placeholder="https://…"
-                      value={branding.banner_url ?? ""}
-                      onChange={(e) =>
-                        setBranding((b) => ({ ...b, banner_url: e.target.value }))
-                      }
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Section 4: Checkout & Perks */}
-            {section === "behavior" && (
-              <Card size="sm">
-                <CardHeader>
-                  <CardTitle className="text-sm font-bold tracking-tight normal-case">
-                    Checkout Modes & Venue Amenities
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Choose whether guests buy data online or redeem physical vouchers, and showcase amenities.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  {/* Online Payment Checkbox */}
-                  <div className="flex items-start gap-3 rounded-lg border border-border p-3 bg-muted/20">
-                    <Checkbox
-                      id="online-pay-chk"
-                      checked={branding.enable_online_payment !== false}
-                      onCheckedChange={(v) =>
-                        setBranding((b) => ({
-                          ...b,
-                          enable_online_payment: v === true,
-                          default_tab: v === true ? b.default_tab : "voucher",
-                        }))
-                      }
-                      className="mt-0.5"
-                    />
-                    <div>
-                      <Label htmlFor="online-pay-chk" className="text-xs font-bold text-foreground cursor-pointer">
-                        Enable Online Checkout (Card / USSD / Transfer)
-                      </Label>
-                      <p className="text-[11px] text-muted-foreground mt-0.5">
-                        When disabled, the portal acts strictly as a voucher code redemption gate.
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Default Tab Selection */}
-                  {branding.enable_online_payment !== false && (
-                    <div className="space-y-1.5">
-                      <Label className="text-xs">Default Initial Tab</Label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setBranding((b) => ({ ...b, default_tab: "plans" }))
-                          }
-                          className={cn(
-                            "flex h-10 items-center justify-center gap-2 rounded-lg border text-xs font-bold transition-all",
-                            branding.default_tab !== "voucher"
-                              ? "border-primary bg-primary/10 text-primary shadow-xs"
-                              : "border-border bg-card text-muted-foreground hover:text-foreground",
-                          )}
-                        >
-                          <Wifi className="size-3.5" />
-                          Plans Tab First
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setBranding((b) => ({ ...b, default_tab: "voucher" }))
-                          }
-                          className={cn(
-                            "flex h-10 items-center justify-center gap-2 rounded-lg border text-xs font-bold transition-all",
-                            branding.default_tab === "voucher"
-                              ? "border-primary bg-primary/10 text-primary shadow-xs"
-                              : "border-border bg-card text-muted-foreground hover:text-foreground",
-                          )}
-                        >
-                          <Ticket className="size-3.5" />
-                          Voucher Tab First
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Amenities Multi-Selector */}
-                  <div className="space-y-2 pt-2 border-t border-border">
-                    <Label className="text-xs">Venue Amenities Badges</Label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {AMENITY_CATALOG.map((a) => {
-                        const Icon = a.icon;
-                        const isSelected = (branding.amenities ?? []).includes(a.label);
-                        return (
-                          <button
-                            key={a.id}
-                            type="button"
-                            onClick={() =>
-                              setBranding((b) => {
-                                const list = b.amenities ?? [];
-                                return {
-                                  ...b,
-                                  amenities: isSelected
-                                    ? list.filter((x) => x !== a.label)
-                                    : [...list, a.label],
-                                };
-                              })
-                            }
-                            className={cn(
-                              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all",
-                              isSelected
-                                ? "border-primary bg-primary text-primary-foreground shadow-2xs font-bold"
-                                : "border-border bg-muted/30 text-muted-foreground hover:text-foreground",
-                            )}
-                          >
-                            {isSelected ? <Check className="size-3" /> : <Icon className="size-3" />}
-                            {a.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex gap-2 pt-1">
-                      <Input
-                        placeholder="Add custom perk (e.g. Solar Backup)"
-                        value={newAmenity}
-                        onChange={(e) => setNewAmenity(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            if (!newAmenity.trim()) return;
-                            setBranding((b) => ({
-                              ...b,
-                              amenities: [...(b.amenities ?? []), stripEmoji(newAmenity)],
-                            }));
-                            setNewAmenity("");
-                          }
-                        }}
-                        className="text-xs"
-                      />
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          if (!newAmenity.trim()) return;
-                          setBranding((b) => ({
-                            ...b,
-                            amenities: [...(b.amenities ?? []), stripEmoji(newAmenity)],
-                          }));
-                          setNewAmenity("");
-                        }}
-                      >
-                        <Plus className="size-3.5" />
-                        Add
-                      </Button>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Section 5: Support Desk */}
-            {section === "support" && (
-              <Card size="sm">
-                <CardHeader>
-                  <CardTitle className="text-sm font-bold tracking-tight normal-case">
-                    Customer Support Attendant
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Contact channels displayed to guests if they have connectivity or voucher inquiries.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="sphone" className="text-xs">Support Phone Number</Label>
-                    <Input
-                      id="sphone"
-                      className="font-mono text-xs"
-                      placeholder="0801 234 5678"
-                      value={branding.support_phone ?? ""}
-                      onChange={(e) =>
-                        setBranding((b) => ({ ...b, support_phone: e.target.value }))
-                      }
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="swa" className="text-xs">WhatsApp Support Number</Label>
-                    <Input
-                      id="swa"
-                      className="font-mono text-xs"
-                      placeholder="0801 234 5678"
-                      value={branding.support_whatsapp ?? ""}
-                      onChange={(e) =>
-                        setBranding((b) => ({
-                          ...b,
-                          support_whatsapp: e.target.value,
-                        }))
-                      }
-                    />
-                  </div>
-
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <Label htmlFor="loc" className="text-xs">Physical Desk Note</Label>
-                    <Input
-                      id="loc"
-                      placeholder="e.g. Front Reception Desk • Open 8am - 10pm daily"
-                      value={branding.location_note ?? ""}
-                      onChange={(e) =>
-                        setBranding((b) => ({ ...b, location_note: e.target.value }))
-                      }
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Section 6: Legal & NDPA */}
-            {section === "legal" && (
-              <Card size="sm">
-                <CardHeader>
-                  <CardTitle className="text-sm font-bold tracking-tight normal-case">
-                    Social Channels & Regulatory Compliance
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Links to terms of service and Nigeria Data Protection Act compliance badge.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="grid gap-3 sm:grid-cols-2">
-                  {(
-                    [
-                      ["website_url", "Official Website URL"],
-                      ["terms_url", "Terms of Service URL"],
-                      ["instagram_url", "Instagram Profile URL"],
-                      ["facebook_url", "Facebook Page URL"],
-                      ["x_url", "X (Twitter) Profile URL"],
-                      ["tiktok_url", "TikTok Account URL"],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <div key={key} className="space-y-1.5">
-                      <Label className="text-xs">{label}</Label>
-                      <Input
-                        placeholder="https://…"
-                        className="text-xs font-mono"
-                        value={String(branding[key] ?? "")}
-                        onChange={(e) =>
-                          setBranding((b) => ({ ...b, [key]: e.target.value }))
-                        }
-                      />
-                    </div>
-                  ))}
-
-                  <div className="sm:col-span-2 flex items-center gap-2 pt-2 border-t border-border">
-                    <Checkbox
-                      id="ndpa-chk"
-                      checked={branding.show_ndpa_badge !== false}
-                      onCheckedChange={(v) =>
-                        setBranding((b) => ({ ...b, show_ndpa_badge: v === true }))
-                      }
-                    />
-                    <Label htmlFor="ndpa-chk" className="text-xs font-medium cursor-pointer">
-                      Display NDPA (Nigeria Data Protection Act) verification seal in portal footer
-                    </Label>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Bottom Publishing Bar */}
-            <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
-              <p className="text-xs text-muted-foreground">
-                Changes deploy instantly to all edge routers associated with {siteName}.
-              </p>
-              <Button type="submit" disabled={saving || !siteId}>
-                {saving ? (
-                  <Loader2 className="size-4 animate-spin mr-1" />
-                ) : (
-                  <Save className="size-4 mr-1" />
-                )}
-                Publish Changes
-              </Button>
-            </div>
-          </form>
-        </div>
-
-        {/* Right Column: Sticky Live Preview (5 cols) */}
-        <div className="xl:col-span-5 xl:sticky xl:top-4">
-          <PortalPreview
-            branding={branding}
-            siteName={siteName}
-            previewState={
-              branding.enable_online_payment === false && previewState === "plans"
-                ? "voucher"
-                : previewState
-            }
-            onPreviewState={setPreviewState}
+      {canWrite && (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Publishing updates the public portal for {site.name}. Other sites
+            are unaffected.
+          </p>
+          <SettingsSaveBar
+            dirty={dirty}
+            saving={saving || uploading}
+            saved={saved}
+            error={error}
+            label="Publish changes"
+            onDiscard={() => {
+              setBranding(baseline);
+              setErrors({});
+              setError(null);
+              setSaved(false);
+            }}
           />
-        </div>
-      </div>
-    </div>
+        </>
+      )}
+    </form>
   );
 }
