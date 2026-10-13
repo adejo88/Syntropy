@@ -29,6 +29,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
 import { dataTableFeatures } from "@/components/data-table/features";
 import { DataTableFacetedFilter } from "@/components/data-table/data-table-faceted-filter";
 import { DataTablePagination } from "@/components/data-table/data-table-pagination";
@@ -49,6 +50,8 @@ export type DataTableProps<TData extends RowData> = {
   loading?: boolean;
   emptyMessage?: string;
   toolbarExtra?: React.ReactNode;
+  variant?: "default" | "flat";
+  columnLabels?: Partial<Record<keyof TData & string, string>>;
 };
 
 function getCellString(row: unknown, key: string): string {
@@ -67,6 +70,8 @@ export function DataTable<TData extends RowData>({
   loading,
   emptyMessage = "No results.",
   toolbarExtra,
+  variant = "default",
+  columnLabels,
 }: DataTableProps<TData>) {
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [columnVisibility, setColumnVisibility] =
@@ -118,9 +123,7 @@ export function DataTable<TData extends RowData>({
       columnFilters,
       pagination,
     },
-    getRowId: getRowId
-      ? (row) => getRowId(row)
-      : undefined,
+    getRowId: getRowId ? (row) => getRowId(row) : undefined,
     onSortingChange: setSorting,
     onColumnFiltersChange: setColumnFilters,
     onColumnVisibilityChange: setColumnVisibility,
@@ -196,14 +199,18 @@ export function DataTable<TData extends RowData>({
               <DropdownMenuContent align="end" className="w-44">
                 {hideable.map((column) => (
                   <DropdownMenuCheckboxItem
-                    key={column.id}
+                    key={
+                      columnLabels?.[column.id as keyof TData & string] ??
+                      column.id
+                    }
                     className="capitalize"
                     checked={column.getIsVisible()}
                     onCheckedChange={(value) =>
                       column.toggleVisibility(!!value)
                     }
                   >
-                    {column.id}
+                    {columnLabels?.[column.id as keyof TData & string] ??
+                      column.id}
                   </DropdownMenuCheckboxItem>
                 ))}
               </DropdownMenuContent>
@@ -213,9 +220,19 @@ export function DataTable<TData extends RowData>({
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-none border">
+      <div
+        className={cn(
+          "overflow-hidden",
+          variant === "flat" ? "border-y" : "rounded-none border",
+        )}
+      >
         <Table>
-          <TableHeader className="sticky top-0 z-10 bg-muted/60">
+          <TableHeader
+            className={cn(
+              "sticky top-0 z-10",
+              variant === "flat" ? "bg-background" : "bg-muted/60",
+            )}
+          >
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id}>
                 {headerGroup.headers.map((header) => (

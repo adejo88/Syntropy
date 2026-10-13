@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { financialRequestKey, nairaToKobo } from "@/lib/money";
 import { Loader2, Plus, Wallet } from "lucide-react";
 import { authFetch, type Agent } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -51,7 +52,9 @@ export function CreateAgentDialog({
 
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        setError(body.error?.message || body.message || `Failed (${res.status})`);
+        setError(
+          body.error?.message || body.message || `Failed (${res.status})`,
+        );
         return;
       }
 
@@ -76,7 +79,8 @@ export function CreateAgentDialog({
           <DialogHeader>
             <DialogTitle>Add POS Voucher Agent</DialogTitle>
             <DialogDescription>
-              Create an agent account for selling physical or digital WiFi vouchers.
+              Create an agent account for selling physical or digital WiFi
+              vouchers.
             </DialogDescription>
           </DialogHeader>
 
@@ -146,7 +150,10 @@ export function CreateAgentDialog({
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={loading || !name.trim() || !phone.trim()}>
+            <Button
+              type="submit"
+              disabled={loading || !name.trim() || !phone.trim()}
+            >
               {loading && <Loader2 className="size-4 animate-spin" />}
               Create Agent
             </Button>
@@ -168,7 +175,9 @@ export function TopupAgentWalletDialog({
 }) {
   const [open, setOpen] = useState(false);
   const [amountNaira, setAmountNaira] = useState("5000");
-  const [note, setNote] = useState("Monday float credit");
+  const request = useRef<{ payload: string; key: string } | null>(null);
+  const [fundingMethod, setFundingMethod] = useState("bank");
+  const [note, setNote] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -179,30 +188,47 @@ export function TopupAgentWalletDialog({
     setLoading(true);
     setError(null);
     try {
-      const amountKobo = Math.round(parseFloat(amountNaira) * 100);
-      const idempotencyKey = `topup-${agent.id}-${Date.now()}`;
-
-      const res = await authFetch(`/v1/agents/${agent.id}/wallet/topups`, token, {
-        method: "POST",
-        headers: {
-          "Idempotency-Key": idempotencyKey,
-        },
-        body: JSON.stringify({
-          amount_kobo: amountKobo,
-          note: note.trim(),
-        }),
+      const amountKobo = nairaToKobo(amountNaira);
+      const body = JSON.stringify({
+        amount_kobo: amountKobo,
+        funding_method: fundingMethod,
+        evidence_reference: note.trim(),
       });
+      if (note.trim().length < 3)
+        throw new Error("A bank or cash receipt reference is required.");
+      request.current = financialRequestKey(request.current, body);
+      const idempotencyKey = request.current.key;
+
+      const res = await authFetch(
+        `/v1/agents/${agent.id}/wallet/topup`,
+        token,
+        {
+          method: "POST",
+          headers: {
+            "Idempotency-Key": idempotencyKey,
+          },
+          body,
+        },
+      );
 
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        setError(body.error?.message || body.message || `Failed (${res.status})`);
+        setError(
+          body.error?.message || body.message || `Failed (${res.status})`,
+        );
         return;
       }
 
+      request.current = null;
+      setNote("");
       setOpen(false);
       onSuccess();
-    } catch {
-      setError("Network error topping up agent wallet.");
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Network error topping up agent wallet.",
+      );
     } finally {
       setLoading(false);
     }
@@ -211,9 +237,7 @@ export function TopupAgentWalletDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger
-        render={
-          <Button size="xs" variant="outline" className="h-7 text-xs" />
-        }
+        render={<Button size="xs" variant="outline" className="h-7 text-xs" />}
       >
         <Wallet className="size-3.5" />
         Top-up Float
@@ -223,7 +247,9 @@ export function TopupAgentWalletDialog({
           <DialogHeader>
             <DialogTitle>Top-up Agent Float Wallet</DialogTitle>
             <DialogDescription>
-              Credit float capital for <strong className="text-foreground">{agent.name}</strong> ({agent.phone}).
+              Credit float capital for{" "}
+              <strong className="text-foreground">{agent.name}</strong> (
+              {agent.phone}).
             </DialogDescription>
           </DialogHeader>
 
@@ -247,8 +273,19 @@ export function TopupAgentWalletDialog({
               />
             </div>
 
+            <label className="block space-y-2 text-sm">
+              Funding received as
+              <select
+                className="w-full rounded-md border bg-background p-2"
+                value={fundingMethod}
+                onChange={(e) => setFundingMethod(e.target.value)}
+              >
+                <option value="bank">Bank transfer</option>
+                <option value="cash">Cash receipt</option>
+              </select>
+            </label>
             <div className="space-y-2">
-              <Label htmlFor="topup-note">Note / Reference</Label>
+              <Label htmlFor="topup-note">Bank or cash receipt reference</Label>
               <Input
                 id="topup-note"
                 placeholder="e.g. Bank transfer payment received"

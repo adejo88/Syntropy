@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { financialRequestKey, nairaToKobo } from "@/lib/money";
 import { Loader2, Plus, Users, Wallet } from "lucide-react";
 import { z } from "zod";
 import { authFetch, type Agent } from "@/lib/api";
@@ -23,8 +24,14 @@ const agentSchema = z.object({
     .string()
     .min(10, "Phone number must be at least 10 digits")
     .regex(/^[0-9+]+$/, "Phone number must contain only numbers or +"),
-  pin: z.string().min(4, "PIN must be at least 4 digits").max(6, "PIN cannot exceed 6 digits"),
-  commissionRate: z.number().min(0, "Commission rate cannot be negative").max(50, "Max 50% commission"),
+  pin: z
+    .string()
+    .min(4, "PIN must be at least 4 digits")
+    .max(6, "PIN cannot exceed 6 digits"),
+  commissionRate: z
+    .number()
+    .min(0, "Commission rate cannot be negative")
+    .max(50, "Max 50% commission"),
 });
 
 const formInputStyle =
@@ -85,7 +92,11 @@ export function CreateAgentSheet({
 
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        setApiError(body.error?.message || body.message || `Failed to create agent (${res.status})`);
+        setApiError(
+          body.error?.message ||
+            body.message ||
+            `Failed to create agent (${res.status})`,
+        );
         return;
       }
 
@@ -105,8 +116,14 @@ export function CreateAgentSheet({
         <Plus className="size-4" />
         Add Agent
       </SheetTrigger>
-      <SheetContent side="right" className="w-full sm:max-w-md flex flex-col justify-between p-8 bg-background border-l border-border overflow-y-auto">
-        <form onSubmit={handleSubmit} className="flex flex-col h-full justify-between space-y-6">
+      <SheetContent
+        side="right"
+        className="w-full sm:max-w-md flex flex-col justify-between p-8 bg-background border-l border-border overflow-y-auto"
+      >
+        <form
+          onSubmit={handleSubmit}
+          className="flex flex-col h-full justify-between space-y-6"
+        >
           <div className="space-y-6">
             <SheetHeader className="space-y-2 border-b border-border/40 pb-5 text-left p-0">
               <div className="flex items-center gap-3">
@@ -118,7 +135,8 @@ export function CreateAgentSheet({
                     ADD RETAIL AGENT KIOSK
                   </SheetTitle>
                   <SheetDescription className="text-xs text-muted-foreground">
-                    Create an agent account for selling physical and digital WiFi vouchers.
+                    Create an agent account for selling physical and digital
+                    WiFi vouchers.
                   </SheetDescription>
                 </div>
               </div>
@@ -126,13 +144,18 @@ export function CreateAgentSheet({
 
             {apiError && (
               <Alert variant="destructive">
-                <AlertDescription className="text-xs">{apiError}</AlertDescription>
+                <AlertDescription className="text-xs">
+                  {apiError}
+                </AlertDescription>
               </Alert>
             )}
 
             <div className="space-y-6 pt-2">
               <div className="space-y-2">
-                <Label htmlFor="agent-name-input" className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                <Label
+                  htmlFor="agent-name-input"
+                  className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
+                >
                   AGENT / KIOSK NAME <span className="text-destructive">*</span>
                 </Label>
                 <Input
@@ -145,12 +168,17 @@ export function CreateAgentSheet({
                 <p className="text-[11px] text-muted-foreground/80 pt-1">
                   Name of the retail location or agent.
                 </p>
-                {errors.name && <p className="text-xs text-destructive pt-1">{errors.name}</p>}
+                {errors.name && (
+                  <p className="text-xs text-destructive pt-1">{errors.name}</p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="agent-phone-input" className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                  <Label
+                    htmlFor="agent-phone-input"
+                    className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
+                  >
                     PHONE (E.164) <span className="text-destructive">*</span>
                   </Label>
                   <Input
@@ -160,11 +188,18 @@ export function CreateAgentSheet({
                     onChange={(e) => setPhone(e.target.value)}
                     className={formInputStyle}
                   />
-                  {errors.phone && <p className="text-xs text-destructive pt-1">{errors.phone}</p>}
+                  {errors.phone && (
+                    <p className="text-xs text-destructive pt-1">
+                      {errors.phone}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="agent-pin-input" className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                  <Label
+                    htmlFor="agent-pin-input"
+                    className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
+                  >
                     PIN CODE <span className="text-destructive">*</span>
                   </Label>
                   <Input
@@ -176,12 +211,19 @@ export function CreateAgentSheet({
                     onChange={(e) => setPin(e.target.value)}
                     className={formInputStyle}
                   />
-                  {errors.pin && <p className="text-xs text-destructive pt-1">{errors.pin}</p>}
+                  {errors.pin && (
+                    <p className="text-xs text-destructive pt-1">
+                      {errors.pin}
+                    </p>
+                  )}
                 </div>
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="agent-comm-input" className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                <Label
+                  htmlFor="agent-comm-input"
+                  className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
+                >
                   COMMISSION RATE (%)
                 </Label>
                 <Input
@@ -195,9 +237,14 @@ export function CreateAgentSheet({
                   className={formInputStyle}
                 />
                 <p className="text-[11px] text-muted-foreground/80 pt-1">
-                  Percentage commission automatically calculated when agent buys float or sells vouchers.
+                  Percentage commission automatically calculated when agent buys
+                  float or sells vouchers.
                 </p>
-                {errors.commissionRate && <p className="text-xs text-destructive pt-1">{errors.commissionRate}</p>}
+                {errors.commissionRate && (
+                  <p className="text-xs text-destructive pt-1">
+                    {errors.commissionRate}
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -242,7 +289,9 @@ export function TopupAgentWalletSheet({
 }) {
   const [open, setOpen] = useState(false);
   const [amountNaira, setAmountNaira] = useState("5000");
-  const [note, setNote] = useState("Monday float credit");
+  const request = useRef<{ payload: string; key: string } | null>(null);
+  const [fundingMethod, setFundingMethod] = useState("bank");
+  const [note, setNote] = useState("");
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [apiError, setApiError] = useState<string | null>(null);
@@ -269,28 +318,45 @@ export function TopupAgentWalletSheet({
     setLoading(true);
 
     try {
-      const amountKobo = Math.round(validation.data.amountNaira * 100);
-      const idempotencyKey = `topup-${agent.id}-${Date.now()}`;
-
-      const res = await authFetch(`/v1/agents/${agent.id}/wallet/topups`, token, {
-        method: "POST",
-        headers: { "Idempotency-Key": idempotencyKey },
-        body: JSON.stringify({
-          amount_kobo: amountKobo,
-          note: validation.data.note,
-        }),
+      const amountKobo = nairaToKobo(amountNaira);
+      const body = JSON.stringify({
+        amount_kobo: amountKobo,
+        funding_method: fundingMethod,
+        evidence_reference: note.trim(),
       });
+      if (note.trim().length < 3)
+        throw new Error("A bank or cash receipt reference is required.");
+      request.current = financialRequestKey(request.current, body);
+      const idempotencyKey = request.current.key;
+
+      const res = await authFetch(
+        `/v1/agents/${agent.id}/wallet/topup`,
+        token,
+        {
+          method: "POST",
+          headers: { "Idempotency-Key": idempotencyKey },
+          body,
+        },
+      );
 
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        setApiError(body.error?.message || body.message || `Failed to top-up wallet (${res.status})`);
+        setApiError(
+          body.error?.message ||
+            body.message ||
+            `Failed to top-up wallet (${res.status})`,
+        );
         return;
       }
 
+      request.current = null;
+      setNote("");
       setOpen(false);
       onSuccess();
-    } catch {
-      setApiError("Network error topping up wallet.");
+    } catch (e) {
+      setApiError(
+        e instanceof Error ? e.message : "Network error topping up wallet.",
+      );
     } finally {
       setLoading(false);
     }
@@ -299,15 +365,19 @@ export function TopupAgentWalletSheet({
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger
-        render={
-          <Button size="xs" variant="outline" className="h-7 text-xs" />
-        }
+        render={<Button size="xs" variant="outline" className="h-7 text-xs" />}
       >
         <Wallet className="size-3.5" />
         Top-up Float
       </SheetTrigger>
-      <SheetContent side="right" className="w-full sm:max-w-md flex flex-col justify-between p-8 bg-background border-l border-border overflow-y-auto">
-        <form onSubmit={handleSubmit} className="flex flex-col h-full justify-between space-y-6">
+      <SheetContent
+        side="right"
+        className="w-full sm:max-w-md flex flex-col justify-between p-8 bg-background border-l border-border overflow-y-auto"
+      >
+        <form
+          onSubmit={handleSubmit}
+          className="flex flex-col h-full justify-between space-y-6"
+        >
           <div className="space-y-6">
             <SheetHeader className="space-y-2 border-b border-border/40 pb-5 text-left p-0">
               <div className="flex items-center gap-3">
@@ -319,7 +389,9 @@ export function TopupAgentWalletSheet({
                     CREDIT AGENT FLOAT
                   </SheetTitle>
                   <SheetDescription className="text-xs text-muted-foreground">
-                    Top-up float capital for <strong className="text-foreground">{agent.name}</strong> ({agent.phone}).
+                    Top-up float capital for{" "}
+                    <strong className="text-foreground">{agent.name}</strong> (
+                    {agent.phone}).
                   </SheetDescription>
                 </div>
               </div>
@@ -327,14 +399,20 @@ export function TopupAgentWalletSheet({
 
             {apiError && (
               <Alert variant="destructive">
-                <AlertDescription className="text-xs">{apiError}</AlertDescription>
+                <AlertDescription className="text-xs">
+                  {apiError}
+                </AlertDescription>
               </Alert>
             )}
 
             <div className="space-y-6 pt-2">
               <div className="space-y-2">
-                <Label htmlFor="topup-amount-input" className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
-                  FLOAT CREDIT AMOUNT (NGN ₦) <span className="text-destructive">*</span>
+                <Label
+                  htmlFor="topup-amount-input"
+                  className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
+                >
+                  FLOAT CREDIT AMOUNT (NGN ₦){" "}
+                  <span className="text-destructive">*</span>
                 </Label>
                 <Input
                   id="topup-amount-input"
@@ -346,13 +424,32 @@ export function TopupAgentWalletSheet({
                   className={formInputStyle}
                 />
                 <p className="text-[11px] text-muted-foreground/80 pt-1">
-                  Capital amount credited to agent float wallet with instant ledger entry.
+                  Capital amount credited to agent float wallet with instant
+                  ledger entry.
                 </p>
-                {errors.amountNaira && <p className="text-xs text-destructive pt-1">{errors.amountNaira}</p>}
+                {errors.amountNaira && (
+                  <p className="text-xs text-destructive pt-1">
+                    {errors.amountNaira}
+                  </p>
+                )}
               </div>
 
+              <label className="block space-y-2 text-sm">
+                Funding received as
+                <select
+                  className="w-full rounded-md border bg-background p-2"
+                  value={fundingMethod}
+                  onChange={(e) => setFundingMethod(e.target.value)}
+                >
+                  <option value="bank">Bank transfer</option>
+                  <option value="cash">Cash receipt</option>
+                </select>
+              </label>
               <div className="space-y-2">
-                <Label htmlFor="topup-note-input" className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                <Label
+                  htmlFor="topup-note-input"
+                  className="text-xs font-semibold tracking-wider uppercase text-muted-foreground"
+                >
                   NOTE / PAYMENT REFERENCE
                 </Label>
                 <Input

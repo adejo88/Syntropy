@@ -108,7 +108,7 @@ func (h *Handler) CreateRouter(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "site_id required")
 		return
 	}
-	rt, err := h.svc.CreateRouter(r.Context(), c.OrgID, c.Role, CreateRouterRequest{
+	rt, err := h.svc.CreateRouter(r.Context(), c.OrgID, c.UserID, c.Role, CreateRouterRequest{
 		SiteID: siteID, Name: req.Name, PortalSlug: req.PortalSlug,
 		EnforcementMode: req.EnforcementMode, HotspotLoginBaseURL: req.HotspotLoginBaseURL,
 	})
@@ -304,7 +304,7 @@ func (h *Handler) PatchRouter(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid json")
 		return
 	}
-	rt, err := h.svc.PatchRouter(r.Context(), c.OrgID, id, c.Role, req)
+	rt, err := h.svc.PatchRouter(r.Context(), c.OrgID, id, c.UserID, c.Role, req)
 	if err != nil {
 		writeFleetErr(w, err)
 		return
@@ -689,7 +689,7 @@ func (h *Handler) RegisterDevice(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid JSON body")
 		return
 	}
-	out, err := h.svc.RegisterDevice(r.Context(), c.OrgID, id, c.Role, req)
+	out, err := h.svc.RegisterDevice(r.Context(), c.OrgID, id, c.UserID, c.Role, req)
 	if err != nil {
 		writeFleetErr(w, err)
 		return
@@ -834,7 +834,7 @@ func (h *Handler) RevokeDevice(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid device id")
 		return
 	}
-	if err := h.svc.RevokeDevice(r.Context(), c.OrgID, id, c.Role); err != nil {
+	if err := h.svc.RevokeDevice(r.Context(), c.OrgID, id, c.UserID, c.Role); err != nil {
 		writeFleetErr(w, err)
 		return
 	}
@@ -870,7 +870,7 @@ func (h *Handler) DeleteRouter(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
 		return
 	}
-	if err := h.svc.DeleteRouter(r.Context(), c.OrgID, id, c.Role); err != nil {
+	if err := h.svc.DeleteRouter(r.Context(), c.OrgID, id, c.UserID, c.Role); err != nil {
 		writeFleetErr(w, err)
 		return
 	}

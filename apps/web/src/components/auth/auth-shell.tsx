@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
+import { SyntropyIcon } from "@/components/brand/syntropy-logo";
 
 type AuthShellProps = {
   title: string;
@@ -40,11 +41,8 @@ export function AuthShell({
             href="/"
             className="inline-flex items-center gap-2.5 font-semibold tracking-tight text-lg"
           >
-            <span
-              className="inline-flex size-3 rounded-full bg-primary shadow-[0_0_20px_var(--primary)] animate-pulse"
-              aria-hidden
-            />
-            Syntropy
+            <SyntropyIcon size={24} />
+            <span>Syntropy</span>
           </Link>
         </div>
 
@@ -71,11 +69,8 @@ export function AuthShell({
             href="/"
             className="inline-flex items-center gap-2 font-semibold tracking-tight lg:invisible"
           >
-            <span
-              className="inline-flex size-2.5 rounded-full bg-primary shadow-[0_0_12px_var(--primary)]"
-              aria-hidden
-            />
-            Syntropy
+            <SyntropyIcon size={22} />
+            <span>Syntropy</span>
           </Link>
           <ThemeToggle />
         </header>

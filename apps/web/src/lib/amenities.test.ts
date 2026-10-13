@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { portalTabs, stripEmoji } from "./amenities.ts";
-
-test("stripEmoji removes leading pictographs and extra space", () => {
-  assert.equal(stripEmoji("⚡ 100 Mbps Fiber"), "100 Mbps Fiber");
-  assert.equal(stripEmoji("☕ Cafe & Drinks"), "Cafe & Drinks");
-  assert.equal(stripEmoji("100 Mbps Fiber"), "100 Mbps Fiber");
-  assert.equal(stripEmoji(""), "");
-});
+import { portalTabs } from "./amenities.ts";
 
 test("portalTabs hides buy-plan when online payment is off", () => {
   assert.deepEqual(portalTabs({ enable_online_payment: false }), {

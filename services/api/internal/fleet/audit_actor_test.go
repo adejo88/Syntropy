@@ -9,17 +9,21 @@ import (
 	"testing"
 )
 
-// Enrollment writes audit_logs.actor_type = 'device' inside the same
-// transaction as the token consume. If the check constraint does not allow
-// that value, Postgres aborts the enroll and the router only sees
-// error=ENROLL_REJECTED.
+// Enrollment writes audit_logs rows with a device actor (the router itself,
+// via auditlog.ActorDevice + ActorDeviceID) inside the same transaction as
+// the token consume. If the check constraint does not allow that value,
+// Postgres aborts the enroll and the router only sees error=ENROLL_REJECTED.
 func TestEnrollAuditActorIsAllowed(t *testing.T) {
 	src, err := os.ReadFile("enroll.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(src), "NULL, 'device', 'router.enroll'") {
-		t.Fatal("enroll.go no longer inserts actor_type device; update the audit_logs check with it")
+	for _, want := range []string{
+		"auditlog.ActorDevice", "ActorDeviceID", "\"router.enroll\"", "\"router.enroll.rejected\"",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Fatalf("enroll.go no longer records %s via auditlog; update this test with it", want)
+		}
 	}
 	allowed := auditActorTypes(t)
 	if !allowed["device"] {

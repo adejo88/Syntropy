@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/acctsync"
+	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 )
 
 var (
@@ -30,6 +31,9 @@ func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
 
 // IssueToken creates a restore token for an active entitlement (returns raw once).
 func (s *Service) IssueToken(ctx context.Context, entitlementID uuid.UUID) (raw string, err error) {
+	if err := customeraccess.Check(ctx, s.pool, "entitlement", entitlementID); err != nil {
+		return "", err
+	}
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -67,6 +71,9 @@ func (s *Service) Redeem(ctx context.Context, rawToken, mac string) (entitlement
 	if err != nil {
 		return uuid.Nil, err
 	}
+	if err := customeraccess.Check(ctx, s.pool, "entitlement", entitlementID); err != nil {
+		return uuid.Nil, err
+	}
 	if status != "active" && status != "grace" {
 		return uuid.Nil, ErrExpired
 	}
@@ -95,6 +102,9 @@ type Session struct {
 // LoadSession reads RADIUS login for a valid entitlement (caller already proved the restore token).
 func (s *Service) LoadSession(ctx context.Context, entitlementID uuid.UUID) (Session, error) {
 	var out Session
+	if err := customeraccess.Check(ctx, s.pool, "entitlement", entitlementID); err != nil {
+		return out, err
+	}
 	out.EntitlementID = entitlementID
 	var expires time.Time
 	var used int64

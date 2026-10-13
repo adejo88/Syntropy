@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 )
 
@@ -413,10 +414,18 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	if err := s.upsertPlatformNAS(ctx, tx, nc.radiusSecret); err != nil {
 		return "", err
 	}
-	_, _ = tx.Exec(ctx, `
-		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
-		VALUES ($1, NULL, 'device', 'router.enroll', 'router', $2, $3::jsonb)
-	`, orgID, routerID, fmt.Sprintf(`{"board":%q,"ros":%q}`, telemetryStr(req.Board), telemetryStr(req.ROMS)))
+	auditlog.RecordBestEffort(ctx, tx, auditlog.Event{
+		OrgID:         &orgID,
+		ActorType:     auditlog.ActorDevice,
+		ActorDeviceID: &routerID,
+		Action:        "router.enroll",
+		EntityType:    "router",
+		EntityID:      &routerID,
+		Metadata: map[string]any{
+			"board": telemetryStr(req.Board),
+			"ros":   telemetryStr(req.ROMS),
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
@@ -543,10 +552,17 @@ func (s *Service) reject(reason string, routerID, orgID uuid.UUID) error {
 		code = "PUBKEY_INVALID"
 	}
 	if routerID != uuid.Nil && orgID != uuid.Nil {
-		_, _ = s.pool.Exec(context.Background(), `
-			INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
-			VALUES ($1, NULL, 'device', 'router.enroll.rejected', 'router', $2, $3::jsonb)
-		`, orgID, routerID, fmt.Sprintf(`{"reason":%q}`, reason))
+		auditlog.RecordStandalone(context.Background(), s.pool, auditlog.Event{
+			OrgID:         &orgID,
+			ActorType:     auditlog.ActorDevice,
+			ActorDeviceID: &routerID,
+			Action:        "router.enroll.rejected",
+			EntityType:    "router",
+			EntityID:      &routerID,
+			Outcome:       auditlog.OutcomeDenied,
+			Reason:        "ENROLL_" + code,
+			Metadata:      map[string]any{"reason": reason},
+		})
 	}
 	return EnrollRejection{Err: ErrEnrollRejected, Reason: code}
 }

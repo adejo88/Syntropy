@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
@@ -205,6 +206,14 @@ func (h *Handler) PatchPaymentProvider(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "patch failed")
 		return
 	}
+	auditlog.RecordStandalone(r.Context(), h.svc.pool, auditlog.Event{
+		OrgID:       &c.OrgID,
+		ActorUserID: &c.UserID,
+		Action:      "payment_provider.update",
+		EntityType:  "payment_provider",
+		EntityID:    nil,
+		Metadata:    map[string]any{"provider": provider, "enabled": *req.Enabled},
+	})
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 

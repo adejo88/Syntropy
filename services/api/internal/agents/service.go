@@ -13,7 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/customeraccess"
+	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/voucherhash"
@@ -195,12 +198,15 @@ func (s *Service) LoginAgent(ctx context.Context, phone, pin string, orgID *uuid
 	return access, int(time.Until(exp2).Seconds()), m.Agent, nil
 }
 
-// WalletTopUp credits wallet.
-func (s *Service) WalletTopUp(ctx context.Context, orgID, agentID, byUser uuid.UUID, role auth.Role, amountKobo int64, idem string) (int64, error) {
+type FundingEvidence struct{ Method, Reference string }
+
+// WalletTopUp records evidenced cash/bank funding and the prepaid liability together.
+func (s *Service) WalletTopUp(ctx context.Context, orgID, agentID, byUser uuid.UUID, role auth.Role, amountKobo int64, idem string, evidence FundingEvidence) (int64, error) {
 	if !auth.CanWriteOrg(role) {
 		return 0, ErrForbidden
 	}
-	if amountKobo <= 0 || idem == "" {
+	if amountKobo <= 0 || amountKobo > 9_000_000_000_000 || len(idem) < 8 || len(idem) > 200 ||
+		(evidence.Method != "bank" && evidence.Method != "cash") || len(strings.TrimSpace(evidence.Reference)) < 3 || len(evidence.Reference) > 1000 {
 		return 0, ErrInvalidInput
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -208,19 +214,7 @@ func (s *Service) WalletTopUp(ctx context.Context, orgID, agentID, byUser uuid.U
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-
-	var existing int64
-	err = tx.QueryRow(ctx, `
-		SELECT balance_after_kobo FROM wallet_ledger
-		WHERE org_id=$1 AND agent_id=$2 AND idempotency_key=$3
-	`, orgID, agentID, idem).Scan(&existing)
-	if err == nil {
-		return existing, tx.Commit(ctx)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, err
-	}
-
+	// The agent lock serializes both first attempts and retries, before lookup.
 	var bal int64
 	err = tx.QueryRow(ctx, `SELECT wallet_balance_kobo FROM agents WHERE id=$1 AND org_id=$2 FOR UPDATE`, agentID, orgID).Scan(&bal)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -229,31 +223,32 @@ func (s *Service) WalletTopUp(ctx context.Context, orgID, agentID, byUser uuid.U
 	if err != nil {
 		return 0, err
 	}
-	newBal := bal + amountKobo
-	_, err = tx.Exec(ctx, `UPDATE agents SET wallet_balance_kobo=$2, updated_at=NOW() WHERE id=$1`, agentID, newBal)
-	if err != nil {
+	var existing int64
+	var same bool
+	err = tx.QueryRow(ctx, `SELECT balance_after_kobo,entry_type='topup' AND amount_kobo=$4 AND funding_method=$5 AND evidence_reference=$6 FROM wallet_ledger WHERE org_id=$1 AND agent_id=$2 AND idempotency_key=$3`, orgID, agentID, idem, amountKobo, evidence.Method, evidence.Reference).Scan(&existing, &same)
+	if err == nil {
+		if !same {
+			return 0, ErrConflict
+		}
+		return existing, tx.Commit(ctx)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, err
 	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO wallet_ledger (org_id, agent_id, entry_type, amount_kobo, balance_after_kobo, idempotency_key, created_by_user_id)
-		VALUES ($1,$2,'topup',$3,$4,$5,$6)
-	`, orgID, agentID, amountKobo, newBal, idem, byUser)
-	if err != nil {
-		return 0, fmt.Errorf("wallet_ledger: %w", err)
+	if bal > 9_000_000_000_000-amountKobo {
+		return 0, ErrInvalidInput
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
-		VALUES ($1,$2,'user','wallet.topup','agent',$3,jsonb_build_object('amount_kobo',$4::bigint))
-	`, orgID, byUser, agentID, amountKobo); err != nil {
-		// audit is best-effort: rollback audit failure would abort tx — do not fail money path
-		// re-open is hard; so commit money first without audit if needed.
-		// Prefer: skip audit on error by using SAVEPOINT
-		return 0, fmt.Errorf("audit_logs: %w", err)
+	bal += amountKobo
+	if _, err = tx.Exec(ctx, `UPDATE agents SET wallet_balance_kobo=$2,updated_at=now() WHERE id=$1`, agentID, bal); err != nil {
+		return 0, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit: %w", err)
+	if _, err = tx.Exec(ctx, `INSERT INTO wallet_ledger(org_id,agent_id,entry_type,amount_kobo,balance_after_kobo,idempotency_key,created_by_user_id,funding_method,evidence_reference) VALUES($1,$2,'topup',$3,$4,$5,$6,$7,$8)`, orgID, agentID, amountKobo, bal, idem, byUser, evidence.Method, evidence.Reference); err != nil {
+		return 0, err
 	}
-	return newBal, nil
+	if err = auditlog.Record(ctx, tx, auditlog.Event{OrgID: &orgID, ActorUserID: &byUser, Action: "wallet.topup", EntityType: "agent", EntityID: &agentID, Metadata: map[string]any{"amount_kobo": amountKobo, "funding_method": evidence.Method, "evidence_reference": evidence.Reference}}); err != nil {
+		return 0, err
+	}
+	return bal, tx.Commit(ctx)
 }
 
 // VoucherIssued is a one-time code returned at batch create.
@@ -322,13 +317,24 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 	}
 	unitPrice = pkgPrice
 
+	batchID = uuid.New()
 	if debitAgent && agentID != nil {
+		if _, err = tx.Exec(ctx, `SELECT id FROM agents WHERE org_id=$1 AND id=$2 FOR UPDATE`, orgID, *agentID); err != nil {
+			return uuid.Nil, nil, err
+		}
 		var existingBatch uuid.UUID
 		err = tx.QueryRow(ctx, `
 			SELECT (metadata->>'batch_id')::uuid FROM wallet_ledger
 			WHERE org_id=$1 AND agent_id=$2 AND idempotency_key=$3
 		`, orgID, *agentID, idem).Scan(&existingBatch)
 		if err == nil && existingBatch != uuid.Nil {
+			var same bool
+			if err = tx.QueryRow(ctx, `SELECT package_id=$2 AND quantity=$3 AND unit_price_kobo=$4 FROM voucher_batches WHERE id=$1`, existingBatch, packageID, qty, unitPrice).Scan(&same); err != nil {
+				return uuid.Nil, nil, err
+			}
+			if !same {
+				return uuid.Nil, nil, ErrConflict
+			}
 			if err := tx.Commit(ctx); err != nil {
 				return uuid.Nil, nil, err
 			}
@@ -355,8 +361,8 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO wallet_ledger (org_id, agent_id, entry_type, amount_kobo, balance_after_kobo, idempotency_key, metadata, created_by_user_id)
-			VALUES ($1,$2,'voucher_issue',$3,$4,$5,jsonb_build_object('qty',$6::int,'package_id',$7::text),$8)
-		`, orgID, *agentID, -total, newBal, idem, qty, packageID.String(), byUser)
+			VALUES ($1,$2,'voucher_issue',$3,$4,$5,jsonb_build_object('qty',$6::int,'package_id',$7::text,'batch_id',$9::text),$8)
+		`, orgID, *agentID, -total, newBal, idem, qty, packageID.String(), byUser, batchID.String())
 		if err != nil {
 			if strings.Contains(err.Error(), "unique") {
 				return uuid.Nil, nil, ErrConflict
@@ -367,24 +373,9 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 
 	format = NormalizeCodeFormat(format)
 	formatJSON, _ := json.Marshal(format)
-	err = tx.QueryRow(ctx, `
-		INSERT INTO voucher_batches (org_id, agent_id, package_id, quantity, unit_price_kobo, total_debit_kobo, package_snapshot, code_format)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) RETURNING id
-	`, orgID, agentID, packageID, qty, unitPrice, total, snap, formatJSON).Scan(&batchID)
-	if err != nil {
-		err = tx.QueryRow(ctx, `
-			INSERT INTO voucher_batches (org_id, agent_id, package_id, quantity, unit_price_kobo, total_debit_kobo, package_snapshot)
-			VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id
-		`, orgID, agentID, packageID, qty, unitPrice, total, snap).Scan(&batchID)
-	}
+	_, err = tx.Exec(ctx, `INSERT INTO voucher_batches(id,org_id,agent_id,package_id,quantity,unit_price_kobo,total_debit_kobo,package_snapshot,code_format) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)`, batchID, orgID, agentID, packageID, qty, unitPrice, total, snap, formatJSON)
 	if err != nil {
 		return uuid.Nil, nil, err
-	}
-	if debitAgent && agentID != nil && idem != "" {
-		_, _ = tx.Exec(ctx, `
-			UPDATE wallet_ledger SET metadata = COALESCE(metadata,'{}'::jsonb) || jsonb_build_object('batch_id', $4::text)
-			WHERE org_id=$1 AND agent_id=$2 AND idempotency_key=$3
-		`, orgID, *agentID, idem, batchID.String())
 	}
 
 	codes = make([]VoucherIssued, 0, qty)
@@ -430,6 +421,35 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 			}
 		}
 		codes = append(codes, VoucherIssued{ID: id, Code: code, CodeHint: hint, PriceKobo: unitPrice})
+	}
+	// Same transaction as the batch: either the vouchers and their audit row
+	// exist together, or neither does. Inventory appearing with no record of
+	// who created it is exactly what this row exists to prevent.
+	issueEvent := auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: byUser,
+		Action:      "voucher.batch_issue",
+		EntityType:  "voucher_batch",
+		EntityID:    &batchID,
+		Metadata: map[string]any{
+			"quantity":         qty,
+			"package_id":       packageID,
+			"package_name":     name,
+			"unit_price_kobo":  unitPrice,
+			"total_debit_kobo": total,
+			"debit_agent":      debitAgent,
+		},
+	}
+	if agentID != nil {
+		issueEvent.Metadata["agent_id"] = *agentID
+		if byUser == nil {
+			// Agent-token issuance: the agent is the actor.
+			issueEvent.ActorType = auditlog.ActorAgent
+			issueEvent.ActorAgentID = agentID
+		}
+	}
+	if err := auditlog.Record(ctx, tx, issueEvent); err != nil {
+		return uuid.Nil, nil, fmt.Errorf("audit batch_issue: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return uuid.Nil, nil, err
@@ -569,6 +589,7 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	var out RedeemResult
 	code = radiuswriter.NormalizeVoucherCode(code)
 	if code == "" || routerSlug == "" {
+		s.auditRedeemAttempt(ctx, nil, auditlog.OutcomeFailure, "VOUCHER_INVALID_INPUT", code, routerSlug, mac, nil)
 		return out, ErrInvalidInput
 	}
 	grouped := radiuswriter.GroupVoucherCode(code)
@@ -590,12 +611,17 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 		SELECT id, site_id, org_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
 	`, routerSlug).Scan(&routerID, &siteID, &orgID)
 	if errors.Is(err, pgx.ErrNoRows) {
+		s.auditRedeemAttempt(ctx, nil, auditlog.OutcomeFailure, "ROUTER_NOT_FOUND", code, routerSlug, mac, nil)
 		return out, ErrNotFound
 	}
 	if err != nil {
 		return out, err
 	}
 
+	owner, err := customeraccess.Owner(ctx, orgID)
+	if err != nil {
+		return out, err
+	}
 	keyed, err := s.hashCode(orgID, code)
 	if err != nil {
 		return out, err
@@ -615,6 +641,7 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 		FOR UPDATE
 	`, orgID, keyed, voucherhash.LegacyHash(code)).Scan(&vID, &status, &snap, &price, &keyedHash)
 	if errors.Is(err, pgx.ErrNoRows) {
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeFailure, "VOUCHER_NOT_FOUND", code, routerSlug, mac, nil)
 		return out, ErrNotFound
 	}
 	if err != nil {
@@ -635,7 +662,7 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	if status != "unused" {
 		return s.resumeRedeemed(ctx, tx, vID, orgID, grouped, routerSlug, mac)
 	}
-	if resumed, ok, err := s.resumeMatchingGrant(ctx, tx, vID, orgID, routerID, grouped, mac); err != nil {
+	if resumed, ok, err := s.resumeMatchingGrant(ctx, tx, vID, orgID, routerID, grouped, mac, routerSlug); err != nil {
 		return out, err
 	} else if ok {
 		return resumed, nil
@@ -667,16 +694,20 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	if encoded, e := json.Marshal(m); e == nil {
 		snap = encoded
 	}
+	owner, err = customeraccounts.PurchaseOwner(ctx, tx, orgID)
+	if err != nil {
+		return out, err
+	}
 	out.EntitlementID = uuid.New()
 	login := radiuswriter.LoginUsername(svcType, "", grouped, out.EntitlementID)
 	out.Username = login
 	err = tx.QueryRow(ctx, `
 		INSERT INTO entitlements (
 			id, org_id, router_id, site_id, service_type, source, source_id, package_snapshot,
-			starts_at, expires_at, bytes_limit, status, radius_username
-		) VALUES ($1,$2,$3,$4,$5,'voucher',$6,$7,$8,$9,$10,'pending_fulfillment',$11)
+			starts_at, expires_at, bytes_limit, status, radius_username, customer_account_id
+		) VALUES ($1,$2,$3,$4,$5,'voucher',$6,$7,$8,$9,$10,'pending_fulfillment',$11,$12)
 		RETURNING id
-	`, out.EntitlementID, orgID, routerID, siteID, svcType, vID, snap, now, exp, bytesLimit, login).Scan(&out.EntitlementID)
+	`, out.EntitlementID, orgID, routerID, siteID, svcType, vID, snap, now, exp, bytesLimit, login, owner).Scan(&out.EntitlementID)
 	if err != nil {
 		return out, err
 	}
@@ -716,7 +747,10 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	if err != nil {
 		return out, err
 	}
-	auditRedeem(ctx, tx, orgID, vID, out.EntitlementID, routerSlug, mac)
+	if err = customeraccounts.RecordAction(ctx, tx, "voucher_redeem", "entitlement", out.EntitlementID); err != nil {
+		return out, err
+	}
+	auditRedeem(ctx, tx, orgID, vID, out.EntitlementID, routerSlug, mac, nil)
 	if err := tx.Commit(ctx); err != nil {
 		return out, err
 	}
@@ -734,12 +768,13 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	return out, nil
 }
 
-// auditRedeem records the voucher.redeem audit row inside the redeem
+// auditRedeem records a voucher.redeem audit row inside the redeem
 // transaction on its own savepoint. Best effort by construction: a guest
 // redemption has no console actor, and losing the log line must never fail
 // the redeem, so any error rolls back only the savepoint and redemption
-// proceeds unaudited.
-func auditRedeem(ctx context.Context, tx pgx.Tx, orgID, voucherID, entitlementID uuid.UUID, routerSlug, mac string) {
+// proceeds unaudited. extra merges into the metadata (resume paths mark
+// themselves with resumed=true).
+func auditRedeem(ctx context.Context, tx pgx.Tx, orgID, voucherID, entitlementID uuid.UUID, routerSlug, mac string, extra map[string]any) {
 	auditTx, err := tx.Begin(ctx)
 	if err != nil {
 		return
@@ -748,21 +783,59 @@ func auditRedeem(ctx context.Context, tx pgx.Tx, orgID, voucherID, entitlementID
 	_ = auditTx.QueryRow(ctx, `
 		SELECT COALESCE(redemptions_used, 0) FROM vouchers WHERE id = $1
 	`, voucherID).Scan(&used)
-	_, err = auditTx.Exec(ctx, `
-		INSERT INTO audit_logs (org_id, actor_type, action, entity_type, entity_id, metadata)
-		VALUES ($1, 'system', 'voucher.redeem', 'voucher', $2, jsonb_build_object(
-			'router_slug', $3,
-			'mac_address', $4,
-			'redemptions_used', $5,
-			'entitlement_id', $6
-		))
-	`, orgID, voucherID, routerSlug, maskMAC(mac), used, entitlementID)
+	meta := map[string]any{
+		"router_slug":    routerSlug,
+		"mac_address":    maskMAC(mac),
+		"entitlement_id": entitlementID,
+	}
+	if used > 0 {
+		meta["redemptions_used"] = used
+	}
+	for k, v := range extra {
+		meta[k] = v
+	}
+	err = auditlog.Record(ctx, auditTx, auditlog.Event{
+		OrgID:      &orgID,
+		ActorType:  auditlog.ActorDevice,
+		Action:     "voucher.redeem",
+		EntityType: "voucher",
+		EntityID:   &voucherID,
+		Metadata:   meta,
+	})
 	if err == nil {
 		err = auditTx.Commit(ctx) // RELEASE SAVEPOINT
 	}
 	if err != nil {
 		_ = auditTx.Rollback(ctx) // ROLLBACK TO SAVEPOINT
 	}
+}
+
+// auditRedeemAttempt records a failed or denied voucher.redeem attempt
+// outside any transaction, so the evidence survives the rolled-back redeem
+// (PCI DSS 10.2.1.4). orgID is nil when the attempt never resolved to an org
+// — bad input or an unknown router slug — leaving a platform-scope row.
+func (s *Service) auditRedeemAttempt(ctx context.Context, orgID *uuid.UUID, outcome, reason, rawCode, routerSlug, mac string, voucherID *uuid.UUID) {
+	grouped := radiuswriter.GroupVoucherCode(radiuswriter.NormalizeVoucherCode(rawCode))
+	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
+		OrgID:      orgID,
+		ActorType:  auditlog.ActorDevice,
+		Action:     "voucher.redeem",
+		EntityType: "voucher",
+		EntityID:   voucherID,
+		Outcome:    outcome,
+		Reason:     reason,
+		Metadata: map[string]any{
+			"code_hint":   CodeHint(grouped),
+			"router_slug": routerSlug,
+			"mac_address": maskMAC(mac),
+		},
+	})
+}
+
+// recordAudit writes an audit event outside any transaction for handlers in
+// this package (throttle denials, agent logins).
+func (s *Service) recordAudit(ctx context.Context, e auditlog.Event) {
+	auditlog.RecordStandalone(ctx, s.pool, e)
 }
 
 // maskMAC keeps the OUI prefix for support correlation; the full address
@@ -780,7 +853,7 @@ func maskMAC(mac string) string {
 
 // resumeMatchingGrant returns an existing grant for this voucher on this router
 // when the same device is reconnecting, without consuming another redemption.
-func (s *Service) resumeMatchingGrant(ctx context.Context, tx pgx.Tx, voucherID, orgID, routerID uuid.UUID, grouped, mac string) (RedeemResult, bool, error) {
+func (s *Service) resumeMatchingGrant(ctx context.Context, tx pgx.Tx, voucherID, orgID, routerID uuid.UUID, grouped, mac, routerSlug string) (RedeemResult, bool, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT e.id, e.status, e.expires_at, e.bytes_used, e.bytes_limit,
 		       COALESCE(sb.mac_address::text, ''), COALESCE(sb.radius_username, '')
@@ -831,6 +904,9 @@ func (s *Service) resumeMatchingGrant(ctx context.Context, tx pgx.Tx, voucherID,
 	if !ok {
 		return RedeemResult{}, false, nil
 	}
+	if err := customeraccess.Check(ctx, tx, "entitlement", id); err != nil {
+		return RedeemResult{}, false, err
+	}
 	hit := byID[id]
 	out := RedeemResult{EntitlementID: id, Restored: true}
 	if hit.username != "" {
@@ -846,6 +922,7 @@ func (s *Service) resumeMatchingGrant(ctx context.Context, tx pgx.Tx, voucherID,
 	`, out.Username).Scan(&storedPw)
 	out.Password = storedPw
 	out.Ready = storedPw != ""
+	auditRedeem(ctx, tx, orgID, voucherID, id, routerSlug, mac, map[string]any{"resumed": true})
 	if err := tx.Commit(ctx); err != nil {
 		return RedeemResult{}, false, err
 	}
@@ -918,26 +995,33 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		FOR UPDATE OF e
 	`, voucherID, orgID).Scan(&entID, &status, &source, &expires, &used, &limit, &entRouter, &username, &boundMAC)
 	if errors.Is(err, pgx.ErrNoRows) {
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeFailure, "VOUCHER_ALREADY_USED", grouped, routerSlug, mac, &voucherID)
 		return out, ErrVoucherUsed
 	}
 	if err != nil {
 		return out, err
 	}
 
+	if err := customeraccess.Check(ctx, tx, "entitlement", entID); err != nil {
+		return out, err
+	}
 	var routerID, rOrg uuid.UUID
 	err = tx.QueryRow(ctx, `
 		SELECT id, org_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
 	`, routerSlug).Scan(&routerID, &rOrg)
 	if errors.Is(err, pgx.ErrNoRows) {
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeFailure, "ROUTER_NOT_FOUND", grouped, routerSlug, mac, &voucherID)
 		return out, ErrNotFound
 	}
 	if err != nil {
 		return out, err
 	}
 	if rOrg != orgID {
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_WRONG_ROUTER", grouped, routerSlug, mac, &voucherID)
 		return out, ErrForbidden
 	}
 	if entRouter == nil || *entRouter != routerID {
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_WRONG_ROUTER", grouped, routerSlug, mac, &voucherID)
 		return out, ErrForbidden
 	}
 
@@ -946,6 +1030,7 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		BytesUsed: used, BytesLimit: limit, RouterID: routerID.String(),
 	}
 	if !SessionStillValid(snap, time.Now().UTC()) {
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeFailure, "VOUCHER_SESSION_EXPIRED", grouped, routerSlug, mac, &voucherID)
 		return out, ErrSessionExpired
 	}
 
@@ -960,6 +1045,7 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		bound = *boundMAC
 	}
 	if !MACBindingAllowsResume(bound, mac) {
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_MAC_NOT_BOUND", grouped, routerSlug, mac, &voucherID)
 		return out, ErrForbidden
 	}
 
@@ -975,6 +1061,7 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 	`, out.Username).Scan(&storedPw)
 	out.Password = storedPw
 	out.Ready = storedPw != ""
+	auditRedeem(ctx, tx, orgID, voucherID, entID, routerSlug, mac, map[string]any{"resumed": true})
 	if err := tx.Commit(ctx); err != nil {
 		return out, err
 	}
@@ -1089,6 +1176,23 @@ func (s *Service) InsertPaidVoucher(ctx context.Context, tx pgx.Tx, orgID, packa
 		nullBytes(env.Ciphertext), nullBytes(env.DEKWrapped), nullStr(env.KeyID), nullInt(env.KeyVersion),
 	).Scan(&id)
 	if err != nil {
+		return VoucherIssued{}, uuid.Nil, err
+	}
+	// Inside the caller's payment transaction: the paid voucher and its audit
+	// row commit together, so fulfilment can never mint inventory unrecorded.
+	if err := auditlog.Record(ctx, tx, auditlog.Event{
+		OrgID:      &orgID,
+		ActorType:  auditlog.ActorSystem,
+		Action:     "voucher.paid_create",
+		EntityType: "voucher",
+		EntityID:   &id,
+		Metadata: map[string]any{
+			"package_id": packageID,
+			"price_kobo": price,
+			"batch_id":   batchID,
+			"code_hint":  hint,
+		},
+	}); err != nil {
 		return VoucherIssued{}, uuid.Nil, err
 	}
 	return VoucherIssued{ID: id, Code: grouped, CodeHint: hint, PriceKobo: price}, batchID, nil

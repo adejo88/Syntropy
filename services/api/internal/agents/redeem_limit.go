@@ -45,18 +45,19 @@ func redeemIPKey(r *http.Request) string {
 }
 
 // redeemBlocked answers 429 and reports true when either layer is closed.
-// Checked before the code is looked up so a throttled attacker costs no queries.
-func redeemBlocked(w http.ResponseWriter, r *http.Request, codeKey string) bool {
+// Checked before the code is looked up so a throttled attacker costs no
+// queries. The returned reason is the audit reason code for the denial.
+func redeemBlocked(w http.ResponseWriter, r *http.Request, codeKey string) (blocked bool, reason string) {
 	if d := redeemCodeBackoff.RetryAfter(codeKey); d > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(d.Round(time.Second).Seconds())))
 		httpx.WriteError(w, http.StatusTooManyRequests, "REDEEM_THROTTLED", redeemThrottledMsg)
-		return true
+		return true, "VOUCHER_THROTTLED_CODE"
 	}
 	if redeemIPFailures.Locked(redeemIPKey(r)) {
 		httpx.WriteError(w, http.StatusTooManyRequests, "REDEEM_THROTTLED", "Too many attempts from here. Wait a few minutes.")
-		return true
+		return true, "VOUCHER_THROTTLED_IP"
 	}
-	return false
+	return false, ""
 }
 
 // redeemFailed counts an authentication failure. Only wrong/foreign codes are

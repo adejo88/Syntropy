@@ -55,13 +55,16 @@ type InitResponse struct {
 
 // VerifyResponse is a successful GET /transaction/verify/:reference.
 type VerifyResponse struct {
-	Paid      bool
-	Amount    int64
-	Channel   string
-	ID        int64
-	Reference string
-	Status    string
-	Raw       []byte
+	Currency    string
+	Environment string
+	PaidAt      time.Time
+	Paid        bool
+	Amount      int64
+	Channel     string
+	ID          int64
+	Reference   string
+	Status      string
+	Raw         []byte
 }
 
 // Initialize creates a checkout session using tenant secret key.
@@ -160,11 +163,14 @@ func (c *Client) Verify(ctx context.Context, secretKey, reference string) (Verif
 	var parsed struct {
 		Status bool `json:"status"`
 		Data   struct {
-			Status    string `json:"status"`
-			Amount    int64  `json:"amount"`
-			Channel   string `json:"channel"`
-			ID        int64  `json:"id"`
-			Reference string `json:"reference"`
+			Status    string    `json:"status"`
+			Currency  string    `json:"currency"`
+			Domain    string    `json:"domain"`
+			PaidAt    time.Time `json:"paid_at"`
+			Amount    int64     `json:"amount"`
+			Channel   string    `json:"channel"`
+			ID        int64     `json:"id"`
+			Reference string    `json:"reference"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -174,7 +180,8 @@ func (c *Client) Verify(ctx context.Context, secretKey, reference string) (Verif
 		return VerifyResponse{Raw: raw, Reference: reference}, nil
 	}
 	return VerifyResponse{
-		Paid:      strings.EqualFold(parsed.Data.Status, "success"),
+		Paid:     strings.EqualFold(parsed.Data.Status, "success"),
+		Currency: parsed.Data.Currency, Environment: parsed.Data.Domain, PaidAt: parsed.Data.PaidAt,
 		Amount:    parsed.Data.Amount,
 		Channel:   parsed.Data.Channel,
 		ID:        parsed.Data.ID,

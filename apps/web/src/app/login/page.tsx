@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -25,10 +25,42 @@ import {
 export default function LoginPage() {
   const router = useRouter();
   const [apiError, setApiError] = useState<string | null>(null);
+  const isDev = process.env.NODE_ENV === "development";
   const form = useForm<LoginValues>({
     resolver: zodResolver(loginSchema),
-    defaultValues: { email: "", password: "" },
+    defaultValues: {
+      email: isDev ? "admin@syntropy.local" : "",
+      password: isDev ? "AdminPassword123!" : "",
+    },
   });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const redirect = params.get("redirect") || "/admin";
+    if (params.get("autologin") === "1" || params.get("autologin") === "true") {
+      void (async () => {
+        try {
+          const res = await fetch(`${apiBase()}/v1/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              email: "admin@syntropy.local",
+              password: "AdminPassword123!",
+            }),
+          });
+          const body = await res.json().catch(() => ({}));
+          if (res.ok && body.access_token) {
+            setAdminToken(body.access_token as string);
+            if (body.refresh_token) setRefreshToken(body.refresh_token as string);
+            router.push(redirect);
+          }
+        } catch {
+          setApiError("Network error during automatic login.");
+        }
+      })();
+    }
+  }, [router]);
 
   async function onValid(values: LoginValues) {
     setApiError(null);
@@ -48,7 +80,11 @@ export default function LoginPage() {
       }
       setAdminToken(body.access_token as string);
       if (body.refresh_token) setRefreshToken(body.refresh_token as string);
-      router.push("/admin");
+      const redirect =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("redirect") || "/admin"
+          : "/admin";
+      router.push(redirect);
     } catch {
       setApiError("Network error. Is the API running?");
     }

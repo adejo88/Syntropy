@@ -82,8 +82,7 @@ func NairaString(kobo int64) string {
 	if kobo < 0 {
 		kobo = 0
 	}
-	naira := float64(kobo) / 100.0
-	return fmt.Sprintf("%.2f", naira)
+	return fmt.Sprintf("%d.%02d", kobo/100, kobo%100)
 }
 
 // Initialize implements gateway.Gateway.
@@ -189,6 +188,9 @@ func (c *Client) Verify(ctx context.Context, creds gateway.Credentials, provider
 	var out struct {
 		ResponseBody struct {
 			PaymentStatus        string          `json:"paymentStatus"`
+			CurrencyCode         string          `json:"currencyCode"`
+			Currency             string          `json:"currency"`
+			PaidOn               string          `json:"paidOn"`
 			AmountPaid           json.RawMessage `json:"amountPaid"`
 			PaymentMethod        string          `json:"paymentMethod"`
 			TransactionReference string          `json:"transactionReference"`
@@ -198,13 +200,19 @@ func (c *Client) Verify(ctx context.Context, creds gateway.Credentials, provider
 	if err := json.Unmarshal(body, &out); err != nil {
 		return gateway.VerifyResult{}, err
 	}
-	paid := strings.EqualFold(out.ResponseBody.PaymentStatus, "PAID")
+	paid := strings.EqualFold(out.ResponseBody.PaymentStatus, "PAID") || strings.EqualFold(out.ResponseBody.PaymentStatus, "OVERPAID")
 	amt, err := ParseNairaToKobo(out.ResponseBody.AmountPaid)
-	if err != nil && paid {
+	if err != nil && (paid || strings.EqualFold(out.ResponseBody.PaymentStatus, "PARTIALLY_PAID")) {
 		return gateway.VerifyResult{}, err
 	}
+	paidAt, _ := time.Parse(time.RFC3339Nano, out.ResponseBody.PaidOn)
+	if paidAt.IsZero() {
+		paidAt, _ = time.Parse("2006-01-02T15:04:05.999-0700", out.ResponseBody.PaidOn)
+	}
 	return gateway.VerifyResult{
-		Paid:              paid,
+		Paid:     paid,
+		PaidAt:   paidAt,
+		Currency: firstNonEmpty(out.ResponseBody.CurrencyCode, out.ResponseBody.Currency), Environment: creds.Environment, Status: out.ResponseBody.PaymentStatus,
 		AmountKobo:        amt,
 		Channel:           strings.ToLower(out.ResponseBody.PaymentMethod),
 		ProviderTxID:      out.ResponseBody.TransactionReference,
@@ -231,6 +239,9 @@ func (c *Client) ParseWebhook(ctx context.Context, creds gateway.Credentials, he
 		EventType string `json:"eventType"`
 		EventData struct {
 			PaymentStatus        string          `json:"paymentStatus"`
+			CurrencyCode         string          `json:"currencyCode"`
+			Currency             string          `json:"currency"`
+			PaidOn               string          `json:"paidOn"`
 			AmountPaid           json.RawMessage `json:"amountPaid"`
 			PaymentMethod        string          `json:"paymentMethod"`
 			TransactionReference string          `json:"transactionReference"`

@@ -32,12 +32,15 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
     super.dispose();
   }
 
-  void _confirmVoid(BuildContext context, ExpenseRecord expense) {
+  Future<void> _confirmVoid(BuildContext context, ExpenseRecord expense) async {
+    final reasonController = TextEditingController();
+    final reasonForm = GlobalKey<FormState>();
     final l10n = AppLocalizations.of(context)!;
     final colors = pulseColorsOf(context);
 
-    showModalBottomSheet<void>(
+    await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: colors.surfaceCard,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
@@ -71,9 +74,17 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  'Are you sure you want to void "${expense.title}" (-${formatNaira(expense.amountKobo)})? This will exclude it from P&L financial calculations.',
+                  'Reverse "${expense.title}" (${formatNaira(expense.amountKobo)})? The original remains in the journal and a correction is posted today.',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.mutedForeground),
                 ),
+                const SizedBox(height: 12),
+                Form(key: reasonForm, child: TextFormField(
+                  key: const Key('expense_reversal_reason'),
+                  controller: reasonController,
+                  decoration: const InputDecoration(labelText: 'Reason for reversal'),
+                  maxLength: 1000,
+                  validator: (value) => value == null || value.trim().length < 5 ? 'Enter a reason (at least 5 characters)' : null,
+                )),
                 const SizedBox(height: 20),
                 Row(
                   children: [
@@ -91,10 +102,12 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                           foregroundColor: Colors.white,
                         ),
                         onPressed: () async {
+                          if (!reasonForm.currentState!.validate()) return;
+                          final reason = reasonController.text.trim();
                           Navigator.of(sheetContext).pop();
                           await HapticFeedback.heavyImpact();
                           try {
-                            await ref.read(operateRepositoryProvider).voidExpense(expense.id);
+                            await ref.read(operateRepositoryProvider).voidExpense(expense.id, reason: reason);
                             ref.invalidate(expensesProvider);
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
@@ -126,6 +139,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
         );
       },
     );
+    reasonController.dispose();
   }
 
   void _showExpenseDetails(BuildContext context, ExpenseRecord expense, bool canOperate) {
@@ -213,7 +227,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                   ),
                 ],
 
-                if (canOperate) ...[
+                if (canOperate && expense.voidedAt == null) ...[
                   const SizedBox(height: 24),
                   SizedBox(
                     width: double.infinity,
@@ -372,7 +386,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Operational costs deducted from gross revenue for net P&L.',
+                    'Operational costs deducted from earned revenue for net P&L.',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: colors.silver,
                           fontSize: 12,

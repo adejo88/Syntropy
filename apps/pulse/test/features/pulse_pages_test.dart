@@ -231,6 +231,8 @@ class FakeOperate implements OperateRepository {
     required String title,
     required int amountKobo,
     required String expenseDate,
+    required String evidenceReference,
+    required String idempotencyKey,
     String? notes,
   }) async {
     createExpenseCalls++;
@@ -249,7 +251,7 @@ class FakeOperate implements OperateRepository {
   }
 
   @override
-  Future<void> voidExpense(String id) async {
+  Future<void> voidExpense(String id, {required String reason}) async {
     fakeExpenses.removeWhere((e) => e.id == id);
   }
 }
@@ -646,7 +648,8 @@ void main() {
 
     // Fill form
     await tester.enterText(find.byKey(const Key('expense_title')), 'Generator Diesel 50L');
-    await tester.enterText(find.byKey(const Key('expense_amount')), '65000');
+    await tester.enterText(find.byKey(const Key('expense_amount')), '65000.29');
+    await tester.enterText(find.byKey(const Key('expense_evidence')), 'Receipt #44021');
     await tester.enterText(find.byKey(const Key('expense_notes')), 'Receipt #44021');
 
     // Tap save expense button
@@ -657,7 +660,7 @@ void main() {
     // Verify createExpense was called with correct payload
     expect(operate.createExpenseCalls, 1);
     expect(operate.lastCreatedExpense?.title, 'Generator Diesel 50L');
-    expect(operate.lastCreatedExpense?.amountKobo, 6500000);
+    expect(operate.lastCreatedExpense?.amountKobo, 6500029);
     expect(operate.lastCreatedExpense?.notes, 'Receipt #44021');
 
     // Returned to ExpensesPage and new expense is visible

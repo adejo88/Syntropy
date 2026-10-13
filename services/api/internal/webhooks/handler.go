@@ -1,6 +1,7 @@
 package webhooks
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/metrics"
@@ -54,6 +56,28 @@ func (h *Handler) Provider(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// auditWebhook records a payment-webhook receipt. Signature failures and
+// unknown path tokens are the invalid-access attempts of the money path
+// (PCI DSS 10.2.1.4); orgID is nil when the token resolved to no org.
+func (h *Handler) auditWebhook(ctx context.Context, orgID *uuid.UUID, provider, event, reference, outcome, reason string) {
+	meta := map[string]any{"provider": provider}
+	if event != "" {
+		meta["event"] = event
+	}
+	if reference != "" {
+		meta["reference"] = reference
+	}
+	auditlog.RecordStandalone(ctx, h.pool, auditlog.Event{
+		OrgID:      orgID,
+		ActorType:  auditlog.ActorSystem,
+		Action:     "payment.webhook",
+		EntityType: "payment",
+		Outcome:    outcome,
+		Reason:     reason,
+		Metadata:   meta,
+	})
+}
+
 func (h *Handler) handleProvider(w http.ResponseWriter, r *http.Request, provider, pathToken string) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
@@ -71,6 +95,7 @@ func (h *Handler) handleProvider(w http.ResponseWriter, r *http.Request, provide
 		}
 	}
 	if err != nil || orgID == uuid.Nil {
+		h.auditWebhook(r.Context(), nil, provider, "", "", auditlog.OutcomeDenied, "WEBHOOK_TOKEN_UNKNOWN")
 		httpx.WriteError(w, http.StatusNotFound, "WEBHOOK_NOT_FOUND", "unknown path token")
 		return
 	}
@@ -92,9 +117,12 @@ func (h *Handler) handleProvider(w http.ResponseWriter, r *http.Request, provide
 		}
 		evt, err := gw.ParseWebhook(r.Context(), creds, r.Header, body)
 		if err != nil {
+			h.auditWebhook(r.Context(), &orgID, provider, "", "", auditlog.OutcomeDenied, "WEBHOOK_SIGNATURE_INVALID")
 			httpx.WriteError(w, http.StatusUnauthorized, "WEBHOOK_HMAC_INVALID", "invalid signature")
 			return
 		}
+		evt.AccountID = creds.AccountID
+		evt.Environment = creds.Environment
 		switch evt.Kind {
 		case "paid":
 			// ACK-fast: persist + outbox. Worker verifies with the provider API.
@@ -106,15 +134,18 @@ func (h *Handler) handleProvider(w http.ResponseWriter, r *http.Request, provide
 				Channel:      evt.Channel,
 				Raw:          body,
 			}); err != nil {
+				h.auditWebhook(r.Context(), &orgID, provider, evt.Kind, evt.ProviderReference, auditlog.OutcomeFailure, "PAYMENT_ENQUEUE_FAILED")
 				httpx.WriteError(w, http.StatusInternalServerError, "PAY_FULFILL_FAILED", "enqueue failed")
 				return
 			}
 		case "refund", "dispute":
-			if err := h.pay.RevokeByReference(r.Context(), orgID, evt.ProviderReference, evt.Kind); err != nil && err != payments.ErrNotFound {
+			if err := h.pay.AcceptAdjustment(r.Context(), orgID, provider, evt); err != nil && err != payments.ErrNotFound {
+				h.auditWebhook(r.Context(), &orgID, provider, evt.Kind, evt.ProviderReference, auditlog.OutcomeFailure, "PAYMENT_ADJUSTMENT_INBOX_FAILED")
 				httpx.WriteError(w, http.StatusInternalServerError, "PAY_REVOKE_FAILED", "revoke failed")
 				return
 			}
 		}
+		h.auditWebhook(r.Context(), &orgID, provider, evt.Kind, evt.ProviderReference, auditlog.OutcomeSuccess, "")
 		metrics.IncWebhookAck()
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		return
@@ -132,6 +163,7 @@ func (h *Handler) handleProvider(w http.ResponseWriter, r *http.Request, provide
 	}
 	sig := r.Header.Get("x-paystack-signature")
 	if !paystack.VerifyHMAC(secret, body, sig) {
+		h.auditWebhook(r.Context(), &orgID, provider, "", "", auditlog.OutcomeDenied, "WEBHOOK_SIGNATURE_INVALID")
 		httpx.WriteError(w, http.StatusUnauthorized, "WEBHOOK_HMAC_INVALID", "invalid signature")
 		return
 	}
@@ -160,16 +192,24 @@ func (h *Handler) handleProvider(w http.ResponseWriter, r *http.Request, provide
 				Channel:      evt.Data.Channel,
 				Raw:          body,
 			}); err != nil {
+				h.auditWebhook(r.Context(), &orgID, provider, evt.Event, evt.Data.Reference, auditlog.OutcomeFailure, "PAYMENT_ENQUEUE_FAILED")
 				httpx.WriteError(w, http.StatusInternalServerError, "PAY_FULFILL_FAILED", "enqueue failed")
 				return
 			}
 		}
-	case "charge.refunded", "refund.processed", "charge.dispute.create", "charge.dispute.remind":
-		if err := h.pay.RevokeByReference(r.Context(), orgID, evt.Data.Reference, evt.Event); err != nil && err != payments.ErrNotFound {
-			httpx.WriteError(w, http.StatusInternalServerError, "PAY_REVOKE_FAILED", "revoke failed")
+	case "refund.processed", "refund.pending", "refund.processing", "refund.failed", "charge.dispute.create", "charge.dispute.remind", "charge.dispute.resolve":
+		normalized, e := paystack.NewAdapter(paystack.NewClient(false)).ParseWebhook(r.Context(), gateway.Credentials{SecretKey: secret}, r.Header, body)
+		if e != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "WEBHOOK_INVALID", "invalid adjustment")
 			return
 		}
+		if e = h.pay.AcceptAdjustment(r.Context(), orgID, provider, normalized); e != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "PAY_REVOKE_FAILED", "persist adjustment failed")
+			return
+		}
+
 	}
+	h.auditWebhook(r.Context(), &orgID, provider, evt.Event, evt.Data.Reference, auditlog.OutcomeSuccess, "")
 	metrics.IncWebhookAck()
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -211,6 +251,13 @@ func (h *Handler) Telegram(w http.ResponseWriter, r *http.Request) {
 		reply["result"] = "ok"
 		reply["note"] = "lab stub — wire metrics in later PR"
 	}
+	auditlog.RecordStandalone(r.Context(), h.pool, auditlog.Event{
+		OrgID:      &orgID,
+		ActorType:  auditlog.ActorSystem,
+		Action:     "comms.telegram_webhook",
+		EntityType: "comms",
+		Metadata:   map[string]any{"command": cmd},
+	})
 	httpx.WriteJSON(w, http.StatusOK, reply)
 }
 

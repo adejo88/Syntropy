@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:syntropy_pulse/app/providers.dart';
 import 'package:syntropy_pulse/app/theme.dart';
+import 'package:syntropy_pulse/app/brand_logo.dart';
 import 'package:syntropy_pulse/features/session/application/session_controller.dart';
 import 'package:syntropy_pulse/features/session/application/session_state.dart';
 import 'package:syntropy_pulse/l10n/app_localizations.dart';
@@ -54,6 +55,11 @@ class _SignInPageState extends ConsumerState<SignInPage> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
           children: [
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: SyntropyPulseIcon(size: 44),
+            ),
+            const SizedBox(height: 16),
             Text(l10n.appTitle, style: Theme.of(context).textTheme.headlineMedium),
             const SizedBox(height: 8),
             Text('Site health, today’s revenue, and the access a customer is waiting for.', style: Theme.of(context).textTheme.bodyMedium),

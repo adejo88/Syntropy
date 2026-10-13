@@ -1,24 +1,22 @@
 package reports
 
-import "testing"
+import (
+	"encoding/json"
+	"github.com/salanium/syntropy/services/api/internal/accounting"
+	"testing"
+)
 
-func TestPnLJSONFields(t *testing.T) {
-	// Structural guard: UI expects these keys for voucher + agent revenue.
-	p := PnL{
-		RevenueKobo:         3000,
-		GatewayRevenueKobo:  1000,
-		AgentTopupKobo:      1000,
-		VoucherRedeemedKobo: 1000,
-		ExpensesKobo:        500,
-		ProfitKobo:          2500,
-		PnlKobo:             2500,
-		Currency:            "NGN",
-		RevenuePolicy:       "gateway_on_paid + agent_topup_on_cash + owner_voucher_on_redeem",
+func TestPnLCompatibilityUsesEarnedRevenue(t *testing.T) {
+	p := PnL{RevenueKobo: 6000, CollectionsKobo: 10000, AgentTopupKobo: 5000, ExpensesKobo: 1000, FeesKobo: 100, ProfitKobo: 4900, PnlKobo: 4900, Currency: "NGN", RevenuePolicy: accounting.Policy}
+	b, e := json.Marshal(p)
+	if e != nil {
+		t.Fatal(e)
 	}
-	if p.RevenueKobo != p.GatewayRevenueKobo+p.AgentTopupKobo+p.VoucherRedeemedKobo {
-		t.Fatal("revenue should equal gateway + topup + owner voucher redeem")
+	var fields map[string]any
+	if e = json.Unmarshal(b, &fields); e != nil {
+		t.Fatal(e)
 	}
-	if p.PnlKobo != p.RevenueKobo-p.ExpensesKobo {
-		t.Fatal("pnl mismatch")
+	if fields["revenue_policy"] != accounting.Policy || fields["pnl_kobo"] != fields["profit_kobo"] || fields["collections_kobo"] != float64(10000) {
+		t.Fatalf("invalid report contract %s", b)
 	}
 }

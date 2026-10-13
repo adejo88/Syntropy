@@ -29,8 +29,8 @@ func RunMigrations(databaseURL string, migrationsFS embed.FS, dir string) error 
 		return fmt.Errorf("migrate up: %w", err)
 	}
 
-	// Post-migration hook: guarantee syntropy_app has full CRUD on all tables and sequences,
-	// and that future tables automatically inherit default privileges.
+	// Keep ordinary application grants synchronized without undoing the
+	// explicit financial and audit privilege restrictions in migrations.
 	if err := syncAppPermissions(databaseURL); err != nil {
 		return fmt.Errorf("sync app permissions: %w", err)
 	}
@@ -50,9 +50,16 @@ func syncAppPermissions(databaseURL string) error {
 
 	_, err = db.ExecContext(ctx, `
 		DO $$
+        DECLARE t record;
 		BEGIN
 			IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'syntropy_app') THEN
-				GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO syntropy_app;
+				FOR t IN SELECT tablename FROM pg_tables WHERE schemaname='public'
+                  AND tablename NOT LIKE 'finance\_%' ESCAPE '\'
+                  AND tablename NOT LIKE 'audit\_%' ESCAPE '\'
+                  AND tablename NOT IN ('payments','wallet_ledger','customer_wallet_txns','webhook_events')
+                LOOP
+                  EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.%I TO syntropy_app',t.tablename);
+                END LOOP;
 				GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO syntropy_app;
 				ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO syntropy_app;
 				ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO syntropy_app;

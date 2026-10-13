@@ -51,7 +51,7 @@ export function ResumeSession({
   }
 
   return (
-    <div className="border border-border bg-card p-4 shadow-xs">
+    <div className="rounded-none border border-border/80 bg-card/60 p-4">
       <button
         type="button"
         className="flex w-full items-center gap-2 text-left text-sm font-semibold text-foreground hover:text-foreground/80 transition-colors"
@@ -65,12 +65,12 @@ export function ResumeSession({
       </p>
       {open ? (
         <div className="mt-3 space-y-2">
-          <Label htmlFor="restore-token" className="text-xs font-bold uppercase tracking-wider text-foreground">
+          <Label htmlFor="restore-token" className="text-xs font-medium text-foreground">
             Restore code
           </Label>
           <Input
             id="restore-token"
-            className="font-mono text-foreground"
+            className="rounded-none bg-background/80 border border-border/40 font-mono text-foreground"
             value={token}
             onChange={(e) => setToken(e.target.value)}
             placeholder="Paste restore code"
@@ -83,7 +83,7 @@ export function ResumeSession({
             size="sm"
             disabled={busy || token.trim().length < 8}
             onClick={() => void submit()}
-            className="rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest"
+            className="h-10 rounded-none bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
           >
             {busy ? <Loader2 className="size-4 animate-spin" /> : <KeyRound className="size-4" />}
             <span>Resume session</span>

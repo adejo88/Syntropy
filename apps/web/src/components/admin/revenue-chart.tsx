@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/toggle-group";
 
 const chartConfig = {
-  amount: { label: "Revenue", color: "var(--primary)" },
+  amount: { label: "Earned revenue", color: "var(--primary)" },
 } satisfies ChartConfig;
 
 function isoDate(d: Date): string {
@@ -95,7 +95,7 @@ export function RevenueChart({ token }: { token: string }) {
   return (
     <Card className="@container/card">
       <CardHeader>
-        <CardTitle className="normal-case tracking-tight">Revenue</CardTitle>
+        <CardTitle className="normal-case tracking-tight">Earned revenue</CardTitle>
         <CardDescription>
           {error
             ? error
@@ -150,7 +150,7 @@ export function RevenueChart({ token }: { token: string }) {
       <CardContent className="px-2 pt-4 sm:px-6 sm:pt-6">
         {filtered.length === 0 ? (
           <div className="flex h-[250px] items-center justify-center text-sm text-muted-foreground">
-            No revenue in this window
+            No earned revenue in this window
           </div>
         ) : (
           <ChartContainer config={chartConfig} className="aspect-auto h-[250px] w-full">

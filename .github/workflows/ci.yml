@@ -39,7 +39,19 @@ jobs:
         with:
           go-version-file: services/api/go.mod
           cache-dependency-path: services/api/go.sum
+      - name: Prepare customer and finance integration database
+        env:
+          PGPASSWORD: postgres
+          CUSTOMER_ACCOUNTS_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/syntropy_accounts_test?sslmode=disable
+        working-directory: services/api
+        run: |
+          createdb -h localhost -U postgres syntropy_accounts_test
+          psql -h localhost -U postgres -d syntropy_accounts_test -c 'CREATE ROLE syntropy_app LOGIN;'
+          go test ./internal/customeraccounts -run '^TestHTTPAuthCSRFAndTenantIsolation$' -count=1
       - name: Test & vet API
+        env:
+          CUSTOMER_ACCOUNTS_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/syntropy_accounts_test?sslmode=disable
+          FINANCE_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/syntropy_accounts_test?sslmode=disable
         working-directory: services/api
         run: |
           go fmt ./...
@@ -70,6 +82,7 @@ jobs:
           npm ci || npm install
           npx tsc --noEmit
           npm run lint
+          npm test
 
   openapi:
     runs-on: ubuntu-latest

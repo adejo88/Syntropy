@@ -64,7 +64,7 @@ export function SocialFooter({
           target="_blank"
           rel="noreferrer"
           aria-label={s.label}
-          className="flex size-10 items-center justify-center rounded-full border border-border bg-card shadow-2xs hover:bg-muted/60 transition-colors text-foreground"
+          className="flex size-10 items-center justify-center rounded-none border border-border/60 bg-card/60 hover:bg-card/90 hover:border-border transition-colors text-foreground"
         >
           {s.icon}
         </a>

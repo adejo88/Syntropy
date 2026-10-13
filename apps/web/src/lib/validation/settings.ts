@@ -3,7 +3,10 @@ import { z } from "zod";
 export const inviteMemberSchema = z.object({
   email: z.string().trim().toLowerCase().email("Enter a valid email"),
   role: z.enum(["admin", "cashier", "viewer"]),
-  password: z.string().min(10, "Password must be at least 10 characters"),
+  password: z
+    .string()
+    .min(10, "Password must be at least 10 characters")
+    .or(z.literal("")),
 });
 
 export type InviteMemberValues = z.infer<typeof inviteMemberSchema>;
@@ -37,28 +40,39 @@ export const brandingSchema = z.object({
   logo_url: optionalUrl,
   banner_url: optionalUrl,
   background_url: optionalUrl,
-  primary_color: z.string().optional(),
-  accent_color: z.string().optional(),
-  secondary_color: z.string().optional(),
-  theme_preset: z.string().optional(),
-  welcome_message: z.string().optional(),
-  tagline: z.string().optional(),
-  announcement_banner: z.string().optional(),
-  amenities: z.array(z.string()).optional(),
-  default_tab: z.enum(["plans", "voucher"]).optional().or(z.string().optional()),
-  support_phone: z.string().optional(),
-  support_whatsapp: z.string().optional(),
-  location_note: z.string().optional(),
+  primary_color: z
+    .string()
+    .regex(/^$|^#[0-9a-f]{6}$/i, "Use a six-digit hex color, such as #00B8A9")
+    .nullable()
+    .optional(),
+  accent_color: z
+    .string()
+    .regex(/^$|^#[0-9a-f]{6}$/i, "Use a six-digit hex color, such as #00B8A9")
+    .nullable()
+    .optional(),
+  secondary_color: z
+    .string()
+    .regex(/^$|^#[0-9a-f]{6}$/i, "Use a six-digit hex color, such as #00B8A9")
+    .nullable()
+    .optional(),
+  theme_preset: z.string().nullable().optional(),
+  welcome_message: z.string().nullable().optional(),
+  tagline: z.string().nullable().optional(),
+  announcement_banner: z.string().nullable().optional(),
+  default_tab: z.enum(["plans", "voucher"]).nullable().optional(),
+  support_phone: z.string().nullable().optional(),
+  support_whatsapp: z.string().nullable().optional(),
+  location_note: z.string().nullable().optional(),
   facebook_url: optionalUrl,
   instagram_url: optionalUrl,
   tiktok_url: optionalUrl,
   x_url: optionalUrl,
   website_url: optionalUrl,
   terms_url: optionalUrl,
-  custom_terms_text: z.string().optional(),
-  show_ndpa_badge: z.boolean().optional(),
-  show_logo: z.boolean().optional(),
-  enable_online_payment: z.boolean().optional(),
+  custom_terms_text: z.string().nullable().optional(),
+  show_ndpa_badge: z.boolean().nullable().optional(),
+  show_logo: z.boolean().nullable().optional(),
+  enable_online_payment: z.boolean().nullable().optional(),
 });
 
 export type BrandingValues = z.infer<typeof brandingSchema>;

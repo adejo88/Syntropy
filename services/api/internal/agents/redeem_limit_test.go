@@ -30,18 +30,20 @@ func TestRedeemLocksAfterConsecutiveFailures(t *testing.T) {
 	// The threshold is 10 consecutive failures, so the first nine cost no more
 	// than a normal wrong-code answer and the next attempt is refused.
 	for i := 0; i < 9; i++ {
-		if redeemBlocked(httptest.NewRecorder(), r, key) {
+		if blocked, _ := redeemBlocked(httptest.NewRecorder(), r, key); blocked {
 			t.Fatalf("attempt %d blocked before the threshold", i+1)
 		}
 		redeemFailed(r, key)
 	}
-	if redeemBlocked(httptest.NewRecorder(), r, key) {
+	if blocked, _ := redeemBlocked(httptest.NewRecorder(), r, key); blocked {
 		t.Fatal("the attempt that only just reached the threshold must still run")
 	}
 	redeemFailed(r, key)
 	rec := httptest.NewRecorder()
-	if !redeemBlocked(rec, r, key) {
+	if blocked, reason := redeemBlocked(rec, r, key); !blocked {
 		t.Fatal("attempts after 10 consecutive failures must be throttled")
+	} else if reason != "VOUCHER_THROTTLED_CODE" {
+		t.Fatalf("throttle reason %q, want VOUCHER_THROTTLED_CODE", reason)
 	}
 	if rec.Code != 429 {
 		t.Fatalf("status %d, want 429", rec.Code)
@@ -71,7 +73,7 @@ func TestRedeemSuccessClearsTheStreak(t *testing.T) {
 		redeemFailed(r, key)
 	}
 	redeemSucceeded(key)
-	if redeemBlocked(httptest.NewRecorder(), r, key) {
+	if blocked, _ := redeemBlocked(httptest.NewRecorder(), r, key); blocked {
 		t.Fatal("a redeemed voucher must not stay locked")
 	}
 }
@@ -84,7 +86,7 @@ func TestRedeemIPLimitsAcrossManyCodes(t *testing.T) {
 	blocked := false
 	for i := 0; i < 60; i++ {
 		key := redeemCodeKey(fmt.Sprintf("AAA04SPRAY%03d", i))
-		if redeemBlocked(httptest.NewRecorder(), r, key) {
+		if hit, _ := redeemBlocked(httptest.NewRecorder(), r, key); hit {
 			blocked = true
 			break
 		}

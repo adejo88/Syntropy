@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
@@ -51,6 +52,14 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		writePkgErr(w, err)
 		return
 	}
+	auditlog.RecordStandalone(r.Context(), h.svc.pool, auditlog.Event{
+		OrgID:       &c.OrgID,
+		ActorUserID: &c.UserID,
+		Action:      "package.create",
+		EntityType:  "package",
+		EntityID:    &p.ID,
+		Metadata:    map[string]any{"name": p.Name, "price_kobo": p.PriceKobo, "service_type": p.ServiceType},
+	})
 	httpx.WriteJSON(w, http.StatusCreated, p)
 }
 
@@ -88,6 +97,14 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		writePkgErr(w, err)
 		return
 	}
+	auditlog.RecordStandalone(r.Context(), h.svc.pool, auditlog.Event{
+		OrgID:       &c.OrgID,
+		ActorUserID: &c.UserID,
+		Action:      "package.delete",
+		EntityType:  "package",
+		EntityID:    &id,
+		Metadata:    map[string]any{"soft": true},
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -113,6 +130,14 @@ func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
 		writePkgErr(w, err)
 		return
 	}
+	auditlog.RecordStandalone(r.Context(), h.svc.pool, auditlog.Event{
+		OrgID:       &c.OrgID,
+		ActorUserID: &c.UserID,
+		Action:      "package.patch",
+		EntityType:  "package",
+		EntityID:    &id,
+		Metadata:    map[string]any{"name": p.Name, "price_kobo": p.PriceKobo, "active": p.Active},
+	})
 	httpx.WriteJSON(w, http.StatusOK, p)
 }
 

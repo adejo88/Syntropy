@@ -552,17 +552,18 @@ func (s *Service) DecryptProviderForWebhook(ctx context.Context, orgID uuid.UUID
 
 func (s *Service) decryptProvider(ctx context.Context, orgID uuid.UUID, provider string, requireEnabled bool) (gateway.Credentials, error) {
 	var (
-		envName string
-		pubJSON []byte
-		ct, dek []byte
-		keyID   string
-		ver     int
-		enabled bool
+		accountID uuid.UUID
+		envName   string
+		pubJSON   []byte
+		ct, dek   []byte
+		keyID     string
+		ver       int
+		enabled   bool
 	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT enabled, environment, public_config, secrets_ciphertext, secrets_dek_wrapped, secrets_kms_key_id, secrets_key_version
+		SELECT account_id, enabled, environment, public_config, secrets_ciphertext, secrets_dek_wrapped, secrets_kms_key_id, secrets_key_version
 		FROM payment_provider_credentials WHERE org_id = $1 AND provider = $2
-	`, orgID, provider).Scan(&enabled, &envName, &pubJSON, &ct, &dek, &keyID, &ver)
+	`, orgID, provider).Scan(&accountID, &enabled, &envName, &pubJSON, &ct, &dek, &keyID, &ver)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if provider == gateway.Paystack {
 			return s.decryptPaystackLegacyAsGateway(ctx, orgID)
@@ -588,7 +589,7 @@ func (s *Service) decryptProvider(ctx context.Context, orgID uuid.UUID, provider
 	if secrets == nil {
 		secrets = map[string]string{}
 	}
-	c := gateway.Credentials{
+	c := gateway.Credentials{AccountID: accountID,
 		Provider:    provider,
 		Environment: envName,
 		SecretKey:   secrets["secret_key"],

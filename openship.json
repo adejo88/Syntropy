@@ -85,7 +85,10 @@
       "name": "api",
       "build": "services/api",
       "dockerfile": "Dockerfile",
-      "exposed": false,
+      "exposed": true,
+      "exposedPort": "8080",
+      "customDomain": "api.syntropy.com.ng",
+      "domainType": "custom",
       "restart": "unless-stopped",
       "dependsOn": [
         "postgres",

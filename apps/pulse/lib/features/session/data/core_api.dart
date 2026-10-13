@@ -21,9 +21,9 @@ class CoreApi implements SessionRepository, OperateRepository {
     }
   }
 
-  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body, {bool skipAuth = false}) async {
+  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body, {bool skipAuth = false, Map<String, dynamic>? headers}) async {
     try {
-      final response = await _dio.post<dynamic>(path, data: body, options: Options(extra: {'skipAuth': skipAuth}));
+      final response = await _dio.post<dynamic>(path, data: body, options: Options(extra: {'skipAuth': skipAuth}, headers: headers));
       return asMap(response.data);
     } on DioException catch (error) {
       throw mapDio(error);
@@ -317,6 +317,8 @@ class CoreApi implements SessionRepository, OperateRepository {
     required String title,
     required int amountKobo,
     required String expenseDate,
+    required String evidenceReference,
+    required String idempotencyKey,
     String? notes,
   }) async {
     final payload = <String, dynamic>{
@@ -324,9 +326,10 @@ class CoreApi implements SessionRepository, OperateRepository {
       'title': title,
       'amount_kobo': amountKobo,
       'expense_date': expenseDate,
+      'evidence_reference': evidenceReference,
       if (notes != null && notes.isNotEmpty) 'notes': notes,
     };
-    final body = await _post('/v1/expenses', payload);
+    final body = await _post('/v1/expenses', payload, headers: {'Idempotency-Key': idempotencyKey});
     return ExpenseRecord(
       id: body['id'] as String? ?? '',
       category: body['category'] as String? ?? category,
@@ -340,9 +343,9 @@ class CoreApi implements SessionRepository, OperateRepository {
   }
 
   @override
-  Future<void> voidExpense(String id) async {
+  Future<void> voidExpense(String id, {required String reason}) async {
     try {
-      await _dio.delete<dynamic>('/v1/expenses/$id');
+      await _dio.delete<dynamic>('/v1/expenses/$id', data: {'reason': reason});
     } on DioException catch (error) {
       throw mapDio(error);
     }

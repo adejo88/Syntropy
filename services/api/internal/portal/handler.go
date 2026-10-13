@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/acctsync"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
+	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/grace"
@@ -243,9 +244,14 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 		PromoCode:      req.PromoCode,
 	})
 	if err != nil {
+		if customeraccounts.WritePublicError(w, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, payments.ErrNoPaystack), errors.Is(err, payments.ErrNoProvider):
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "PAY_NOT_CONFIGURED", "Selected payment method is not configured")
+		case errors.Is(err, payments.ErrConflict):
+			httpx.WriteError(w, http.StatusConflict, "CHECKOUT_CONFLICT", "This checkout retry does not match the original purchase")
 		case errors.Is(err, payments.ErrPhoneRequired):
 			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_PHONE_REQUIRED", "Enter an 11-digit phone number like 08012345678")
 		case errors.Is(err, payments.ErrBlocked):
@@ -275,6 +281,9 @@ func (h *Handler) GetIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	view, err := h.pay.GetIntent(r.Context(), id, handoffToken(r))
 	if err != nil {
+		if customeraccounts.WritePublicError(w, err) {
+			return
+		}
 		if errors.Is(err, payments.ErrNotFound) {
 			httpx.WriteError(w, http.StatusNotFound, "PAY_NOT_FOUND", "intent not found")
 			return
@@ -298,6 +307,9 @@ func (h *Handler) ConfirmIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	view, err := h.pay.ConfirmIntent(r.Context(), id, handoffToken(r))
 	if err != nil {
+		if customeraccounts.WritePublicError(w, err) {
+			return
+		}
 		if errors.Is(err, payments.ErrNotFound) {
 			httpx.WriteError(w, http.StatusNotFound, "PAY_NOT_FOUND", "intent not found")
 			return
@@ -329,6 +341,9 @@ func (h *Handler) StartGrace(w http.ResponseWriter, r *http.Request) {
 	ip := observedIP(r)
 	exp, err := h.grace.StartGrace(r.Context(), id, req.MacAddress, ip, req.Phone)
 	if err != nil {
+		if customeraccounts.WritePublicError(w, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, grace.ErrRateLimited):
 			httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "grace rate limited")
@@ -363,6 +378,9 @@ func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
 	}
 	entID, err := h.restore.Redeem(r.Context(), req.Token, req.Mac)
 	if err != nil {
+		if customeraccounts.WritePublicError(w, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, restore.ErrExpired):
 			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
@@ -375,6 +393,9 @@ func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := h.restore.LoadSession(r.Context(), entID)
 	if err != nil {
+		if customeraccounts.WritePublicError(w, err) {
+			return
+		}
 		if errors.Is(err, restore.ErrExpired) {
 			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
 			return
@@ -410,6 +431,9 @@ func (h *Handler) RestoreRotate(w http.ResponseWriter, r *http.Request) {
 	}
 	entID, err := h.restore.Redeem(r.Context(), req.Token, req.Mac)
 	if err != nil {
+		if customeraccounts.WritePublicError(w, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, restore.ErrExpired):
 			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
@@ -422,6 +446,9 @@ func (h *Handler) RestoreRotate(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := h.restore.RotatePaymentPassword(r.Context(), entID)
 	if err != nil {
+		if customeraccounts.WritePublicError(w, err) {
+			return
+		}
 		if errors.Is(err, restore.ErrWrongSource) {
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "RESTORE_NO_ROTATE", "Voucher sessions use the printed code; enter that instead.")
 			return

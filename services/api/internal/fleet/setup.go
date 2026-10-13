@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 )
 
@@ -172,7 +173,7 @@ func (s *Service) GetSetupState(ctx context.Context, orgID, routerID uuid.UUID) 
 }
 
 // PatchRouter updates identity / setup fields.
-func (s *Service) PatchRouter(ctx context.Context, orgID, routerID uuid.UUID, role auth.Role, req PatchRouterRequest) (Router, error) {
+func (s *Service) PatchRouter(ctx context.Context, orgID, routerID, byUser uuid.UUID, role auth.Role, req PatchRouterRequest) (Router, error) {
 	if !auth.CanWriteOrg(role) {
 		return Router{}, ErrForbidden
 	}
@@ -313,6 +314,18 @@ func (s *Service) PatchRouter(ctx context.Context, orgID, routerID uuid.UUID, ro
 	}
 	out.LastApplyReport = decodeApplyReport(out.LastApplyReportRaw)
 	out.AntiSharing = AntiSharingEnabled(out.DesiredNetworkConfig)
+	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: &byUser,
+		Action:      "router.patch",
+		EntityType:  "router",
+		EntityID:    &routerID,
+		Metadata: map[string]any{
+			"name":        out.Name,
+			"portal_slug": out.PortalSlug,
+			"status":      out.Status,
+		},
+	})
 	return out, nil
 }
 

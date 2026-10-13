@@ -39,7 +39,9 @@ abstract class OperateRepository {
     required String title,
     required int amountKobo,
     required String expenseDate,
+    required String evidenceReference,
+    required String idempotencyKey,
     String? notes,
   });
-  Future<void> voidExpense(String id);
+  Future<void> voidExpense(String id, {required String reason});
 }

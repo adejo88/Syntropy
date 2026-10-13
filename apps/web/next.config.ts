@@ -23,6 +23,12 @@ const apiTarget = apiProxyTarget();
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  async headers() {
+    return [{ source: "/p/:path*", headers: [
+      { key: "Referrer-Policy", value: "no-referrer" },
+      { key: "X-Frame-Options", value: "DENY" },
+    ] }];
+  },
   async rewrites() {
     return [
       { source: "/v1/:path*", destination: `${apiTarget}/v1/:path*` },

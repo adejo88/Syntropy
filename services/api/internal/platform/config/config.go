@@ -12,14 +12,15 @@ import (
 
 // Config holds process configuration from environment (12-factor).
 type Config struct {
-	HTTPAddr         string
-	DatabaseURL      string
-	MigrateURL       string
-	PublicAPIBase    string
-	PublicPortalBase string
-	PublicAppBase    string
-	CORSOrigins      []string
-	LogLevel         string
+	CustomerTrustedProxyCIDRs string
+	HTTPAddr                  string
+	DatabaseURL               string
+	MigrateURL                string
+	PublicAPIBase             string
+	PublicPortalBase          string
+	PublicAppBase             string
+	CORSOrigins               []string
+	LogLevel                  string
 
 	JWTAccessSecret  []byte
 	JWTRefreshSecret []byte
@@ -87,14 +88,15 @@ type Config struct {
 // Load reads SYNTROPY_* environment variables.
 func Load() (Config, error) {
 	cfg := Config{
-		HTTPAddr:         getenv("SYNTROPY_HTTP_ADDR", ":8080"),
-		DatabaseURL:      os.Getenv("SYNTROPY_DATABASE_URL"),
-		MigrateURL:       firstNonEmpty(os.Getenv("SYNTROPY_DATABASE_MIGRATE_URL"), os.Getenv("SYNTROPY_DATABASE_URL")),
-		PublicAPIBase:    getenv("SYNTROPY_PUBLIC_API_BASE", "http://localhost"),
-		PublicPortalBase: getenv("SYNTROPY_PUBLIC_PORTAL_BASE", "http://localhost"),
-		PublicAppBase:    getenv("SYNTROPY_PUBLIC_APP_BASE", "http://localhost"),
-		LogLevel:         getenv("SYNTROPY_LOG_LEVEL", "info"),
-		KMSKeyID:         getenv("SYNTROPY_KMS_KEY_ID", "local/dev"),
+		CustomerTrustedProxyCIDRs: os.Getenv("SYNTROPY_CUSTOMER_TRUSTED_PROXY_CIDRS"),
+		HTTPAddr:                  getenv("SYNTROPY_HTTP_ADDR", ":8080"),
+		DatabaseURL:               os.Getenv("SYNTROPY_DATABASE_URL"),
+		MigrateURL:                firstNonEmpty(os.Getenv("SYNTROPY_DATABASE_MIGRATE_URL"), os.Getenv("SYNTROPY_DATABASE_URL")),
+		PublicAPIBase:             getenv("SYNTROPY_PUBLIC_API_BASE", "http://localhost"),
+		PublicPortalBase:          getenv("SYNTROPY_PUBLIC_PORTAL_BASE", "http://localhost"),
+		PublicAppBase:             getenv("SYNTROPY_PUBLIC_APP_BASE", "http://localhost"),
+		LogLevel:                  getenv("SYNTROPY_LOG_LEVEL", "info"),
+		KMSKeyID:                  getenv("SYNTROPY_KMS_KEY_ID", "local/dev"),
 	}
 
 	// Optional PORT override (some hosts inject it).

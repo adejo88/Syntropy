@@ -72,6 +72,12 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | :--- | :--- |
 | **Brand identity (canonical)** | [`brand/syntropy-brand-identity.md`](./brand/syntropy-brand-identity.md) |
 | Domain research | [`research/2026-08-03-syntropy-domain-research.md`](./research/2026-08-03-syntropy-domain-research.md) |
+| Accounting implementation and rollout | [`implementation/2026-10-09-accounting-and-reporting.md`](./implementation/2026-10-09-accounting-and-reporting.md) |
+| Financial accounting and money integrity | [`research/2026-10-09-financial-accounting-controls.md`](./research/2026-10-09-financial-accounting-controls.md) |
+| Customer accounts implementation plan | [`implementation/2026-10-09-self-service-customer-accounts-plan.md`](./implementation/2026-10-09-self-service-customer-accounts-plan.md) |
+| Deferred account wallets and renewals (R2/R3) | [`implementation/2026-10-09-customer-accounts-deferred-wallet-renewals.md`](./implementation/2026-10-09-customer-accounts-deferred-wallet-renewals.md) |
+| Customer accounts research and scope | [`research/2026-10-08-self-service-customer-accounts-data-plans.md`](./research/2026-10-08-self-service-customer-accounts-data-plans.md) |
+| Customer accounts design audit | [`research/2026-10-09-self-service-customer-accounts-audit.md`](./research/2026-10-09-self-service-customer-accounts-audit.md) |
 | Historical naming research (pre-Syntropy) | [`research/2026-08-03-brand-naming-jos-premium.md`](./research/2026-08-03-brand-naming-jos-premium.md) |
 
 ### 2. Requirements
@@ -228,3 +234,6 @@ First code PR: **PR-01** monorepo skeleton (see implementation plan).
 ---
 
 *Syntropy by Salanium Technologies — Order in the network. Documentation baseline 2026-08-03; rebrand 2026-08-04.*
+
+- [Customer accounts R1 release and rollout](implementation/2026-10-09-customer-accounts-release.md)
+- [ADR 0015: Customer account ownership](adr/0015-customer-account-ownership.md)

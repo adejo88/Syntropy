@@ -187,7 +187,8 @@ func (c *Client) Verify(ctx context.Context, creds gateway.Credentials, provider
 	st := strings.ToUpper(out.Data.Status)
 	paid := st == "SUCCESS" || st == "SUCCESSFUL"
 	return gateway.VerifyResult{
-		Paid:              paid,
+		Paid:     paid,
+		Currency: out.Data.Amount.Currency, Environment: creds.Environment, Status: out.Data.Status,
 		AmountKobo:        out.Data.Amount.Total,
 		ProviderTxID:      out.Data.OrderNo,
 		ProviderReference: firstNonEmpty(out.Data.Reference, providerRef),

@@ -395,10 +395,7 @@ export default function AdminVouchersPage() {
           <div>
             <h2 className="text-2xl font-bold tracking-tight">Voucher inventory</h2>
             <p className="text-sm text-muted-foreground">
-              Print creates inventory — not revenue. Owner-issued vouchers count as
-              revenue when redeemed. Agent wallet top-ups are cash-in from resellers
-              (agent-sold codes are not counted again on redeem). Full codes are shown
-              only once at print time.
+              Print creates inventory — not revenue. Funded vouchers earn revenue as service is delivered over their validity period. Agent top-ups create prepaid balances. Unfunded owner-issued vouchers do not create financial revenue.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

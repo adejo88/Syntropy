@@ -1,14 +1,14 @@
 import { cn } from "@/lib/utils";
+import { SyntropyIcon } from "@/components/brand/syntropy-logo";
 
-/** Official brand tokens from the Syntropy identity board. */
+/** Official brand tokens from the Syntropy brand specifications. */
 export const SYNTHROPY_BRAND = {
   name: "Syntropy",
-  tagline: "WiFi Billing System",
-  navy: "#0F1D2D",
-  teal: "#00B8A9",
-  lime: "#8DC63F",
-  mist: "#F2F7F5",
-  slate: "#64748B",
+  tagline: "WiFi and Hotspot",
+  primary: "#0069A8",
+  navy: "#082F49",
+  white: "#FFFFFF",
+  dark: "#070A0F",
 } as const;
 
 type MarkProps = {
@@ -24,15 +24,10 @@ export function SyntropyMark({
   decorative = true,
 }: MarkProps) {
   return (
-    // Official raster mark — reserved box prevents CLS on CNA / slow captive links.
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src="/brand/syntropy-mark.png"
+    <SyntropyIcon
+      size={size}
       alt={decorative ? "" : "Syntropy"}
-      width={size}
-      height={size}
-      decoding="async"
-      className={cn("shrink-0 object-contain", className)}
+      className={className}
     />
   );
 }
@@ -59,9 +54,7 @@ export function SyntropyLockup({
           {SYNTHROPY_BRAND.name}
         </p>
         {!compact && (
-          <p
-            className="mt-0.5 truncate text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground"
-          >
+          <p className="mt-0.5 truncate text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
             {SYNTHROPY_BRAND.tagline}
           </p>
         )}

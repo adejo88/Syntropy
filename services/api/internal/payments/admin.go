@@ -3,6 +3,7 @@ package payments
 import (
 	"net/http"
 
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
@@ -54,8 +55,28 @@ func (h *AdminHandler) VerifyPaystack(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := h.svc.AdminVerify(r.Context(), c.OrgID, req.Reference)
 	if err != nil {
+		auditlog.RecordStandalone(r.Context(), h.svc.pool, auditlog.Event{
+			OrgID:       &c.OrgID,
+			ActorUserID: &c.UserID,
+			Action:      "payment.manual_verify",
+			EntityType:  "payment",
+			Outcome:     auditlog.OutcomeFailure,
+			Reason:      "PAY_VERIFY_FAILED",
+			Metadata:    map[string]any{"reference": req.Reference},
+		})
 		httpx.WriteError(w, http.StatusUnprocessableEntity, "PAY_VERIFY_FAILED", err.Error())
 		return
 	}
+	auditlog.RecordStandalone(r.Context(), h.svc.pool, auditlog.Event{
+		OrgID:       &c.OrgID,
+		ActorUserID: &c.UserID,
+		Action:      "payment.manual_verify",
+		EntityType:  "payment",
+		Metadata: map[string]any{
+			"reference": req.Reference,
+			"result":    out["status"],
+			"intent_id": out["intent_id"],
+		},
+	})
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

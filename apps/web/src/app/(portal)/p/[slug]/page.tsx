@@ -2,12 +2,10 @@
 
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
-  ChevronDown,
-  HeadphonesIcon,
-  HelpCircle,
+  ChevronRight,
   Phone,
 } from "lucide-react";
 import {
@@ -23,6 +21,7 @@ import {
 import type { CaptiveState } from "@/lib/validation/captive";
 import { VoucherRedeem } from "@/components/portal/voucher-redeem";
 import { ActivationCard } from "@/components/portal/activation-card";
+import { AccountEntry } from "@/components/portal/account-entry";
 import {
   codeFromCarriedUrl,
   hotspotLoginFallback,
@@ -31,7 +30,8 @@ import {
   PortalChrome,
   portalAccent,
 } from "@/components/portal/portal-chrome";
-import { toWhatsAppHref } from "@/components/portal/social-footer";
+import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { portalTabs } from "@/lib/amenities";
 import { trackPortalEvent } from "@/lib/portal-telemetry";
 import {
@@ -39,9 +39,8 @@ import {
   readRestoreToken,
   writeRestoreToken,
 } from "@/lib/session-restore";
-import { cn } from "@/lib/utils";
 
-/** Splash/QR params that must survive navigation to the buy page. */
+/** Splash/QR params that must survive navigation to checkout. */
 const CARRY_PARAMS = ["mac", "ip", "link-login", "dst", "link-orig"] as const;
 
 export default function PortalVoucherPage() {
@@ -59,13 +58,15 @@ export default function PortalVoucherPage() {
   // ?code= is the scanned-QR prefill. When a misconfigured walled garden
   // swallows that URL, the router re-delivers it inside dst/link-orig —
   // recover the code from there so the guest still lands on a prefilled
-  // redeem form instead of the marketing shell.
+  // redeem form.
   const qrCode = search.get("code") || codeFromCarriedUrl(dst);
   // Explicit guest choice beats the site-level plans-first default.
   const forcedVoucher = search.get("tab") === "voucher";
 
   const [site, setSite] = useState("");
   const [branding, setBranding] = useState<PortalBranding | null>(null);
+  const [hasPackages, setHasPackages] = useState(false);
+
   const [access, setAccess] = useState<{
     username: string;
     password: string;
@@ -85,7 +86,6 @@ export default function PortalVoucherPage() {
   const [hotspotDns, setHotspotDns] = useState("");
   const [loginBaseURL, setLoginBaseURL] = useState<string | null>(null);
   const [captive, setCaptive] = useState<CaptiveState | null>(null);
-  const [faqOpen, setFaqOpen] = useState<string | null>(null);
 
   const carried = CARRY_PARAMS.map((p) =>
     search.get(p) ? `${p}=${encodeURIComponent(search.get(p)!)}` : null,
@@ -93,18 +93,6 @@ export default function PortalVoucherPage() {
     .filter(Boolean)
     .join("&");
   const buyHref = `/p/${slug}/buy${carried ? `?${carried}` : ""}`;
-
-  // Site-level landing opt-in (branding.default_tab === "plans" lands on /buy)
-  // and legacy ?tab=plans bookmarks — both are visible redirects, never
-  // guest-level surprises.
-  const redirected = useRef(false);
-  useEffect(() => {
-    if (redirected.current || !slug) return;
-    if (search.get("tab") === "plans") {
-      redirected.current = true;
-      router.replace(buyHref);
-    }
-  }, [slug, search, router, buyHref]);
 
   useEffect(() => {
     if (!slug) return;
@@ -151,39 +139,43 @@ export default function PortalVoucherPage() {
     };
   }, [slug, mac]);
 
-  // Branding + site chrome. Package lists and payment methods are the buy
-  // page's concern; this fetch only shapes the header and buy-link visibility.
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const data = await fetchPackages(slug);
-        if (cancelled) return;
-        setSite(data.site_name || "");
-        setBranding(data.branding ?? null);
-        setLoginHosts(data.hotspot_login_hosts ?? []);
-        setHotspotDns(data.hotspot_dns_name ?? "");
-        setLoginBaseURL(data.hotspot_login_base_url ?? null);
+    if (search.get("tab") === "plans") {
+      router.replace(buyHref);
+    }
+  }, [search, buyHref, router]);
+
+  const loadCatalog = useCallback(async () => {
+    if (!slug) return;
+    try {
+      const data = await fetchPackages(slug);
+      setSite(data.site_name || "");
+      setBranding(data.branding ?? null);
+      setLoginHosts(data.hotspot_login_hosts ?? []);
+      setHotspotDns(data.hotspot_dns_name ?? "");
+      setLoginBaseURL(data.hotspot_login_base_url ?? null);
+      const activePackages = (data.items ?? []).filter((p) => p.active !== false);
+      setHasPackages(activePackages.length > 0);
+
+      // If initial tab was not forced by query param, respect default tab setting
+      if (!forcedVoucher && !qrCode && search.get("tab") !== "voucher") {
         if (
-          !redirected.current &&
-          !qrCode &&
-          !forcedVoucher &&
-          portalTabs(data.branding ?? null).defaultTab === "plans"
+          portalTabs(data.branding ?? null).defaultTab === "plans" &&
+          portalTabs(data.branding ?? null).showPlans &&
+          activePackages.length > 0
         ) {
-          redirected.current = true;
           router.replace(buyHref);
-          return;
         }
-      } catch {
-        if (cancelled) return;
-        setSite("");
-        setBranding(null);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [slug, router, buyHref, qrCode, forcedVoucher]);
+    } catch {
+      setSite("");
+      setBranding(null);
+    }
+  }, [slug, forcedVoucher, qrCode, search, buyHref, router]);
+
+  useEffect(() => {
+    void loadCatalog();
+  }, [loadCatalog]);
 
   // RFC 8908 state probe: when the captive ?mac= or ?ip= is present, ask whether this
   // device already has a live session ("seamless return"). Display only —
@@ -236,7 +228,6 @@ export default function PortalVoucherPage() {
     setProvisioning(true);
     setActivationTimedOut(false);
     setAccess(null);
-    const started = Date.now();
     for (let i = 0; i < 15; i++) {
       try {
         const body = await fetchHotspotLogin(l.entitlementId, {
@@ -293,11 +284,7 @@ export default function PortalVoucherPage() {
   }
 
   const accent = portalAccent(branding?.primary_color || branding?.accent_color);
-  const welcome =
-    branding?.tagline?.trim() ||
-    branding?.welcome_message?.trim() ||
-    "High-speed Wi‑Fi at your fingertips.";
-  const showPlans = branding ? portalTabs(branding).showPlans : true;
+  const showPlans = (branding ? portalTabs(branding).showPlans : true) && hasPackages;
   const showLogo = branding?.show_logo !== false;
   const activating = Boolean(access || provisioning || activationTimedOut);
 
@@ -308,18 +295,16 @@ export default function PortalVoucherPage() {
       bannerUrl={branding?.banner_url}
       backgroundUrl={branding?.background_url}
       accentColor={accent}
-      announcement={branding?.announcement_banner}
-      amenities={branding?.amenities}
-      locationNote={branding?.location_note}
-      title={branding?.welcome_message || "Connect to Wi‑Fi"}
-      subtitle={welcome}
+      themePreset={branding?.theme_preset}
+      title={null}
+      subtitle={null}
       showNdpaBadge={branding?.show_ndpa_badge !== false}
     >
-      <div className="space-y-4">
+      <div className="w-full flex flex-col space-y-4">
         {/* RFC 8908 seamless-return banner with link to stats */}
         {!activating && captive?.captive === false && (
           <div
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-none border border-border bg-card p-4 text-[13px] font-bold uppercase tracking-wider text-foreground shadow-2xs"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-none bg-emerald-500/10 border border-emerald-500/30 p-3.5 text-xs font-mono text-foreground shadow-xs"
             data-testid="captive-state-banner"
           >
             <div className="flex items-center gap-2.5 min-w-0">
@@ -327,20 +312,20 @@ export default function PortalVoucherPage() {
                 <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-75 motion-reduce:animate-none" />
                 <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
               </span>
-              <span className="truncate">{captiveBannerText(captive)}</span>
+              <span className="truncate font-medium">{captiveBannerText(captive)}</span>
             </div>
 
             <Link
               href={`/p/${slug}/stats${typeof window !== "undefined" ? window.location.search : ""}`}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-none bg-primary text-primary-foreground hover:bg-primary/90 px-4 text-xs font-bold uppercase tracking-widest transition-colors shrink-0 shadow-xs"
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-none bg-primary text-primary-foreground hover:opacity-90 px-3 text-[11px] font-mono font-semibold uppercase tracking-wider transition-all shrink-0 cursor-pointer shadow-none"
             >
-              <Activity className="size-3.5" aria-hidden />
-              <span>View data stats</span>
+              <Activity className="size-3" aria-hidden />
+              <span>View stats</span>
             </Link>
           </div>
         )}
 
-        {/* Activation: one card, three visible stages, replaces the form */}
+        {/* View Switcher: Activation Card (if connecting) OR Pure Voucher Form + Buy Data Plan Card */}
         {activating ? (
           <ActivationCard
             slug={slug}
@@ -360,85 +345,50 @@ export default function PortalVoucherPage() {
             accent={accent}
           />
         ) : (
-          <VoucherRedeem
-            slug={slug}
-            mac={mac}
-            accent={accent}
-            initialCode={qrCode || undefined}
-            buyHref={showPlans ? buyHref : null}
-            onSuccess={onVoucherSuccess}
-            onRestored={(user, pass, _ent, token) => {
-              writeRestoreToken(slug, token);
-              setRedeemedAt(Date.now());
-              setAccess({
-                username: user,
-                password: pass,
-                restore: token,
-                restored: true,
-              });
-            }}
-            onPhoneRecover={recoverWithPhone}
-          />
+          <>
+            <VoucherRedeem
+              slug={slug}
+              mac={mac}
+              accent={accent}
+              initialCode={qrCode || undefined}
+              onSuccess={onVoucherSuccess}
+              onRestored={(user, pass, _ent, token) => {
+                writeRestoreToken(slug, token);
+                setRedeemedAt(Date.now());
+                setAccess({
+                  username: user,
+                  password: pass,
+                  restore: token,
+                  restored: true,
+                });
+              }}
+              onPhoneRecover={recoverWithPhone}
+            />
+
+            {/* Direct Link to Dedicated Data Plans Catalog */}
+            {showPlans && (
+              <Link
+                href={buyHref}
+                className={cn(
+                  buttonVariants({ variant: "outline", size: "lg" }),
+                  "relative w-full cursor-pointer justify-center border-border/80 bg-card hover:bg-muted/40 font-mono text-xs uppercase tracking-wider font-semibold rounded-none h-11",
+                )}
+              >
+                <span>Buy Data Plan</span>
+                <ChevronRight className="absolute right-4 size-4 text-muted-foreground transition-transform group-hover/button:translate-x-0.5" aria-hidden="true" />
+              </Link>
+            )}
+          </>
         )}
 
-        {/* Attendant & Support Card */}
-        <ContactHelp
-          accent={accent}
-          siteName={site}
-          phone={branding?.support_phone}
-          whatsapp={branding?.support_whatsapp}
-        />
-
-        {/* Self-Service FAQ — two answers, both point at the one action */}
+        {/* Customer Account Access Entry */}
         {!activating && (
-        <div className="border border-border bg-card p-4 shadow-xs space-y-2">
-          <div className="flex items-center gap-1.5 pb-1">
-            <HelpCircle className="size-3.5 text-muted-foreground" aria-hidden />
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Frequently asked questions
-            </h4>
-          </div>
-          <div className="divide-y divide-border">
-            {[
-              {
-                id: "connect",
-                q: "How do I connect?",
-                a: "Enter the code from your ticket and tap Connect to Wi‑Fi. Keep this page open until the Wi‑Fi icon goes live.",
-              },
-              {
-                id: "failed",
-                q: "My code doesn't work.",
-                a: "Just type what you see — capitals, spaces and dashes don't matter. If it still fails, the attendant at the counter can reissue, or you can buy a plan yourself.",
-              },
-            ].map((faq) => {
-              const isOpen = faqOpen === faq.id;
-              return (
-                <div key={faq.id} className="py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setFaqOpen((prev) => (prev === faq.id ? null : faq.id))}
-                    aria-expanded={isOpen}
-                    className="flex w-full items-center justify-between gap-3 text-left text-sm font-bold text-foreground hover:text-foreground/80 transition-colors"
-                  >
-                    <span>{faq.q}</span>
-                    <ChevronDown
-                      className={cn(
-                        "size-4 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none",
-                        isOpen && "rotate-180 text-foreground",
-                      )}
-                      aria-hidden
-                    />
-                  </button>
-                  {isOpen && (
-                    <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground pl-0.5">
-                      {faq.a}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
+          <AccountEntry slug={slug} carried={carried} />
+        )}
+
+        {/* Contact Phone */}
+        {!activating && (
+          <ContactPhone phone={branding?.support_phone || branding?.support_whatsapp} />
         )}
       </div>
     </PortalChrome>
@@ -457,84 +407,18 @@ function captiveBannerText(state: CaptiveState): string {
     : "You’re connected to Wi-Fi.";
 }
 
-function ContactHelp({
-  accent,
-  siteName,
-  phone,
-  whatsapp,
-}: {
-  accent: string;
-  siteName?: string;
-  phone?: string | null;
-  whatsapp?: string | null;
-}) {
-  const display = phone || whatsapp;
-  if (!display) {
-    return (
-      <div className="rounded-none border border-dashed border-border bg-card p-4 text-center text-[13px] text-muted-foreground">
-        <HeadphonesIcon className="mx-auto mb-1 size-4 text-muted-foreground" aria-hidden />
-        <span>Need assistance? Ask the attendant at the counter.</span>
-      </div>
-    );
-  }
-  const tel = display.replace(/\s+/g, "");
+function ContactPhone({ phone }: { phone?: string | null }) {
+  if (!phone) return null;
+  const tel = phone.replace(/\s+/g, "");
   return (
-    <div className="border border-border bg-card p-4 shadow-xs">
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          Need help or cash voucher?
-        </p>
-        <span className="inline-flex items-center gap-1 bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
-          <HeadphonesIcon className="size-3" aria-hidden />
-          Attendant desk
-        </span>
-      </div>
-      <p className="mt-1 text-[13px] text-muted-foreground">
-        Need assistance or want to buy a voucher with cash? Call or message the attendant.
-      </p>
-
-      <div className="mt-3 grid grid-cols-2 gap-2">
-        <a
-          href={`tel:${tel}`}
-          className="inline-flex h-11 items-center justify-center gap-2 border border-border bg-muted/30 text-xs font-bold uppercase tracking-wider text-foreground hover:bg-muted/60 transition-colors"
-        >
-          <Phone className="size-3.5" style={{ color: accent }} aria-hidden />
-          <span>Call desk</span>
-        </a>
-        {whatsapp ? (
-          <a
-            href={toWhatsAppHref(whatsapp, siteName)}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex h-11 items-center justify-center gap-2 bg-[#25D366] text-xs font-bold uppercase tracking-wider text-white hover:bg-[#20bd5a] transition-colors shadow-2xs"
-          >
-            <WhatsAppMark />
-            <span>WhatsApp</span>
-          </a>
-        ) : (
-          <a
-            href={`sms:${tel}?body=${encodeURIComponent("Please send me a Wi-Fi voucher code")}`}
-            className="inline-flex h-11 items-center justify-center gap-2 border border-border bg-muted/30 text-xs font-bold uppercase tracking-wider text-foreground hover:bg-muted/60 transition-colors"
-          >
-            <span>SMS message</span>
-          </a>
-        )}
-      </div>
+    <div className="flex items-center justify-center pt-2 text-xs text-muted-foreground">
+      <a
+        href={`tel:${tel}`}
+        className="inline-flex items-center gap-1.5 hover:text-foreground transition-colors"
+      >
+        <Phone className="size-3 text-primary" aria-hidden="true" />
+        <span>Contact: {phone}</span>
+      </a>
     </div>
-  );
-}
-
-function WhatsAppMark() {
-  return (
-    <svg viewBox="0 0 24 24" className="size-4" aria-hidden>
-      <path
-        fill="#25D366"
-        d="M12.04 2C6.58 2 2.15 6.4 2.15 11.83c0 1.74.46 3.45 1.34 4.95L2 22l5.39-1.4a10.1 10.1 0 0 0 4.65 1.14h.01c5.46 0 9.89-4.4 9.89-9.83C21.94 6.4 17.5 2 12.04 2Z"
-      />
-      <path
-        fill="#fff"
-        d="M17.2 14.37c-.27-.14-1.6-.79-1.85-.88-.25-.09-.43-.14-.61.14-.18.27-.7.88-.86 1.06-.16.18-.32.2-.59.07-.27-.14-1.13-.42-2.16-1.33-.8-.71-1.34-1.59-1.5-1.86-.16-.27-.02-.42.12-.55.12-.12.27-.32.41-.48.14-.16.18-.27.27-.45.09-.18.05-.34-.02-.48-.07-.14-.61-1.47-.84-2.01-.22-.53-.45-.46-.61-.46h-.52c-.18 0-.48.07-.73.34-.25.27-.96.94-.96 2.29 0 1.35.98 2.66 1.12 2.84.14.18 1.93 2.95 4.68 4.14.65.28 1.16.45 1.56.58.65.21 1.25.18 1.72.11.52-.08 1.6-.65 1.83-1.28.23-.63.23-1.17.16-1.28-.07-.11-.25-.18-.52-.32Z"
-      />
-    </svg>
   );
 }

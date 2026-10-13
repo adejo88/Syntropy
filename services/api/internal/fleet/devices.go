@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
@@ -56,7 +57,7 @@ type RegisterDeviceRequest struct {
 // enqueues provisioning. The device MAC authenticates via hotspot login-by=mac
 // (HP-16) using the router's MAC-auth password; the NAS-Identifier check item
 // binds it to this router (same anti-fraud property as vouchers).
-func (s *Service) RegisterDevice(ctx context.Context, orgID, routerID uuid.UUID, role auth.Role, req RegisterDeviceRequest) (map[string]any, error) {
+func (s *Service) RegisterDevice(ctx context.Context, orgID, routerID, byUser uuid.UUID, role auth.Role, req RegisterDeviceRequest) (map[string]any, error) {
 	if !auth.CanWriteOrg(role) {
 		return nil, ErrForbidden
 	}
@@ -135,9 +136,9 @@ func (s *Service) RegisterDevice(ctx context.Context, orgID, routerID uuid.UUID,
 	var deviceID, entID uuid.UUID
 	err = tx.QueryRow(ctx, `
 		INSERT INTO devices (org_id, router_id, mac_address, class, name, package_id, created_by_user_id)
-		VALUES ($1,$2,$3::macaddr,$4,NULLIF($5,''),$6,NULL)
+		VALUES ($1,$2,$3::macaddr,$4,NULLIF($5,''),$6,$7)
 		RETURNING id
-	`, orgID, routerID, mac, string(class), strings.TrimSpace(req.Name), pkgID).Scan(&deviceID)
+	`, orgID, routerID, mac, string(class), strings.TrimSpace(req.Name), pkgID, byUser).Scan(&deviceID)
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate") || strings.Contains(err.Error(), "unique") {
 			return nil, fmt.Errorf("%w: device already registered on this router", ErrConflict)
@@ -172,6 +173,21 @@ func (s *Service) RegisterDevice(ctx context.Context, orgID, routerID uuid.UUID,
 		SELECT $2, r.id, r.nas_identifier, $3, $4::macaddr, NOW() FROM routers r WHERE r.id = $1
 		ON CONFLICT (entitlement_id) DO UPDATE SET mac_address = EXCLUDED.mac_address, updated_at = NOW()
 	`, routerID, entID, username, mac); err != nil {
+		return nil, err
+	}
+	if err := auditlog.Record(ctx, tx, auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: &byUser,
+		Action:      "device.register",
+		EntityType:  "device",
+		EntityID:    &deviceID,
+		Metadata: map[string]any{
+			"mac_address":    mac,
+			"class":          string(class),
+			"router_id":      routerID,
+			"entitlement_id": entID,
+		},
+	}); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -225,7 +241,7 @@ func (s *Service) ListDevices(ctx context.Context, orgID, routerID uuid.UUID) ([
 
 // RevokeDevice disables the device and disconnects its live session (CoA via
 // the outbox revoke path the worker already runs).
-func (s *Service) RevokeDevice(ctx context.Context, orgID, deviceID uuid.UUID, role auth.Role) error {
+func (s *Service) RevokeDevice(ctx context.Context, orgID, deviceID, byUser uuid.UUID, role auth.Role) error {
 	if !auth.CanWriteOrg(role) {
 		return ErrForbidden
 	}
@@ -260,6 +276,16 @@ func (s *Service) RevokeDevice(ctx context.Context, orgID, deviceID uuid.UUID, r
 		`, orgID, *entID, payload); err != nil {
 			return err
 		}
+	}
+	if err := auditlog.Record(ctx, tx, auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: &byUser,
+		Action:      "device.revoke",
+		EntityType:  "device",
+		EntityID:    &deviceID,
+		Metadata:    map[string]any{"entitlement_id": entID},
+	}); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

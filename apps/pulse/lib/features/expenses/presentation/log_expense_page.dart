@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,9 +25,12 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
   final _titleController = TextEditingController();
   final _amountController = TextEditingController();
   final _notesController = TextEditingController();
+  final _evidenceController = TextEditingController();
+  late String _requestKey;
+  String? _requestPayload;
 
   ExpenseCategory _category = ExpenseCategory.bandwidthTransit;
-  DateTime _selectedDate = DateTime.now();
+  late DateTime _selectedDate = DateTime.now();
   bool _busy = false;
   String? _error;
 
@@ -44,14 +49,17 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
     _titleController.dispose();
     _amountController.dispose();
     _notesController.dispose();
+    _evidenceController.dispose();
     super.dispose();
   }
 
   void _addQuickAmount(int naira) {
     HapticFeedback.selectionClick();
-    final current = int.tryParse(_amountController.text.replaceAll(',', '').trim()) ?? 0;
-    final updated = current + naira;
-    _amountController.text = updated.toString();
+    final input = _amountController.text.replaceAll(',', '').trim();
+    if (input.isNotEmpty && !RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(input)) return;
+    final parts = (input.isEmpty ? '0' : input).split('.');
+    final whole = BigInt.parse(parts[0]) + BigInt.from(naira);
+    _amountController.text = '$whole${parts.length > 1 ? '.${parts[1]}' : ''}';
   }
 
   void _applySuggestion(String title, ExpenseCategory category) {
@@ -82,15 +90,28 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
       return;
     }
 
-    final rawAmount = double.tryParse(_amountController.text.replaceAll(',', '').trim()) ?? 0;
-    if (rawAmount < 1) {
-      setState(() => _error = 'Amount must be at least ₦1');
+    final input = _amountController.text.replaceAll(',', '').trim();
+    if (!RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(input)) {
+      setState(() => _error = 'Enter an amount with at most two decimal places');
       return;
     }
-
-    final amountKobo = (rawAmount * 100).round();
+    final parts = input.split('.');
+    final value = BigInt.parse(parts[0]) * BigInt.from(100) +
+        BigInt.parse((parts.length > 1 ? parts[1] : '').padRight(2, '0'));
+    if (value <= BigInt.zero || value > BigInt.from(9000000000000)) {
+      setState(() => _error = 'Amount must be positive and no more than ₦90 billion');
+      return;
+    }
+    final amountKobo = value.toInt();
     final dateString = DateFormat('yyyy-MM-dd').format(_selectedDate);
 
+    final payload = jsonEncode([_category.value, _titleController.text.trim(), amountKobo,
+      dateString, _notesController.text.trim(), _evidenceController.text.trim()]);
+    if (_requestPayload != payload) {
+      _requestPayload = payload;
+      final random = Random.secure();
+      _requestKey = List.generate(24, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -102,6 +123,8 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
             title: _titleController.text.trim(),
             amountKobo: amountKobo,
             expenseDate: dateString,
+            evidenceReference: _evidenceController.text.trim(),
+            idempotencyKey: _requestKey,
             notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
           );
 
@@ -458,6 +481,15 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
                     ),
                     const SizedBox(height: 18),
 
+                    TextFormField(
+                      key: const Key('expense_evidence'),
+                      controller: _evidenceController,
+                      decoration: const InputDecoration(labelText: 'Invoice or receipt reference'),
+                      maxLength: 1000,
+                      validator: (value) => value == null || value.trim().length < 3
+                          ? 'Enter an invoice or receipt reference' : null,
+                    ),
+                    const SizedBox(height: 18),
                     // Notes
                     Text(
                       'NOTES (OPTIONAL)',

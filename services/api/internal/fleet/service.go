@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"golang.org/x/crypto/curve25519"
@@ -1229,11 +1230,12 @@ func (s *Service) RebootRSC(ctx context.Context, orgID, routerID uuid.UUID) (str
 }
 
 // DeleteRouter hard-deletes a NAS with no entitlements or payment history.
-func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID uuid.UUID, role auth.Role) error {
+func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID, byUser uuid.UUID, role auth.Role) error {
 	if !auth.CanWriteOrg(role) {
 		return ErrForbidden
 	}
-	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
 		return err
 	}
 	var ents, pays int64
@@ -1244,7 +1246,8 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID uuid.UUID, r
 	`, routerID).Scan(&ents, &pays); err != nil {
 		return err
 	}
-	if !CanHardDeleteRouter(ents, pays) {
+	force := !CanHardDeleteRouter(ents, pays)
+	if force {
 		// Force-cascade: clean dependent records then the router itself.
 		_, _ = s.pool.Exec(ctx, `DELETE FROM enrollment_tokens WHERE router_id = $1`, routerID)
 		_, _ = s.pool.Exec(ctx, `DELETE FROM wg_peers WHERE router_id = $1`, routerID)
@@ -1260,6 +1263,20 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID uuid.UUID, r
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	// Recorded after the delete succeeded; the router row is gone, so the
+	// audit metadata is the only surviving record of what was removed.
+	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: &byUser,
+		Action:      "router.delete",
+		EntityType:  "router",
+		EntityID:    &routerID,
+		Metadata: map[string]any{
+			"name":          r.Name,
+			"portal_slug":   r.PortalSlug,
+			"force_cascade": force,
+		},
+	})
 	return nil
 }
 
@@ -1326,7 +1343,7 @@ type CreateRouterRequest struct {
 }
 
 // CreateRouter creates a router with unique nas_identifier.
-func (s *Service) CreateRouter(ctx context.Context, orgID uuid.UUID, role auth.Role, req CreateRouterRequest) (Router, error) {
+func (s *Service) CreateRouter(ctx context.Context, orgID, byUser uuid.UUID, role auth.Role, req CreateRouterRequest) (Router, error) {
 	if !auth.CanWriteOrg(role) {
 		return Router{}, ErrForbidden
 	}
@@ -1381,6 +1398,20 @@ func (s *Service) CreateRouter(ctx context.Context, orgID uuid.UUID, role auth.R
 		}
 		return Router{}, err
 	}
+	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: &byUser,
+		Action:      "router.create",
+		EntityType:  "router",
+		EntityID:    &id,
+		Metadata: map[string]any{
+			"name":             req.Name,
+			"portal_slug":      req.PortalSlug,
+			"site_id":          req.SiteID,
+			"nas_identifier":   nasID,
+			"enforcement_mode": mode,
+		},
+	})
 	return r, nil
 }
 

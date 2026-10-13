@@ -4,6 +4,7 @@
 package retention
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/comms"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
@@ -46,7 +48,7 @@ func (s *Service) SweepReminders(ctx context.Context) (sent int, err error) {
 			       END AS threshold,
 			       GREATEST(1, CEIL(EXTRACT(EPOCH FROM (e.expires_at - NOW())) / 3600))::int AS hours_left
 			FROM entitlements e
-			WHERE e.status IN ('active','grace')
+			WHERE e.customer_account_id IS NULL AND e.status IN ('active','grace')
 			  AND e.phone IS NOT NULL AND e.phone <> ''
 			  AND e.expires_at > NOW()
 			  AND e.expires_at < NOW() + INTERVAL '72 hours'
@@ -103,7 +105,7 @@ func (s *Service) SweepRenewals(ctx context.Context) (renewed int, err error) {
 		SELECT e.id
 		FROM entitlements e
 		JOIN customers c ON c.id = e.customer_id
-		WHERE c.auto_renew
+		WHERE e.customer_account_id IS NULL AND c.auto_renew
 		  AND e.status = 'active'
 		  AND e.customer_id IS NOT NULL
 		  AND e.expires_at < NOW() + INTERVAL '1 hour'
@@ -192,7 +194,9 @@ func (s *Service) renewOne(ctx context.Context, id uuid.UUID) (bool, error) {
 	}
 
 	var snap map[string]any
-	if err := json.Unmarshal(d.snapRaw, &snap); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(d.snapRaw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&snap); err != nil {
 		return false, nil
 	}
 	price, ok := RenewalPriceKobo(snap)
@@ -201,8 +205,10 @@ func (s *Service) renewOne(ctx context.Context, id uuid.UUID) (bool, error) {
 		return false, nil
 	}
 	duration := 3600
-	if v, ok := snap["duration_sec"].(float64); ok && v > 0 {
-		duration = int(v)
+	if v, ok := snap["duration_sec"].(json.Number); ok {
+		if n, e := v.Int64(); e == nil && n > 0 && n <= 31536000 {
+			duration = int(n)
+		}
 	}
 	snap["renewed_from"] = d.id.String()
 	newSnap, _ := json.Marshal(snap)
@@ -220,6 +226,18 @@ func (s *Service) renewOne(ctx context.Context, id uuid.UUID) (bool, error) {
 		return false, err
 	}
 	if tag.RowsAffected() == 0 {
+		// A failed auto-renew is the moment a paying customer's service is
+		// about to lapse — record it independently of the rolled-back tx.
+		auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
+			OrgID:      &d.orgID,
+			ActorType:  auditlog.ActorSystem,
+			Action:     "wallet.auto_renew",
+			EntityType: "customer",
+			EntityID:   &d.custID,
+			Outcome:    auditlog.OutcomeFailure,
+			Reason:     "WALLET_INSUFFICIENT",
+			Metadata:   map[string]any{"entitlement_id": d.id, "price_kobo": price, "balance_kobo": d.balance},
+		})
 		s.notifyRenewFailed(ctx, d, price)
 		return false, nil
 	}
@@ -252,6 +270,23 @@ func (s *Service) renewOne(ctx context.Context, id uuid.UUID) (bool, error) {
 		INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
 		VALUES ($1,'entitlement',$2,'provision',$3)
 	`, d.orgID, newID, payload); err != nil {
+		return false, err
+	}
+	// Same transaction as the wallet debit: an unrecorded debit is a money-
+	// movement gap, so the audit row commits with it or not at all.
+	if err := auditlog.Record(ctx, tx, auditlog.Event{
+		OrgID:      &d.orgID,
+		ActorType:  auditlog.ActorSystem,
+		Action:     "wallet.auto_renew",
+		EntityType: "customer",
+		EntityID:   &d.custID,
+		Metadata: map[string]any{
+			"price_kobo":     price,
+			"balance_after":  d.balance - price,
+			"entitlement_id": newID,
+			"renewed_from":   d.id,
+		},
+	}); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -296,23 +331,29 @@ func nullablePhone(p string) *string {
 // WalletTopUp credits a customer wallet (HP-22). Idempotent per idempotencyKey.
 // Returns the new balance. Money in kobo only.
 func (s *Service) WalletTopUp(ctx context.Context, orgID, customerID uuid.UUID, deltaKobo int64, kind, idempotencyKey, note string) (int64, error) {
-	if deltaKobo == 0 {
+	if deltaKobo == 0 || deltaKobo > 9_000_000_000_000 || deltaKobo < -9_000_000_000_000 {
 		return 0, fmt.Errorf("retention: zero-amount wallet mutation")
 	}
 	if idempotencyKey == "" {
-		idempotencyKey = "txn:" + uuid.NewString()
+		return 0, fmt.Errorf("retention: idempotency key required")
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, orgID.String()+":customer-wallet:"+idempotencyKey); err != nil {
+		return 0, err
+	}
 	if idempotencyKey != "" {
-		var existing int
+		var same bool
 		err := tx.QueryRow(ctx, `
-			SELECT 1 FROM customer_wallet_txns WHERE org_id = $1 AND idempotency_key = $2
-		`, orgID, idempotencyKey).Scan(&existing)
+			SELECT customer_id=$3 AND delta_kobo=$4 AND kind=$5 AND COALESCE(note,'')=$6 FROM customer_wallet_txns WHERE org_id = $1 AND idempotency_key = $2
+		`, orgID, idempotencyKey, customerID, deltaKobo, kind, note).Scan(&same)
 		if err == nil {
+			if !same {
+				return 0, fmt.Errorf("retention: idempotency payload conflict")
+			}
 			var bal int64
 			err = tx.QueryRow(ctx, `SELECT balance_kobo FROM customers WHERE id = $1 AND org_id = $2`, customerID, orgID).Scan(&bal)
 			if err != nil {
@@ -322,14 +363,8 @@ func (s *Service) WalletTopUp(ctx context.Context, orgID, customerID uuid.UUID, 
 			return bal, nil
 		}
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE customers SET balance_kobo = balance_kobo + $3, updated_at = NOW()
-		WHERE id = $1 AND org_id = $2
-	`, customerID, orgID, deltaKobo); err != nil {
-		return 0, err
-	}
 	var bal int64
-	err = tx.QueryRow(ctx, `SELECT balance_kobo FROM customers WHERE id = $1 AND org_id = $2`, customerID, orgID).Scan(&bal)
+	err = tx.QueryRow(ctx, `UPDATE customers SET balance_kobo=balance_kobo+$3,updated_at=now() WHERE id=$1 AND org_id=$2 AND balance_kobo+$3 BETWEEN 0 AND 9000000000000 RETURNING balance_kobo`, customerID, orgID, deltaKobo).Scan(&bal)
 	if err != nil {
 		return 0, err
 	}
@@ -337,6 +372,20 @@ func (s *Service) WalletTopUp(ctx context.Context, orgID, customerID uuid.UUID, 
 		INSERT INTO customer_wallet_txns (org_id, customer_id, delta_kobo, kind, idempotency_key, note)
 		VALUES ($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''))
 	`, orgID, customerID, deltaKobo, kind, idempotencyKey, note); err != nil {
+		return 0, err
+	}
+	if err := auditlog.Record(ctx, tx, auditlog.Event{
+		OrgID:      &orgID,
+		ActorType:  auditlog.ActorSystem,
+		Action:     "wallet.customer_topup",
+		EntityType: "customer",
+		EntityID:   &customerID,
+		Metadata: map[string]any{
+			"delta_kobo":    deltaKobo,
+			"kind":          kind,
+			"balance_after": bal,
+		},
+	}); err != nil {
 		return 0, err
 	}
 	return bal, tx.Commit(ctx)

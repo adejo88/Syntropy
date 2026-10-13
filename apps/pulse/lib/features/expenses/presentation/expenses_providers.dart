@@ -57,7 +57,7 @@ final filteredExpensesProvider = Provider<AsyncValue<List<ExpenseRecord>>>((ref)
 final totalExpensesKoboProvider = Provider<int>((ref) {
   final expenses = ref.watch(expensesProvider);
   return expenses.maybeWhen(
-    data: (list) => list.fold<int>(0, (acc, item) => acc + item.amountKobo),
+    data: (list) => list.where((item) => item.voidedAt == null).fold<int>(0, (acc, item) => acc + item.amountKobo),
     orElse: () => 0,
   );
 });

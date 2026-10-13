@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
+	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
@@ -92,6 +94,9 @@ func (s *Service) StartGrace(ctx context.Context, intentID uuid.UUID, mac, ip, p
 		return time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := customeraccess.Check(ctx, tx, "intent", intentID); err != nil {
+		return time.Time{}, err
+	}
 
 	var (
 		orgID  uuid.UUID
@@ -278,6 +283,14 @@ func (s *Service) SweepExpired(ctx context.Context) (int, error) {
 			`, orgID, entID, payload)
 		}
 		ents.Close()
+		auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
+			OrgID:      &orgID,
+			ActorType:  auditlog.ActorSystem,
+			Action:     "sweep.grace_expired",
+			EntityType: "payment_intent",
+			EntityID:   &intentID,
+			Metadata:   map[string]any{"reason": "grace_access_until_reached"},
+		})
 		n++
 	}
 	return n, rows.Err()

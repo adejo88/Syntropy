@@ -3,8 +3,20 @@
 
 FROM node:22-alpine AS deps
 WORKDIR /app
+RUN apk add --no-cache libc6-compat wget
 COPY package.json package-lock.json ./
 RUN npm ci
+
+FROM deps AS dev
+WORKDIR /app
+COPY . .
+ENV NODE_ENV=development
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV PORT=3000
+ENV HOSTNAME=0.0.0.0
+ENV WATCHPACK_POLLING=true
+EXPOSE 3000
+CMD ["npm", "run", "dev"]
 
 FROM node:22-alpine AS builder
 WORKDIR /app
