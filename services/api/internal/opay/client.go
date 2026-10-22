@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -244,7 +245,10 @@ func (c *Client) ParseWebhook(ctx context.Context, creds gateway.Credentials, he
 	if evt.Payload.Refunded {
 		kind = "refund"
 	}
-	amt := parseInt64(evt.Payload.Amount)
+	amt, err := parseAmountKobo(evt.Payload.Amount)
+	if err != nil {
+		return gateway.WebhookEvent{}, err
+	}
 	ch := strings.ToLower(firstNonEmpty(evt.Payload.Instrument, evt.Payload.Channel))
 	return gateway.WebhookEvent{
 		Kind:              kind,
@@ -280,15 +284,17 @@ func hmacSHA3_512Hex(secret string, msg []byte) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func parseInt64(s string) int64 {
-	var n int64
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			continue
-		}
-		n = n*10 + int64(r-'0')
+// parseAmountKobo strictly parses an OPay amount (integer minor units).
+// Signs, decimals or any other non-digit input are rejected, as is <= 0.
+func parseAmountKobo(s string) (int64, error) {
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("opay: invalid amount %q: %w", s, err)
 	}
-	return n
+	if n <= 0 {
+		return 0, fmt.Errorf("opay: non-positive amount %q", s)
+	}
+	return n, nil
 }
 
 func firstNonEmpty(a, b string) string {

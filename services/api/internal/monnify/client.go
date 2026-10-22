@@ -198,7 +198,7 @@ func (c *Client) Verify(ctx context.Context, creds gateway.Credentials, provider
 	if err := json.Unmarshal(body, &out); err != nil {
 		return gateway.VerifyResult{}, err
 	}
-	paid := strings.EqualFold(out.ResponseBody.PaymentStatus, "PAID")
+	paid := IsPaidStatus(out.ResponseBody.PaymentStatus)
 	amt, err := ParseNairaToKobo(out.ResponseBody.AmountPaid)
 	if err != nil && paid {
 		return gateway.VerifyResult{}, err
@@ -243,7 +243,7 @@ func (c *Client) ParseWebhook(ctx context.Context, creds gateway.Credentials, he
 	status := evt.EventData.PaymentStatus
 	kind := "ignore"
 	et := strings.ToUpper(evt.EventType)
-	if strings.EqualFold(status, "PAID") || strings.Contains(et, "SUCCESSFUL_TRANSACTION") {
+	if IsPaidStatus(status) || strings.Contains(et, "SUCCESSFUL_TRANSACTION") {
 		kind = "paid"
 	}
 	if strings.Contains(et, "REFUND") || strings.Contains(et, "REVERSED") || strings.EqualFold(status, "REVERSED") {
@@ -288,4 +288,16 @@ func truncate(b []byte, n int) string {
 		return s[:n]
 	}
 	return s
+}
+
+// IsPaidStatus is the single rule for Monnify payment statuses that mean the
+// customer paid at least something. OVERPAID counts as paid (Monnify reports
+// overpayments under SUCCESSFUL_TRANSACTION webhooks too); callers must still
+// compare the amount against the expected price to reject underpayment.
+func IsPaidStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "PAID", "OVERPAID":
+		return true
+	}
+	return false
 }
