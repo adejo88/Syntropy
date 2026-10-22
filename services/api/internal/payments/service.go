@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -947,27 +948,47 @@ func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInpu
 
 	// Already paid path: ensure payment row exists (idempotent webhook retry)
 	if !CanFulfillStatus(status) {
-		_ = s.insertPaymentRow(ctx, tx, orgID, intentID, in.Reference, txID, in.AmountKobo, in.Channel, in.Raw, in.Provider, providerTx)
+		if err := s.insertPaymentRow(ctx, tx, orgID, intentID, in.Reference, txID, in.AmountKobo, in.Channel, in.Raw, in.Provider, providerTx); err != nil {
+			// Intent is already paid, so do not fail the webhook retry, but do
+			// not hide a missing payment record either.
+			slog.Error("payments: replay insert payment row failed",
+				"org_id", orgID, "intent_id", intentID, "reference", in.Reference, "provider", in.Provider, "err", err)
+		}
 		return tx.Commit(ctx)
 	}
 
-	// Paid during grace: drop grace entitlements then continue fulfill
+	// Paid during grace: drop grace entitlements then continue fulfill.
+	// Collect IDs and close the rows before running more statements on the
+	// same connection; pgx rejects Exec with "conn busy" while rows are open.
 	if status == "grace_active" {
-		rows, _ := tx.Query(ctx, `
-			SELECT id FROM entitlements WHERE payment_intent_id = $1 AND source = 'grace'
+		rows, err := tx.Query(ctx, `
+			SELECT id FROM entitlements
+			WHERE payment_intent_id = $1 AND source = 'grace' AND status <> 'revoked'
 		`, intentID)
-		for rows != nil && rows.Next() {
-			var ge uuid.UUID
-			_ = rows.Scan(&ge)
-			_, _ = tx.Exec(ctx, `UPDATE entitlements SET status = 'revoked', updated_at = NOW() WHERE id = $1`, ge)
-			payload, _ := json.Marshal(map[string]string{"entitlement_id": ge.String()})
-			_, _ = tx.Exec(ctx, `
+		if err != nil {
+			return fmt.Errorf("list grace entitlements: %w", err)
+		}
+		graceIDs, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return fmt.Errorf("scan grace entitlements: %w", err)
+		}
+		for _, ge := range graceIDs {
+			if _, err := tx.Exec(ctx, `
+				UPDATE entitlements SET status = 'revoked', updated_at = NOW()
+				WHERE id = $1 AND status <> 'revoked'
+			`, ge); err != nil {
+				return fmt.Errorf("revoke grace entitlement %s: %w", ge, err)
+			}
+			payload, err := json.Marshal(map[string]string{"entitlement_id": ge.String()})
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
 				INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
 				VALUES ($1, 'entitlement', $2, 'coa_disconnect', $3)
-			`, orgID, ge, payload)
-		}
-		if rows != nil {
-			rows.Close()
+			`, orgID, ge, payload); err != nil {
+				return fmt.Errorf("enqueue grace disconnect %s: %w", ge, err)
+			}
 		}
 	}
 
@@ -1106,22 +1127,36 @@ func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInpu
 }
 
 func (s *Service) insertPaymentRow(ctx context.Context, tx pgx.Tx, orgID, intentID uuid.UUID, reference string, txID, amount int64, channel string, raw json.RawMessage, provider, providerTx string) error {
-	_, err := tx.Exec(ctx, `
+	// Run the multi-provider insert inside a savepoint. If it fails, Postgres
+	// aborts only the savepoint, so the legacy fallback can still run instead
+	// of failing with 25P02 (current transaction is aborted).
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	_, firstErr := sp.Exec(ctx, `
 		INSERT INTO payments (
 			org_id, intent_id, paystack_reference, paystack_transaction_id,
 			amount_kobo, channel, paid_at, raw_event, provider, provider_transaction_id
 		) VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7,$8,$9)
 		ON CONFLICT (paystack_transaction_id) DO NOTHING
 	`, orgID, intentID, reference, txID, amount, channel, raw, provider, providerTx)
-	if err != nil {
-		// Fallback without multi-provider columns
-		_, err = tx.Exec(ctx, `
-			INSERT INTO payments (org_id, intent_id, paystack_reference, paystack_transaction_id, amount_kobo, channel, paid_at, raw_event)
-			VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7)
-			ON CONFLICT (paystack_transaction_id) DO NOTHING
-		`, orgID, intentID, reference, txID, amount, channel, raw)
+	if firstErr == nil {
+		return sp.Commit(ctx)
 	}
-	return err
+	if err := sp.Rollback(ctx); err != nil {
+		return errors.Join(firstErr, err)
+	}
+	// Fallback without multi-provider columns
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO payments (org_id, intent_id, paystack_reference, paystack_transaction_id, amount_kobo, channel, paid_at, raw_event)
+		VALUES ($1,$2,$3,$4,$5,$6,NOW(),$7)
+		ON CONFLICT (paystack_transaction_id) DO NOTHING
+	`, orgID, intentID, reference, txID, amount, channel, raw); err != nil {
+		return fmt.Errorf("insert payment: %w (fallback: %v)", firstErr, err)
+	}
+	slog.Warn("payments: insert used legacy fallback", "intent_id", intentID, "provider", provider, "err", firstErr)
+	return nil
 }
 
 func syntheticNumericTxID(provider, ref string) int64 {
