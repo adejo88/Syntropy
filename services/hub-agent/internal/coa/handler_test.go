@@ -1,6 +1,10 @@
 package coa
 
-import "testing"
+import (
+	"crypto/hmac"
+	"crypto/md5"
+	"testing"
+)
 
 func TestEncodeAttr(t *testing.T) {
 	b := encodeAttr(1, []byte("e_abc"))
@@ -13,6 +17,9 @@ func TestDisconnectPacketHasMessageAuthenticator(t *testing.T) {
 	pkt := buildPacket(40, "secret", "e_user", "sess-1", "syn-nas", nil)
 	if pkt[0] != 40 {
 		t.Fatalf("code %d", pkt[0])
+	}
+	if pkt[20] != 80 {
+		t.Fatal("Message-Authenticator must be the first attribute")
 	}
 	if !hasAttr(pkt, 80) {
 		t.Fatal("missing Message-Authenticator")
@@ -33,6 +40,51 @@ func TestDisconnectPacketHasMessageAuthenticator(t *testing.T) {
 	}
 	if zero {
 		t.Fatal("Message-Authenticator must not be all zeros")
+	}
+}
+
+func TestDisconnectAuthenticatorCoversMessageAuthenticator(t *testing.T) {
+	const secret = "secret"
+	pkt := buildPacket(40, secret, "e_user", "sess-1", "syn-nas", nil)
+	auth := append([]byte(nil), pkt[4:20]...)
+	ma := append([]byte(nil), attrValue(pkt, 80)...)
+	zeroed := append([]byte(nil), pkt...)
+	off := attrOffset(zeroed, 80)
+	if off < 22 {
+		t.Fatal("could not locate Message-Authenticator")
+	}
+	copy(zeroed[off:off+16], make([]byte, 16))
+	mac := hmac.New(md5.New, []byte(secret))
+	mac.Write(zeroed)
+	if !hmac.Equal(mac.Sum(nil), ma) {
+		t.Fatal("Message-Authenticator was not taken over the request authenticator")
+	}
+	copy(zeroed[4:20], make([]byte, 16))
+	sum := md5.New()
+	sum.Write(zeroed)
+	sum.Write([]byte(secret))
+	if !hmac.Equal(sum.Sum(nil), auth) {
+		t.Fatal("request authenticator was not the accounting-style digest")
+	}
+}
+
+func TestClassicPacketOmitsMessageAuthenticator(t *testing.T) {
+	const secret = "secret"
+	pkt := buildPacketClassic(40, secret, "e_user", "sess-1", "syn-nas", nil)
+	if hasAttr(pkt, 80) {
+		t.Fatal("classic packet must not carry Message-Authenticator")
+	}
+	if hasAttr(pkt, 55) {
+		t.Fatal("event timestamp is not part of the classic packet")
+	}
+	auth := append([]byte(nil), pkt[4:20]...)
+	zeroed := append([]byte(nil), pkt...)
+	copy(zeroed[4:20], make([]byte, 16))
+	sum := md5.New()
+	sum.Write(zeroed)
+	sum.Write([]byte(secret))
+	if !hmac.Equal(sum.Sum(nil), auth) {
+		t.Fatal("classic authenticator was not the accounting-style digest")
 	}
 }
 

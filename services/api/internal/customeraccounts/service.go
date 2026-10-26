@@ -16,16 +16,18 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
+	"github.com/salanium/syntropy/services/api/internal/fleet"
 )
 
 var (
-	errCredentials    = errors.New("Phone or password is incorrect")
-	errPassword       = errors.New("Use 15–128 characters and avoid common or repeated passwords")
-	errUnavailable    = errors.New("Account registration is unavailable at this hotspot")
-	errConflict       = errors.New("Unable to create this account. Sign in or contact hotspot support")
-	errLimited        = errors.New("Too many attempts. Please try again later")
-	errReauth         = errors.New("Confirm your current password before continuing")
-	errActionRequired = errors.New("Active plans or pending purchases must be resolved before closing your account")
+	errCredentials     = errors.New("Phone or password is incorrect")
+	errPassword        = errors.New("Use 15–128 characters and avoid common or repeated passwords")
+	errUnavailable     = errors.New("Account registration is unavailable at this hotspot")
+	errConflict        = errors.New("Unable to create this account. Sign in or contact hotspot support")
+	errLimited         = errors.New("Too many attempts. Please try again later")
+	errReauth          = errors.New("Confirm your current password before continuing")
+	errActionRequired  = errors.New("Active plans or pending purchases must be resolved before closing your account")
+	errHotspotNotFound = errors.New("This hotspot is not available")
 )
 
 type Service struct {
@@ -65,10 +67,33 @@ func (s *Service) limit(ctx context.Context, org uuid.UUID, key string, max int)
 	}
 	return nil
 }
-func (s *Service) router(ctx context.Context, slug string) (uuid.UUID, uuid.UUID, error) {
+func (s *Service) router(ctx context.Context, slug string) (uuid.UUID, uuid.UUID, string, error) {
+	org, id, canonical, err := s.routerBySlug(ctx, slug)
+	if errors.Is(err, pgx.ErrNoRows) && slug == fleet.LegacyCaptiveSlug {
+		var n int
+		var only string
+		qerr := s.pool.QueryRow(ctx, `
+			SELECT count(*), COALESCE(min(r.portal_slug), '')
+			FROM routers r JOIN organizations o ON o.id = r.org_id
+			WHERE r.status <> 'disabled' AND o.status = 'active'
+		`).Scan(&n, &only)
+		if qerr != nil {
+			return uuid.Nil, uuid.Nil, "", qerr
+		}
+		if next, ok := fleet.SoleRouterSlug(slug, false, n, only); ok {
+			org, id, canonical, err = s.routerBySlug(ctx, next)
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, uuid.Nil, "", errHotspotNotFound
+	}
+	return org, id, canonical, err
+}
+func (s *Service) routerBySlug(ctx context.Context, slug string) (uuid.UUID, uuid.UUID, string, error) {
 	var org, id uuid.UUID
-	err := s.pool.QueryRow(ctx, `SELECT r.org_id,r.id FROM routers r JOIN organizations o ON o.id=r.org_id WHERE r.portal_slug=$1 AND r.status<>'disabled' AND o.status='active'`, slug).Scan(&org, &id)
-	return org, id, err
+	var canonical string
+	err := s.pool.QueryRow(ctx, `SELECT r.org_id, r.id, r.portal_slug FROM routers r JOIN organizations o ON o.id=r.org_id WHERE r.portal_slug=$1 AND r.status<>'disabled' AND o.status='active'`, slug).Scan(&org, &id, &canonical)
+	return org, id, canonical, err
 }
 func (s *Service) settings(ctx context.Context, org uuid.UUID) (bool, bool, error) {
 	var register, buy bool

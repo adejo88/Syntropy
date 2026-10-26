@@ -29,9 +29,30 @@ func CanFulfillStatus(status string) bool {
 	}
 }
 
+// SessionGrantNeeded is true when a verified session payment still has no
+// payment entitlement. fulfilled is an idempotent skip once that grant
+// exists. It is not a skip when grace provisioning marked the intent
+// fulfilled before the customer paid: the receipt is real and the paid
+// access was never created.
+func SessionGrantNeeded(status, fulfillment string, paymentGrants int) bool {
+	if fulfillment == "voucher" {
+		return false
+	}
+	if CanFulfillStatus(status) {
+		return true
+	}
+	return status == "fulfilled" && paymentGrants == 0
+}
+
 // IsTerminalMoneyStatus is a refund/dispute that must never be fulfilled again.
 func IsTerminalMoneyStatus(status string) bool {
 	return status == "refunded" || status == "disputed"
+}
+
+// RefundCutsAccess is true when recorded refunds cover the captured charge.
+// A smaller refund is an adjustment and leaves the paid login in place.
+func RefundCutsAccess(refundedKobo, capturedKobo int64) bool {
+	return capturedKobo > 0 && refundedKobo >= capturedKobo
 }
 
 // NewHandoffToken is a 32-byte secret bound to an intent/entitlement reveal.

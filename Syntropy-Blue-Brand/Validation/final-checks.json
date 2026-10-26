@@ -1,0 +1,32 @@
+{
+  "finalFrameChecks": {
+    "logo-colour": {
+      "pixelIdentical": true
+    },
+    "logo-dark": {
+      "pixelIdentical": true
+    },
+    "logo-mono": {
+      "pixelIdentical": true
+    },
+    "logo-white": {
+      "pixelIdentical": true
+    },
+    "icon-colour": {
+      "pixelIdentical": true
+    },
+    "icon-dark": {
+      "pixelIdentical": true
+    },
+    "icon-mono": {
+      "pixelIdentical": true
+    },
+    "icon-white": {
+      "pixelIdentical": true
+    }
+  },
+  "darkBackground": "rgb(7, 10, 15)",
+  "reducedMotion": true,
+  "preservedFormerFiles": 206,
+  "formerFilesUnchanged": true
+}

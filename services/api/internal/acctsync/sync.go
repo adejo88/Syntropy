@@ -176,9 +176,15 @@ func enforceActive(ctx context.Context, pool *pgxpool.Pool) error {
 				"session_timeout": pushTimeout,
 				"rate_limit":      pushRate,
 			})
+			// One in-flight refresh per entitlement. A silent NAS used to leave the
+			// previous upgrade pending, and the next sync inserted another.
 			_, _ = pool.Exec(ctx, `
 				INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
-				VALUES ($1, 'entitlement', $2, 'upgrade', $3)
+				SELECT $1, 'entitlement', $2, 'upgrade', $3
+				WHERE NOT EXISTS (
+					SELECT 1 FROM outbox
+					WHERE aggregate_id = $2 AND event_type = 'upgrade' AND status IN ('pending', 'processing')
+				)
 			`, orgID, entID, payload)
 		}
 	}

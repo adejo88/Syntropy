@@ -27,7 +27,11 @@ type AccessPoint = {
   id: string;
   name: string;
   mac_address: string;
-  applied: boolean;
+  uplink_port: string;
+  address?: string;
+  vlan_id: number;
+  lease_applied: boolean;
+  bypass_present: boolean;
 };
 
 export function RouterAccessPointsCard({
@@ -43,6 +47,7 @@ export function RouterAccessPointsCard({
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [mac, setMac] = useState("");
+  const [uplink, setUplink] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [removing, setRemoving] = useState<AccessPoint | null>(null);
 
@@ -72,7 +77,11 @@ export function RouterAccessPointsCard({
     try {
       const res = await authFetch(`/v1/routers/${routerId}/access-points`, token, {
         method: "POST",
-        body: JSON.stringify({ name: name.trim(), mac_address: mac.trim() }),
+        body: JSON.stringify({
+          name: name.trim(),
+          mac_address: mac.trim(),
+          uplink_port: uplink.trim(),
+        }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -81,11 +90,17 @@ export function RouterAccessPointsCard({
       }
       setName("");
       setMac("");
+      setUplink("");
+      const address = body.access_point?.address as string | undefined;
       if (body.applied) {
-        toast.success("Access point added. It can use the internet. Phones on it still see the portal.");
+        toast.success(
+          address
+            ? `Access point added. Management address ${address} on VLAN 88.`
+            : "Access point added. Management lease is on VLAN 88.",
+        );
       } else {
         toast.warning(
-          body.reason || "Saved. The bypass installs when the router is online.",
+          body.reason || "Saved. The management lease installs when the router is online.",
         );
       }
       await load();
@@ -96,21 +111,44 @@ export function RouterAccessPointsCard({
     }
   }
 
-  async function retry(ap: AccessPoint) {
+  async function install(ap: AccessPoint) {
     setBusy(ap.id);
     try {
       const res = await authFetch(
-        `/v1/routers/${routerId}/access-points/${ap.id}/bypass`,
+        `/v1/routers/${routerId}/access-points/${ap.id}/install`,
         token,
         { method: "POST" },
       );
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(body.error?.message || "Could not install the bypass");
+        toast.error(body.error?.message || "Could not install the management lease");
         return;
       }
-      if (body.applied) toast.success("Bypass installed on the router");
-      else toast.warning(body.reason || "Router did not accept the bypass yet");
+      if (body.applied) toast.success("Management lease installed on the router");
+      else toast.warning(body.reason || "Router did not accept the management lease yet");
+      await load();
+    } catch {
+      toast.error("Network error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function clearBypass(ap: AccessPoint) {
+    setBusy(`bypass-${ap.id}`);
+    try {
+      const res = await authFetch(
+        `/v1/routers/${routerId}/access-points/${ap.id}/clear-bypass`,
+        token,
+        { method: "POST" },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(body.error?.message || "Could not remove the old bypass");
+        return;
+      }
+      if (body.applied) toast.success("Old hotspot bypass removed");
+      else toast.warning(body.reason || "Router did not remove the old bypass yet");
       await load();
     } catch {
       toast.error("Network error");
@@ -142,6 +180,8 @@ export function RouterAccessPointsCard({
     }
   }
 
+  const canAdd = name.trim() !== "" && mac.trim() !== "" && uplink.trim() !== "";
+
   return (
     <Card size="sm" className="lg:col-span-2">
       <CardHeader>
@@ -150,15 +190,20 @@ export function RouterAccessPointsCard({
           Access points
         </CardTitle>
         <CardDescription>
-          Plug the AP into a hotspot port in bridge mode, with its own DHCP and
-          portal turned off. Adding it here lets that AP reach the internet.
-          Phones on its Wi-Fi still get the Syntropy portal.
-          {online ? "" : " The router is offline, so a new AP is saved and installed when it reconnects."}
+          Each access point gets a static address on management VLAN 88. Phones
+          on its Wi-Fi stay untagged on guest VLAN 100 and still see the portal.
+          {online ? "" : " The router is offline, so a new access point is saved and installed when it reconnects."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+          <li>Put the access point in bridge mode. Turn its DHCP server and NAT off.</li>
+          <li>Set its management VLAN to 88 and leave the guest SSID untagged (PVID 100).</li>
+          <li>Plug it into the Ethernet port you enter below. That port becomes a trunk.</li>
+        </ul>
+
         <form
-          className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
+          className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_9rem_auto] lg:items-end"
           onSubmit={(event) => {
             event.preventDefault();
             void addPoint();
@@ -187,7 +232,18 @@ export function RouterAccessPointsCard({
               required
             />
           </div>
-          <Button type="submit" disabled={busy !== null || !name.trim() || !mac.trim()}>
+          <div className="space-y-1.5">
+            <Label htmlFor="ap-uplink">Uplink port</Label>
+            <Input
+              id="ap-uplink"
+              value={uplink}
+              onChange={(event) => setUplink(event.target.value)}
+              placeholder="ether3"
+              spellCheck={false}
+              required
+            />
+          </div>
+          <Button type="submit" disabled={busy !== null || !canAdd}>
             {busy === "add" ? <Loader2 className="size-4 animate-spin" /> : null}
             Add access point
           </Button>
@@ -203,22 +259,40 @@ export function RouterAccessPointsCard({
               <li key={ap.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-foreground">{ap.name}</p>
-                  <p className="font-mono text-xs text-muted-foreground">{ap.mac_address}</p>
+                  <p className="font-mono text-xs text-muted-foreground">
+                    {ap.mac_address}
+                    {ap.uplink_port ? ` · ${ap.uplink_port}` : ""}
+                    {ap.address ? ` · ${ap.address}` : ""}
+                    {` · VLAN ${ap.vlan_id || 88}`}
+                  </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-medium text-muted-foreground">
-                    {ap.applied ? "Bypass installed" : "Not on the router yet"}
+                    {ap.lease_applied ? "Management lease installed" : "Not on the router yet"}
+                    {ap.bypass_present ? " · old bypass still present" : ""}
                   </span>
-                  {!ap.applied ? (
+                  {!ap.lease_applied ? (
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
                       disabled={busy !== null}
-                      onClick={() => void retry(ap)}
+                      onClick={() => void install(ap)}
                     >
                       {busy === ap.id ? <Loader2 className="size-4 animate-spin" /> : null}
-                      Install bypass
+                      Install management
+                    </Button>
+                  ) : null}
+                  {ap.lease_applied && ap.bypass_present ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy !== null}
+                      onClick={() => void clearBypass(ap)}
+                    >
+                      {busy === `bypass-${ap.id}` ? <Loader2 className="size-4 animate-spin" /> : null}
+                      Remove old bypass
                     </Button>
                   ) : null}
                   <Button
@@ -243,8 +317,9 @@ export function RouterAccessPointsCard({
           <DialogHeader>
             <DialogTitle>Remove {removing?.name}?</DialogTitle>
             <DialogDescription>
-              The access point goes back onto the captive portal, so it may lose
-              its own internet. Phones already on its Wi-Fi keep using the hotspot.
+              The management lease comes off VLAN 88. If no other access point
+              uses {removing?.uplink_port || "that port"}, it goes back to a guest
+              access port. Phones already on its Wi-Fi stay on the guest network.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

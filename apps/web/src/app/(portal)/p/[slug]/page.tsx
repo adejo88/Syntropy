@@ -149,6 +149,13 @@ export default function PortalVoucherPage() {
     if (!slug) return;
     try {
       const data = await fetchPackages(slug);
+      if (data.router_slug && data.router_slug !== slug) {
+        const q = search.toString();
+        router.replace(
+          `/p/${encodeURIComponent(data.router_slug)}${q ? `?${q}` : ""}`,
+        );
+        return;
+      }
       setSite(data.site_name || "");
       setBranding(data.branding ?? null);
       setLoginHosts(data.hotspot_login_hosts ?? []);

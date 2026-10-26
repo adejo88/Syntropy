@@ -65,10 +65,31 @@ func TestCanFulfillStatus(t *testing.T) {
 			t.Fatalf("%s is already paid — idempotent skip, not a new grant path", s)
 		}
 	}
+	if !SessionGrantNeeded("grace_active", "session", 0) {
+		t.Fatal("grace must still accept the later payment")
+	}
+	if !SessionGrantNeeded("fulfilled", "session", 0) {
+		t.Fatal("fulfilled with no payment grant must still grant access")
+	}
+	if SessionGrantNeeded("fulfilled", "session", 1) {
+		t.Fatal("an existing payment grant must not be duplicated")
+	}
+	if SessionGrantNeeded("fulfilled", "voucher", 0) || SessionGrantNeeded("paid", "session", 0) {
+		t.Fatal("voucher fulfillment and an in-progress payment must not open a second session grant")
+	}
 	for _, s := range []string{"refunded", "disputed"} {
 		if !IsTerminalMoneyStatus(s) {
 			t.Fatalf("%s must be terminal", s)
 		}
+	}
+}
+
+func TestRefundCutsAccessOnlyWhenCapturedAmountIsCovered(t *testing.T) {
+	if RefundCutsAccess(3000, 10000) || RefundCutsAccess(0, 10000) || RefundCutsAccess(10000, 0) {
+		t.Fatal("a partial refund or an unknown capture must leave access in place")
+	}
+	if !RefundCutsAccess(10000, 10000) || !RefundCutsAccess(12000, 10000) {
+		t.Fatal("a refund that covers the captured amount must remove access")
 	}
 }
 

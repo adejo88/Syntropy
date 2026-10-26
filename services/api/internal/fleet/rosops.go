@@ -36,6 +36,9 @@ const (
 	// hotspot active session for Params["user"] via the ROS API channel when
 	// RADIUS CoA gets no ACK (device-verified 2026-10-05).
 	OpActionDisconnectSession = "disconnect_session"
+	// OpActionEnsureCoASource mirrors ros.OpEnsureCoASource. It is the only
+	// push that may write /radius, and only to register the hub tunnel address.
+	OpActionEnsureCoASource = "ensure_coa_source"
 )
 
 func rmWhere(menu string, match map[string]string) ConfigOp {
@@ -50,13 +53,37 @@ func setOp(menu string, match, params map[string]string) ConfigOp {
 	return ConfigOp{Menu: menu, Action: OpActionSet, Match: match, Params: params}
 }
 
+// CoASourceOps makes RouterOS answer CoA from the hub tunnel address.
+// Hotspot auth stays on the public RADIUS server. service=login is unused by
+// the hotspot profile, so this entry is only the CoA source match RouterOS
+// requires: incoming packets are accepted from addresses listed in /radius.
+func CoASourceOps(hubIP, secret string) []ConfigOp {
+	hubIP = strings.TrimSpace(hubIP)
+	secret = strings.TrimSpace(secret)
+	if hubIP == "" || secret == "" {
+		return nil
+	}
+	return []ConfigOp{
+		setOp("/radius/incoming", nil, map[string]string{"accept": "yes", "port": "3799"}),
+		// Drop any previous syntropy-coa-in. A plain add lands after
+		// syntropy-input-final-drop and the packet never reaches RADIUS.
+		// The hub places the replacement before that drop.
+		rmWhere("/ip/firewall/filter", map[string]string{"comment": "syntropy-coa-in"}),
+		{
+			Menu:   "/radius",
+			Action: OpActionEnsureCoASource,
+			Params: map[string]string{"address": hubIP, "secret": secret},
+		},
+	}
+}
+
 // opsToRSC renders ops as an idempotent RouterOS script so zero-touch fallback
 // stays derived from the exact same source of truth as the push.
 func opsToRSC(ops []ConfigOp) string {
 	var b strings.Builder
 	for _, op := range ops {
 		line := renderOpLine(op)
-		if op.Optional && op.Action != OpActionReboot {
+		if scriptOnError(op) {
 			fmt.Fprintf(&b, ":do { %s } on-error={}\n", line)
 			continue
 		}
@@ -64,6 +91,28 @@ func opsToRSC(ops []ConfigOp) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// scriptOnError keeps a pasted retry from aborting on "already exists"
+// for bridge, VLAN, and bridge-port creates. Those adds are not optional
+// on the live push: a real failure, such as a missing parent interface,
+// must stop the batch. Hardware ops stay optional and keep the wrapper.
+func scriptOnError(op ConfigOp) bool {
+	if op.Action == OpActionReboot {
+		return false
+	}
+	if op.Optional {
+		return true
+	}
+	if op.Action != OpActionAdd {
+		return false
+	}
+	switch op.Menu {
+	case "/interface/bridge", "/interface/vlan", "/interface/bridge/port":
+		return true
+	default:
+		return false
+	}
 }
 
 func renderOpLine(op ConfigOp) string {
@@ -143,7 +192,7 @@ func RebootOps() []ConfigOp {
 // TetherEnableOps mirrors TetherEnableRSC: block Personal Hotspot sharing
 // without recreating the hotspot or kicking current sessions.
 func TetherEnableOps() []ConfigOp {
-	return singleDeviceOps("bridge-syntropy-hs")
+	return singleDeviceOps(GuestVLANName)
 }
 
 // singleDeviceOps mirrors WriteSingleDeviceEnforcement as typed ops.
@@ -151,7 +200,7 @@ func TetherEnableOps() []ConfigOp {
 // actions, so rule reordering and IPv6 [:parse] blocks stay bootstrap-only.
 func singleDeviceOps(bridge string) []ConfigOp {
 	if bridge == "" {
-		bridge = "bridge-syntropy-hs"
+		bridge = GuestVLANName
 	}
 	mangle := "/ip/firewall/mangle"
 	filter := "/ip/firewall/filter"
@@ -231,9 +280,15 @@ func HardeningPackOps() []ConfigOp {
 		addOp(filter, map[string]string{
 			"chain": "input", "action": "drop", "comment": "syntropy-input-final-drop",
 		}),
-		// Guests on the hotspot bridge must not reach the WG mgmt plane.
+		// Guests must not reach the WG management plane. Keep the flat-bridge
+		// rule for routers that have not been cut over, and add the guest VLAN
+		// rule for routers that have. A missing interface is optional below.
 		addOp(filter, map[string]string{
 			"chain": "forward", "action": "drop", "in-interface": "bridge-syntropy-hs",
+			"out-interface": "wg-syntropy", "comment": "syntropy-fwd-block-guest-wg",
+		}),
+		addOp(filter, map[string]string{
+			"chain": "forward", "action": "drop", "in-interface": GuestVLANName,
 			"out-interface": "wg-syntropy", "comment": "syntropy-fwd-block-guest-wg",
 		}),
 		// Side-channel hardening extras (HP-13).
@@ -250,7 +305,9 @@ func HardeningPackOps() []ConfigOp {
 	// bridge, and a failed op must degrade to a note, not fail the whole batch.
 	for i := range ops {
 		if ops[i].Params["in-interface"] == "bridge-syntropy-mgmt" ||
-			ops[i].Params["in-interface"] == "bridge-syntropy-hs" {
+			ops[i].Params["in-interface"] == "bridge-syntropy-hs" ||
+			ops[i].Params["in-interface"] == GuestVLANName ||
+			ops[i].Params["in-interface"] == APVLANName {
 			ops[i].Optional = true
 		}
 	}
@@ -316,8 +373,16 @@ func HardeningPackFull(p HardeningPackParams) []ConfigOp {
 			"in-interface": "bridge-syntropy-hs", "out-interface-list": "WAN", "comment": "syntropy-block-smtp",
 		}),
 		addOp(filter, map[string]string{
+			"chain": "forward", "action": "drop", "protocol": "tcp", "dst-port": "25",
+			"in-interface": GuestVLANName, "out-interface-list": "WAN", "comment": "syntropy-block-smtp",
+		}),
+		addOp(filter, map[string]string{
 			"chain": "input", "action": "drop", "protocol": "udp", "src-port": "67",
 			"in-interface": "bridge-syntropy-hs", "comment": "syntropy-drop-rogue-dhcp",
+		}),
+		addOp(filter, map[string]string{
+			"chain": "input", "action": "drop", "protocol": "udp", "src-port": "67",
+			"in-interface": GuestVLANName, "comment": "syntropy-drop-rogue-dhcp",
 		}),
 	} {
 		op.Optional = true
@@ -330,10 +395,68 @@ func HardeningPackFull(p HardeningPackParams) []ConfigOp {
 		})
 		op.Optional = true
 		ops = append(ops, op)
+		vlanOp := addOp(filter, map[string]string{
+			"chain": "forward", "action": "drop", "protocol": "tcp", "dst-port": "443",
+			"in-interface": GuestVLANName, "tls-host": doh, "comment": "syntropy-block-doh",
+		})
+		vlanOp.Optional = true
+		ops = append(ops, vlanOp)
 	}
 	// NOTE: the guarded factory-admin disable is NOT part of this batch —
 	// /user set disabled needs the `password` policy, which the syntropy-edge
 	// push user deliberately lacks (device-verified 2026-10-04). It travels as
 	// its own batch authenticated as the named admin (PushGuardedAdminDisable).
+	return ops
+}
+
+// guestPlaneFirewallOps retargets guest firewall rules onto the guest VLAN
+// and adds the access-point isolation rules. The terminal input drop is
+// removed and added again so the new accepts stay ahead of it.
+func guestPlaneFirewallOps(guestNet string) []ConfigOp {
+	if guestNet == "" {
+		guestNet = "10.10.0.0/24"
+	}
+	filter := "/ip/firewall/filter"
+	comments := []string{
+		"syntropy-lan-dns-udp", "syntropy-lan-dns-tcp", "syntropy-lan-dhcp", "syntropy-lan-icmp",
+		"syntropy-ap-dhcp", "syntropy-ap-dns-udp", "syntropy-ap-dns-tcp", "syntropy-ap-icmp",
+		"syntropy-reject-dot", "syntropy-reject-dot-fwd", "syntropy-block-doq", "syntropy-block-doq-fwd",
+		"syntropy-block-smtp", "syntropy-block-doh", "syntropy-drop-rogue-dhcp",
+		"syntropy-drop-guest-ap", "syntropy-drop-ap-guest", "syntropy-ap-wan",
+		"syntropy-hotspot-local", "syntropy-input-final-drop", "syntropy-fwd-block-guest-wg",
+	}
+	var ops []ConfigOp
+	for _, comment := range comments {
+		ops = append(ops, rmWhere(filter, map[string]string{"comment": comment}))
+	}
+	accept := func(params map[string]string) {
+		ops = append(ops, addOp(filter, params))
+	}
+	accept(map[string]string{"chain": "input", "action": "accept", "protocol": "udp", "dst-port": "53", "in-interface": GuestVLANName, "comment": "syntropy-lan-dns-udp"})
+	accept(map[string]string{"chain": "input", "action": "accept", "protocol": "tcp", "dst-port": "53", "in-interface": GuestVLANName, "comment": "syntropy-lan-dns-tcp"})
+	accept(map[string]string{"chain": "input", "action": "accept", "protocol": "udp", "dst-port": "67", "in-interface": GuestVLANName, "comment": "syntropy-lan-dhcp"})
+	accept(map[string]string{"chain": "input", "action": "accept", "protocol": "icmp", "in-interface": GuestVLANName, "comment": "syntropy-lan-icmp"})
+	accept(map[string]string{"chain": "input", "action": "accept", "protocol": "udp", "dst-port": "67", "in-interface": APVLANName, "src-address": APSubnet, "comment": "syntropy-ap-dhcp"})
+	accept(map[string]string{"chain": "input", "action": "accept", "protocol": "udp", "dst-port": "53", "in-interface": APVLANName, "src-address": APSubnet, "comment": "syntropy-ap-dns-udp"})
+	accept(map[string]string{"chain": "input", "action": "accept", "protocol": "tcp", "dst-port": "53", "in-interface": APVLANName, "src-address": APSubnet, "comment": "syntropy-ap-dns-tcp"})
+	accept(map[string]string{"chain": "input", "action": "accept", "protocol": "icmp", "in-interface": APVLANName, "src-address": APSubnet, "comment": "syntropy-ap-icmp"})
+	accept(map[string]string{"chain": "input", "action": "accept", "protocol": "tcp", "dst-port": "80,443,64872-64875", "in-interface": GuestVLANName, "comment": "syntropy-hotspot-local"})
+	accept(map[string]string{"chain": "forward", "action": "accept", "in-interface": APVLANName, "out-interface-list": "WAN", "comment": "syntropy-ap-wan"})
+	drop := func(params map[string]string) {
+		ops = append(ops, addOp(filter, params))
+	}
+	drop(map[string]string{"chain": "input", "action": "reject", "reject-with": "tcp-reset", "protocol": "tcp", "dst-port": "853", "in-interface": GuestVLANName, "comment": "syntropy-reject-dot"})
+	drop(map[string]string{"chain": "forward", "action": "reject", "reject-with": "tcp-reset", "protocol": "tcp", "dst-port": "853", "in-interface": GuestVLANName, "comment": "syntropy-reject-dot-fwd"})
+	drop(map[string]string{"chain": "input", "action": "drop", "protocol": "udp", "dst-port": "853", "in-interface": GuestVLANName, "comment": "syntropy-block-doq"})
+	drop(map[string]string{"chain": "forward", "action": "drop", "protocol": "udp", "dst-port": "853", "in-interface": GuestVLANName, "comment": "syntropy-block-doq-fwd"})
+	drop(map[string]string{"chain": "forward", "action": "drop", "protocol": "tcp", "dst-port": "25", "in-interface": GuestVLANName, "out-interface-list": "WAN", "comment": "syntropy-block-smtp"})
+	for _, doh := range dohBlockHosts {
+		drop(map[string]string{"chain": "forward", "action": "drop", "protocol": "tcp", "dst-port": "443", "in-interface": GuestVLANName, "tls-host": doh, "comment": "syntropy-block-doh"})
+	}
+	drop(map[string]string{"chain": "input", "action": "drop", "protocol": "udp", "src-port": "67", "in-interface": GuestVLANName, "comment": "syntropy-drop-rogue-dhcp"})
+	drop(map[string]string{"chain": "forward", "action": "drop", "in-interface": GuestVLANName, "dst-address": APSubnet, "comment": "syntropy-drop-guest-ap"})
+	drop(map[string]string{"chain": "forward", "action": "drop", "in-interface": APVLANName, "dst-address": guestNet, "comment": "syntropy-drop-ap-guest"})
+	drop(map[string]string{"chain": "input", "action": "drop", "comment": "syntropy-input-final-drop"})
+	drop(map[string]string{"chain": "forward", "action": "drop", "in-interface": GuestVLANName, "out-interface": "wg-syntropy", "comment": "syntropy-fwd-block-guest-wg"})
 	return ops
 }

@@ -60,3 +60,7 @@ class PreferencesFlagStore implements FlagStore {
 
 const biometricFlagKey = 'biometric_unlock';
 const themeModeFlagKey = 'theme_mode';
+
+/// Shared preferences are removed on uninstall. The iOS keychain is not.
+/// A missing marker means this install must not reuse a leftover refresh token.
+const installMarkerKey = 'install_marker';

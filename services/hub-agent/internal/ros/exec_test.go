@@ -78,6 +78,11 @@ func newFakeROS(t *testing.T, handler func(words []string) [][]string) net.Conn 
 				return
 			}
 			replies := handler(words)
+			// RouterOS writes !done after !trap. Reproduce that so a reader
+			// that stops early fails the following command.
+			if n := len(replies); n > 0 && len(replies[n-1]) > 0 && replies[n-1][0] == "!trap" {
+				replies = append(replies, []string{"!done"})
+			}
 			var buf []byte
 			for _, sent := range replies {
 				for _, w := range sent {
@@ -203,6 +208,86 @@ func TestClientRunOpsFakeConn(t *testing.T) {
 	}
 }
 
+func TestTrapDoneIsNotReadByNextCommand(t *testing.T) {
+	step := 0
+	sentinel := newFakeROS(t, func(words []string) [][]string {
+		step++
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/interface/bridge/port/add":
+			return [][]string{{"!trap", "=message=no such item (4)"}}
+		case "/ip/address/print":
+			return [][]string{{"!re", "=.id=*A", "=address=10.10.0.1/24"}, {"!done"}}
+		case "/ip/address/set":
+			return [][]string{{"!done"}}
+		default:
+			t.Fatalf("unexpected sentence %v after step %d", words, step)
+			return nil
+		}
+	})
+	api := &apiConn{conn: sentinel}
+	if err := api.login("u", "p"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	ok, errMsg, _ := execOp(api, Op{Menu: "/interface/bridge/port", Action: OpAdd, Params: map[string]string{"interface": "ether2", "bridge": "bridge-syntropy-hs"}})
+	if ok || !strings.Contains(errMsg, "no such item") {
+		t.Fatalf("port add must surface its own trap: ok=%v err=%q", ok, errMsg)
+	}
+	ok, errMsg, note := execOp(api, Op{
+		Menu: "/ip/address", Action: OpSet,
+		Match:  map[string]string{"comment": "syntropy-hs-gateway"},
+		Params: map[string]string{"address": "10.10.0.1/24"},
+	})
+	if !ok || note != "" || errMsg != "" {
+		t.Fatalf("address set must see its own row, not the port trap: ok=%v err=%q note=%q", ok, errMsg, note)
+	}
+}
+
+func TestExecOpAddAlreadyPresentIsSuccess(t *testing.T) {
+	for _, msg := range []string{
+		"failure: already have interface with such name",
+		"failure: device already added as bridge port",
+		"failure: already exists",
+	} {
+		sentinel := newFakeROS(t, func(words []string) [][]string {
+			switch words[0] {
+			case "/login":
+				return [][]string{{"!done"}}
+			default:
+				return [][]string{{"!trap", "=message=" + msg}}
+			}
+		})
+		api := &apiConn{conn: sentinel}
+		if err := api.login("u", "p"); err != nil {
+			t.Fatalf("login: %v", err)
+		}
+		ok, errMsg, note := execOp(api, Op{Menu: "/interface/bridge", Action: OpAdd, Params: map[string]string{"name": "bridge-syntropy-hs"}})
+		if !ok || errMsg != "" || note == "" {
+			t.Fatalf("%q must converge: ok=%v err=%q note=%q", msg, ok, errMsg, note)
+		}
+	}
+}
+
+func TestExecOpAddNoSuchItemStillFails(t *testing.T) {
+	sentinel := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		default:
+			return [][]string{{"!trap", "=message=no such item (4)"}}
+		}
+	})
+	api := &apiConn{conn: sentinel}
+	if err := api.login("u", "p"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	ok, errMsg, _ := execOp(api, Op{Menu: "/ip/address", Action: OpAdd, Params: map[string]string{"address": "10.10.0.1/24", "interface": "vlan-syntropy-hs"}})
+	if ok || !strings.Contains(errMsg, "no such item") {
+		t.Fatalf("missing interface must still fail the add: ok=%v err=%q", ok, errMsg)
+	}
+}
+
 func TestExecOpTrapMapsToFailure(t *testing.T) {
 	sentinel := newFakeROS(t, func(words []string) [][]string {
 		switch words[0] {
@@ -219,6 +304,60 @@ func TestExecOpTrapMapsToFailure(t *testing.T) {
 	ok, errMsg, _ := execOp(api, Op{Menu: "/ip/firewall/filter", Action: OpRemoveWhere, Match: map[string]string{"comment": "syntropy-x"}})
 	if ok || !strings.Contains(errMsg, "no such item") {
 		t.Fatalf("!trap must map to failure with message, got ok=%v err=%q", ok, errMsg)
+	}
+}
+
+func TestExecOpSetPrintTrapIsNotASkip(t *testing.T) {
+	sentinel := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/interface/bridge/print":
+			return [][]string{{"!trap", "=message=not enough permissions (9)"}}
+		default:
+			t.Fatalf("set must not run after a print trap: %v", words)
+			return nil
+		}
+	})
+	api := &apiConn{conn: sentinel}
+	if err := api.login("u", "p"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	ok, errMsg, note := execOp(api, Op{
+		Menu: "/interface/bridge", Action: OpSet,
+		Match:  map[string]string{"name": "bridge-syntropy-hs"},
+		Params: map[string]string{"arp": "enabled"},
+	})
+	if ok || !strings.Contains(errMsg, "not enough permissions") {
+		t.Fatalf("print trap must fail the set, got ok=%v err=%q note=%q", ok, errMsg, note)
+	}
+}
+
+func TestExecOpPrintTrapIsNotAnEmptySkip(t *testing.T) {
+	cases := []Op{
+		{Action: OpDisconnectSession, Params: map[string]string{"user": "ada"}},
+		{Menu: "/user", Action: OpDisableFactoryAdmin},
+	}
+	for _, op := range cases {
+		sentinel := newFakeROS(t, func(words []string) [][]string {
+			switch words[0] {
+			case "/login":
+				return [][]string{{"!done"}}
+			case "/ip/hotspot/active/print", "/user/print":
+				return [][]string{{"!trap", "=message=not enough permissions (9)"}}
+			default:
+				t.Fatalf("%s must not continue after a print trap: %v", op.Action, words)
+				return nil
+			}
+		})
+		api := &apiConn{conn: sentinel}
+		if err := api.login("u", "p"); err != nil {
+			t.Fatalf("login: %v", err)
+		}
+		ok, errMsg, note := execOp(api, op)
+		if ok || !strings.Contains(errMsg, "not enough permissions") {
+			t.Fatalf("%s print trap must fail, got ok=%v err=%q note=%q", op.Action, ok, errMsg, note)
+		}
 	}
 }
 
@@ -334,5 +473,155 @@ func TestValidateOpsHardeningMenusAndGuardedAdmin(t *testing.T) {
 	}
 	if err := ValidateOps([]Op{{Menu: "/user", Action: OpDisableFactoryAdmin, Params: map[string]string{"x": "y"}}}); err == nil {
 		t.Error("guarded action must refuse params")
+	}
+}
+
+func TestEnsureCoASourceIsTheOnlyRadiusWrite(t *testing.T) {
+	if err := ValidateOps([]Op{{Menu: "/radius", Action: OpAdd, Params: map[string]string{"address": "10.0.0.1"}}}); err == nil {
+		t.Fatal("/radius add must stay forbidden")
+	}
+	if err := ValidateOps([]Op{{Menu: "/radius", Action: OpEnsureCoASource, Params: map[string]string{"address": "10.0.0.1", "secret": "s3cret"}}}); err != nil {
+		t.Fatal(err)
+	}
+	var got [][]string
+	sentinel := newFakeROS(t, func(words []string) [][]string {
+		got = append(got, words)
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/user/group/print":
+			return [][]string{{"!re", "=.id=*G", "=name=syntropy-edge"}, {"!done"}}
+		case "/ip/firewall/filter/print":
+			joined := strings.Join(words, " ")
+			if strings.Contains(joined, "syntropy-coa-in") {
+				return [][]string{{"!re", "=.id=*F", "=comment=syntropy-coa-in", "=src-address=10.0.0.1", "=in-interface=wg-syntropy", "=dst-port=1700,3799", "=secret=s3cret"}, {"!done"}}
+			}
+			if strings.Contains(joined, ".proplist") {
+				return [][]string{
+					{"!re", "=.id=*D", "=chain=input", "=comment=syntropy-mgmt-wg", "=dynamic=false"},
+					{"!re", "=.id=*F", "=chain=input", "=comment=syntropy-coa-in", "=dynamic=false"},
+					{"!done"},
+				}
+			}
+			return [][]string{{"!done"}}
+		case "/radius/print":
+			return [][]string{{"!re", "=.id=*C", "=address=10.0.0.1", "=service=login", "=comment=syntropy-coa-source", "=secret=s3cret"}, {"!done"}}
+		case "/radius/incoming/print":
+			return [][]string{{"!re", "=accept=true", "=port=3799"}, {"!done"}}
+		default:
+			return [][]string{{"!done"}}
+		}
+	})
+	api := &apiConn{conn: sentinel}
+	if err := api.login("u", "p"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	ok, errMsg, note := execOp(api, Op{
+		Menu: "/radius", Action: OpEnsureCoASource,
+		Params: map[string]string{"address": "10.0.0.1", "secret": "s3cret"},
+	})
+	if !ok || errMsg != "" {
+		t.Fatalf("ensure: ok=%v err=%s", ok, errMsg)
+	}
+	if !strings.Contains(note, "coa accept before syntropy-mgmt-wg") || !strings.Contains(note, "rows=2") {
+		t.Fatalf("note %q", note)
+	}
+	if !strings.Contains(note, "incoming=true/3799/") || !strings.Contains(note, "10.0.0.1/login/syntropy-coa-source") || !strings.Contains(note, "10.0.0.1/wg-syntropy/1700,3799") {
+		t.Fatalf("observe note %q", note)
+	}
+	if strings.Contains(note, "s3cret") || strings.Contains(note, "secret") {
+		t.Fatalf("observe note leaked a secret: %q", note)
+	}
+	want := []string{
+		"/ip/firewall/filter/print", "/ip/firewall/filter/remove",
+		"/ip/firewall/filter/add", "/ip/firewall/filter/print",
+		"/ip/firewall/filter/print", "/ip/firewall/filter/move",
+		"/user/group/print", "/user/group/set",
+		"/radius/incoming/set", "/radius/incoming/set", "/radius/print", "/radius/remove", "/radius/add",
+	}
+	if len(got) < 1+len(want) {
+		t.Fatalf("sentences: %v", got)
+	}
+	for i, name := range want {
+		if got[i+1][0] != name {
+			t.Fatalf("sentence %d: got %v want %s", i, got[i+1], name)
+		}
+	}
+	set := strings.Join(got[8], " ")
+	if !strings.Contains(set, "=policy="+edgeGroupPolicy) {
+		t.Fatalf("group set: %v", got[8])
+	}
+	fw := strings.Join(got[3], " ")
+	if strings.Contains(fw, "place-before") || !strings.Contains(fw, "=comment=syntropy-coa-in") || !strings.Contains(fw, "=dst-port=1700,3799") {
+		t.Fatalf("firewall add: %v", got[3])
+	}
+	move := strings.Join(got[6], " ")
+	if !strings.Contains(move, "=numbers=*F") || !strings.Contains(move, "=destination=*D") {
+		t.Fatalf("firewall move: %v", got[6])
+	}
+	add := got[1+len(want)-1]
+	joined := strings.Join(add, " ")
+	if !strings.Contains(joined, "=address=10.0.0.1") || !strings.Contains(joined, "=service=login") || !strings.Contains(joined, "=comment=syntropy-coa-source") {
+		t.Fatalf("add sentence: %v", add)
+	}
+	if strings.Contains(joined, "hotspot") {
+		t.Fatal("coa source must not register a hotspot auth server")
+	}
+	if got := redact("failure s3cret", "s3cret"); got != "failure [redacted]" {
+		t.Fatalf("redact: %s", got)
+	}
+}
+
+func TestEnsureCoASourceFailsWhenTheClientIsNotVisible(t *testing.T) {
+	sentinel := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/user/group/print":
+			return [][]string{{"!re", "=.id=*G", "=name=syntropy-edge", "=policy=read,write,api"}, {"!done"}}
+		case "/user/group/set":
+			return [][]string{{"!trap", "=message=not enough permissions (9)"}}
+		case "/ip/firewall/filter/print":
+			joined := strings.Join(words, " ")
+			if strings.Contains(joined, "syntropy-coa-in") {
+				return [][]string{{"!re", "=.id=*F", "=comment=syntropy-coa-in", "=chain=input"}, {"!done"}}
+			}
+			return [][]string{{"!re", "=.id=*D", "=chain=input", "=comment=syntropy-mgmt-wg"}, {"!done"}}
+		case "/radius/incoming/print":
+			return [][]string{{"!trap", "=message=not enough permissions (9)"}}
+		case "/radius/print":
+			return [][]string{{"!done"}}
+		case "/user/print":
+			return [][]string{{"!re", "=name=admin", "=group=full", "=disabled=false", "=comment="}, {"!re", "=name=hidden", "=group=full", "=disabled=false", "=comment=syntropy-admin"}, {"!done"}}
+		default:
+			return [][]string{{"!done"}}
+		}
+	})
+	api := &apiConn{conn: sentinel}
+	if err := api.login("u", "p"); err != nil {
+		t.Fatal(err)
+	}
+	ok, errMsg, note := execOp(api, Op{
+		Menu: "/radius", Action: OpEnsureCoASource,
+		Params: map[string]string{"address": "10.0.0.1", "secret": "s3cret"},
+	})
+	if ok || note != "" {
+		t.Fatalf("hidden client must fail: ok=%v note=%q err=%q", ok, note, errMsg)
+	}
+	if !strings.Contains(errMsg, "not enough permissions") || !strings.Contains(errMsg, "named-admin=full/false") || !strings.Contains(errMsg, "factory-admin=full/false") {
+		t.Fatalf("diagnostic: %s", errMsg)
+	}
+	if strings.Contains(errMsg, "s3cret") || strings.Contains(errMsg, "hidden") {
+		t.Fatalf("diagnostic leaked account material: %s", errMsg)
+	}
+}
+
+func TestPolicyGrantsRequiresTheBareFlag(t *testing.T) {
+	list := "read,write,!password,sensitive"
+	if !policyGrants(list, "read") || !policyGrants(list, "sensitive") {
+		t.Fatal("positive flags must match")
+	}
+	if policyGrants(list, "password") || policyGrants(list, "api") {
+		t.Fatal("revoked and missing flags must not match")
 	}
 }

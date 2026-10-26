@@ -36,6 +36,10 @@ const (
 	// silently drops CoA for sessions whose acct-session-id it does not
 	// recognize). Mirrors fleet.OpActionDisconnectSession.
 	OpDisconnectSession = "disconnect_session"
+	// OpEnsureCoASource is the only way to touch /radius. It registers the hub
+	// tunnel address so RouterOS will answer CoA from that source, without
+	// opening the menu to arbitrary adds that could retarget hotspot auth.
+	OpEnsureCoASource = "ensure_coa_source"
 )
 
 // Exec limits (plan §Wire): max 200 ops / 256 KiB body / 8s per-op timeout.
@@ -66,6 +70,9 @@ var allowedMenus = map[string]struct{}{
 	"/ip/dns/static":                        {},
 	"/interface/bridge":                     {},
 	"/interface/bridge/port":                {},
+	"/interface/bridge/vlan":                {},
+	"/interface/vlan":                       {},
+	"/ip/dhcp-server/lease":                 {},
 	"/interface/wireless":                   {},
 	"/interface/wireless/security-profiles": {},
 	"/interface/wifi":                       {},
@@ -141,6 +148,13 @@ func ValidateOps(ops []Op) error {
 			}
 			continue
 		}
+		if op.Action == OpEnsureCoASource {
+			// The ONLY way to touch /radius. address + secret, nothing else.
+			if op.Menu != "/radius" || len(op.Match) != 0 || len(op.Params) != 2 || op.Params["address"] == "" || op.Params["secret"] == "" {
+				return fmt.Errorf("op %d: ensure_coa_source requires address and secret", i)
+			}
+			continue
+		}
 		if _, ok := allowedMenus[op.Menu]; !ok {
 			return fmt.Errorf("op %d: menu %q forbidden", i, op.Menu)
 		}
@@ -198,6 +212,15 @@ func (c Client) RunOps(ops []Op) ([]OpResult, error) {
 	}
 	defer conn.Close()
 	api := &apiConn{conn: conn}
+	api.reopen = func() error {
+		next, err := net.DialTimeout("tcp", c.Addr, timeout)
+		if err != nil {
+			return err
+		}
+		_ = api.conn.Close()
+		api.conn = next
+		return api.login(user, c.Pass)
+	}
 	if err := api.login(user, c.Pass); err != nil {
 		return nil, err
 	}
@@ -225,6 +248,302 @@ func runOpsConn(api *apiConn, ops []Op) ([]OpResult, error) {
 	return results, nil
 }
 
+// edgeGroupPolicy is the whole syntropy-edge policy list. RouterOS replaces
+// the property on set, so a shorter list would drop read, write, and api.
+const edgeGroupPolicy = "read,write,api,test,reboot,password,sensitive,!local,!telnet,!ssh,!ftp,!web"
+
+func placeCoAInputFirst(api *apiConn, addr string) (string, error) {
+	existing, err := api.talk([]string{"/ip/firewall/filter/print", "?comment=syntropy-coa-in"})
+	if err != nil {
+		return "", err
+	}
+	if trap := replyTrap(existing); trap != "" {
+		return "", fmt.Errorf("%s", trap)
+	}
+	if ids := allRowIDs(existing); len(ids) > 0 {
+		words := []string{"/ip/firewall/filter/remove"}
+		for _, id := range ids {
+			words = append(words, "=.id="+id)
+		}
+		if err := expectDone(api, words); err != nil {
+			return "", err
+		}
+	}
+	if err := expectDone(api, []string{
+		"/ip/firewall/filter/add",
+		"=chain=input",
+		"=action=accept",
+		"=protocol=udp",
+		// 3799 is the port this fleet pins. 1700 is the RouterOS default for
+		// /radius incoming. Accept both so a listener that stayed on 1700 is
+		// not dropped before RADIUS can NAK.
+		"=dst-port=1700,3799",
+		"=in-interface=wg-syntropy",
+		"=src-address=" + addr,
+		"=comment=syntropy-coa-in",
+	}); err != nil {
+		return "", err
+	}
+	added, err := api.talk([]string{"/ip/firewall/filter/print", "?comment=syntropy-coa-in"})
+	if err != nil {
+		return "", err
+	}
+	if trap := replyTrap(added); trap != "" {
+		return "", fmt.Errorf("%s", trap)
+	}
+	id := findRowID(added)
+	if id == "" {
+		return "", fmt.Errorf("syntropy-coa-in was not created")
+	}
+	rules, err := api.talk([]string{"/ip/firewall/filter/print", "=.proplist=.id,chain,comment,dynamic"})
+	if err != nil {
+		return "", err
+	}
+	if trap := replyTrap(rules); trap != "" {
+		return "", fmt.Errorf("%s", trap)
+	}
+	anchor, anchorComment := firstInputRule(rules, id)
+	summary := inputRuleSummary(rules)
+	if anchor == "" {
+		// A proplist print that omits chain would hide every anchor. Read the
+		// full rows once before giving up and leaving the accept at the bottom.
+		full, err := api.talk([]string{"/ip/firewall/filter/print"})
+		if err != nil {
+			return "", err
+		}
+		if trap := replyTrap(full); trap != "" {
+			return "", fmt.Errorf("%s", trap)
+		}
+		rules = full
+		anchor, anchorComment = firstInputRule(rules, id)
+		summary = inputRuleSummary(rules)
+	}
+	if anchor == "" {
+		return "coa accept added; no earlier input rule (" + summary + ")", nil
+	}
+	// place-before on add is ignored by some RouterOS 7 builds, which leaves
+	// the accept after a terminal drop. move's destination is the rule it
+	// must sit above.
+	if err := expectDone(api, []string{"/ip/firewall/filter/move", "=numbers=" + id, "=destination=" + anchor}); err != nil {
+		anchor, anchorComment = firstStaticInputRule(rules, id)
+		if anchor == "" {
+			return "", err
+		}
+		if err2 := expectDone(api, []string{"/ip/firewall/filter/move", "=numbers=" + id, "=destination=" + anchor}); err2 != nil {
+			return "", err2
+		}
+	}
+	if anchorComment == "" {
+		anchorComment = anchor
+	}
+	return "coa accept before " + anchorComment + " (" + summary + ")", nil
+}
+
+func firstInputRule(replies [][]string, self string) (id, comment string) {
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		rid := sentenceAttr(sent, ".id")
+		if rid == "" || rid == self || sentenceAttr(sent, "chain") != "input" {
+			continue
+		}
+		return rid, sentenceAttr(sent, "comment")
+	}
+	return "", ""
+}
+
+func firstStaticInputRule(replies [][]string, self string) (id, comment string) {
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		rid := sentenceAttr(sent, ".id")
+		if rid == "" || rid == self || sentenceAttr(sent, "chain") != "input" {
+			continue
+		}
+		if sentenceAttr(sent, "dynamic") == "true" {
+			continue
+		}
+		return rid, sentenceAttr(sent, "comment")
+	}
+	return "", ""
+}
+
+// coaObserve reads the listener, the RADIUS clients, and the CoA accept rule
+// without .proplist. A proplist print on these menus returned empty fields
+// while talk() swallowed the trap. Attribute names that contain "secret" are
+// dropped before the note is built. The caller also redacts the secret value.
+func coaObserve(api *apiConn) string {
+	in := observeRows(api, []string{"/radius/incoming/print"}, []string{"accept", "port"}, 1)
+	rad := observeRows(api, []string{"/radius/print"}, []string{"address", "service", "comment", "disabled"}, 4)
+	fw := observeRows(api, []string{"/ip/firewall/filter/print", "?comment=syntropy-coa-in"}, []string{"src-address", "in-interface", "dst-port"}, 2)
+	return "incoming=" + in + " radius=" + rad + " rule=" + fw
+}
+
+func observeRows(api *apiConn, words, want []string, max int) string {
+	replies, err := api.talk(words)
+	if err != nil {
+		return "unread"
+	}
+	if trap := replyTrap(replies); trap != "" {
+		return "trap:" + oneLine(trap)
+	}
+	var rows []string
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" || len(rows) >= max {
+			continue
+		}
+		parts := make([]string, 0, len(want)+1)
+		for _, key := range want {
+			if strings.Contains(strings.ToLower(key), "secret") {
+				continue
+			}
+			parts = append(parts, sentenceAttr(sent, key))
+		}
+		parts = append(parts, "attrs="+strings.Join(attrNames(sent), "|"))
+		rows = append(rows, strings.Join(parts, "/"))
+	}
+	if len(rows) == 0 {
+		return "none"
+	}
+	return strings.Join(rows, ",")
+}
+
+func attrNames(sent []string) []string {
+	names := make([]string, 0, 8)
+	for _, w := range sent[1:] {
+		if len(names) >= 12 || !strings.HasPrefix(w, "=") {
+			continue
+		}
+		key, _, ok := strings.Cut(w[1:], "=")
+		if !ok || key == "" || strings.Contains(strings.ToLower(key), "secret") {
+			continue
+		}
+		names = append(names, key)
+	}
+	return names
+}
+
+func oneLine(s string) string {
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) > 80 {
+		return s[:80]
+	}
+	return s
+}
+
+func inputRuleSummary(replies [][]string) string {
+	rows := 0
+	var input []string
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		rows++
+		if sentenceAttr(sent, "chain") != "input" || len(input) >= 6 {
+			continue
+		}
+		label := sentenceAttr(sent, "comment")
+		if label == "" {
+			label = sentenceAttr(sent, ".id")
+		}
+		input = append(input, label)
+	}
+	return fmt.Sprintf("rows=%d input=%s", rows, strings.Join(input, ","))
+}
+
+func ensureEdgeSecretPolicy(api *apiConn) (string, error) {
+	replies, err := api.talk([]string{"/user/group/print", "?name=syntropy-edge"})
+	if err != nil {
+		return "group=unread", err
+	}
+	if trap := replyTrap(replies); trap != "" {
+		return "group=trap:" + oneLine(trap), fmt.Errorf("%s", trap)
+	}
+	id := findRowID(replies)
+	if id == "" {
+		return "group=missing", nil
+	}
+	current := ""
+	for _, sent := range replies {
+		if len(sent) > 0 && sent[0] == "!re" {
+			current = sentenceAttr(sent, "policy")
+			break
+		}
+	}
+	flags := policyFlags(current)
+	if policyGrants(current, "read") && policyGrants(current, "write") && policyGrants(current, "api") &&
+		policyGrants(current, "password") && policyGrants(current, "sensitive") {
+		return "group=" + flags, nil
+	}
+	// Setting a group policy requires the policy bit. syntropy-edge is created
+	// without it, so this often traps. The caller still reports the flags.
+	if err := expectDone(api, []string{"/user/group/set", "=.id=" + id, "=policy=" + edgeGroupPolicy}); err != nil {
+		return "group=" + flags + " group-set=" + oneLine(err.Error()), err
+	}
+	return "group=" + flags + " group-set=ok", nil
+}
+
+func policyFlags(list string) string {
+	var have []string
+	for _, name := range []string{"read", "write", "api", "password", "sensitive", "policy"} {
+		if policyGrants(list, name) {
+			have = append(have, name)
+		}
+	}
+	if len(have) == 0 {
+		return "none"
+	}
+	return strings.Join(have, "|")
+}
+
+// userRoles reports the factory admin, the named management user, and the
+// edge user by their comments. It does not copy account names.
+func userRoles(api *apiConn) string {
+	replies, err := api.talk([]string{"/user/print"})
+	if err != nil {
+		return "users=unread"
+	}
+	if trap := replyTrap(replies); trap != "" {
+		return "users=trap:" + oneLine(trap)
+	}
+	var parts []string
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		label := ""
+		switch sentenceAttr(sent, "comment") {
+		case "syntropy-admin":
+			label = "named-admin"
+		case "syntropy-metrics":
+			label = "edge"
+		default:
+			if sentenceAttr(sent, "name") == "admin" {
+				label = "factory-admin"
+			}
+		}
+		if label == "" {
+			continue
+		}
+		parts = append(parts, label+"="+sentenceAttr(sent, "group")+"/"+sentenceAttr(sent, "disabled"))
+	}
+	if len(parts) == 0 {
+		return "users=none"
+	}
+	return "users=" + strings.Join(parts, ",")
+}
+
+func policyGrants(list, name string) bool {
+	for _, item := range strings.Split(list, ",") {
+		if strings.TrimSpace(item) == name {
+			return true
+		}
+	}
+	return false
+}
+
 func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 	switch op.Action {
 	case OpDisconnectSession:
@@ -235,6 +554,9 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 		replies, err := api.talk([]string{"/ip/hotspot/active/print", "?user=" + user})
 		if err != nil {
 			return false, err.Error(), ""
+		}
+		if msg := replyTrap(replies); msg != "" {
+			return false, msg, ""
 		}
 		ids := allRowIDs(replies)
 		if len(ids) == 0 {
@@ -248,6 +570,75 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 			return false, err.Error(), ""
 		}
 		return true, "", fmt.Sprintf("removed %d session(s)", len(ids))
+	case OpEnsureCoASource:
+		addr := strings.TrimSpace(op.Params["address"])
+		secret := op.Params["secret"]
+		if addr == "" || secret == "" {
+			return false, "ensure_coa_source requires address and secret", ""
+		}
+		// /radius add sets a secret. The edge API group was created without
+		// the password and sensitive policies, and RouterOS then returns
+		// "not enough permissions (9)". Grant those two policies when this
+		// login is allowed to manage groups. A refusal is not fatal: the
+		// named admin can still add the client, and a later login picks up
+		// a grant made by hand.
+		// Place the accept before touching the group. A policy set replaces the
+		// whole list, and a failed print must not be reported as a missing rule.
+		note, err := placeCoAInputFirst(api, addr)
+		if err != nil {
+			return false, redact(err.Error(), secret), ""
+		}
+		groupStatus, groupErr := ensureEdgeSecretPolicy(api)
+		if groupErr == nil && strings.Contains(groupStatus, "group-set=ok") && api.reopen != nil {
+			if err := api.reopen(); err != nil {
+				groupStatus += " relogin=fail"
+			} else {
+				groupStatus += " relogin=ok"
+			}
+		}
+		// Toggle accept so a previous port bind is dropped. RouterOS 7 can
+		// leave the listener on the old port when only port= is changed.
+		if err := expectDone(api, []string{"/radius/incoming/set", "=accept=no"}); err != nil {
+			return false, redact(err.Error(), secret), ""
+		}
+		if err := expectDone(api, []string{"/radius/incoming/set", "=accept=yes", "=port=3799"}); err != nil {
+			return false, redact(err.Error(), secret), ""
+		}
+		replies, err := api.talk([]string{"/radius/print", "?comment=syntropy-coa-source"})
+		if err != nil {
+			return false, redact(err.Error(), secret), ""
+		}
+		if ids := allRowIDs(replies); len(ids) > 0 {
+			words := []string{"/radius/remove"}
+			for _, id := range ids {
+				words = append(words, "=.id="+id)
+			}
+			if err := expectDone(api, words); err != nil {
+				return false, redact(err.Error(), secret), ""
+			}
+		}
+		if err := expectDone(api, []string{
+			"/radius/add",
+			"=address=" + addr,
+			"=secret=" + secret,
+			"=service=login",
+			"=timeout=1s",
+			"=comment=syntropy-coa-source",
+		}); err != nil {
+			msg := err.Error()
+			if groupErr != nil {
+				msg = "group policy: " + groupErr.Error() + "; " + msg
+			}
+			return false, redact(msg, secret), ""
+		}
+		obs := coaObserve(api)
+		diag := redact(note+"; "+groupStatus+"; "+userRoles(api)+"; "+obs, secret)
+		// A print that cannot see the client means the secret was not stored.
+		// RouterOS then discards CoA with no NAK. Do not report that as applied.
+		if !strings.Contains(obs, addr+"/") || strings.Contains(obs, "incoming=trap:") {
+			return false, diag, ""
+		}
+		return true, "", diag
 	case OpDisableFactoryAdmin:
 		// RB-08: find the factory admin, disable it. Missing account → skip
 		// (already renamed/deleted by the operator) like on-error={} in RSC.
@@ -257,6 +648,9 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 		replies, err := api.talk([]string{"/user/print", "?name=admin"})
 		if err != nil {
 			return false, err.Error(), ""
+		}
+		if msg := replyTrap(replies); msg != "" {
+			return false, msg, ""
 		}
 		id := findRowID(replies)
 		if id == "" {
@@ -307,6 +701,12 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 	case OpAdd:
 		words := append([]string{op.Menu + "/add"}, paramWords(op.Params)...)
 		if err := expectDone(api, words); err != nil {
+			// A repeat apply finds the bridge, VLAN, or port already in
+			// place. That is convergence. "no such item" and a bad value
+			// still fail the op so the batch stops on a real miss.
+			if benignAddTrap(err.Error()) {
+				return true, "", "already present; left in place"
+			}
 			return false, err.Error(), ""
 		}
 		return true, "", ""
@@ -326,6 +726,12 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 		if err != nil {
 			return false, err.Error(), ""
 		}
+		// An empty print is "nothing matched". A !trap is not: permissions,
+		// a bad query, or a missing menu must stop the batch. Treating the
+		// trap as a skip marked the set successful and continued.
+		if msg := replyTrap(replies); msg != "" {
+			return false, msg, ""
+		}
 		id := findRowID(replies)
 		if id == "" {
 			// Nothing matched — converge silently like on-error={} in RSC.
@@ -342,6 +748,13 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 }
 
 // allRowIDs extracts every .id from the !re sentences of a print reply.
+func redact(msg, secret string) string {
+	if secret == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, secret, "[redacted]")
+}
+
 func allRowIDs(replies [][]string) []string {
 	ids := make([]string, 0, 4)
 	for _, sent := range replies {
@@ -359,6 +772,32 @@ func allRowIDs(replies [][]string) []string {
 }
 
 // findRowID extracts .id from the first !re sentence of a print reply.
+func replyTrap(replies [][]string) string {
+	for _, sent := range replies {
+		if len(sent) == 0 || (sent[0] != "!trap" && sent[0] != "!fatal") {
+			continue
+		}
+		msg := "routeros trap"
+		for _, w := range sent[1:] {
+			if strings.HasPrefix(w, "=message=") {
+				msg = strings.TrimPrefix(w, "=message=")
+			}
+		}
+		return msg
+	}
+	return ""
+}
+
+func sentenceAttr(sent []string, key string) string {
+	prefix := "=" + key + "="
+	for _, w := range sent {
+		if strings.HasPrefix(w, prefix) {
+			return strings.TrimPrefix(w, prefix)
+		}
+	}
+	return ""
+}
+
 func findRowID(replies [][]string) string {
 	for _, sent := range replies {
 		if len(sent) == 0 || sent[0] != "!re" {
@@ -371,6 +810,16 @@ func findRowID(replies [][]string) string {
 		}
 	}
 	return ""
+}
+
+// benignAddTrap is a RouterOS "add" trap that means the row is already
+// there. Address collisions are not included: "already have such address"
+// can mean the gateway is still on the wrong interface.
+func benignAddTrap(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "already have interface with such name") ||
+		strings.Contains(m, "device already added as bridge port") ||
+		strings.Contains(m, "already exists")
 }
 
 // expectDone sends one sentence and maps !trap/!fatal to an error.

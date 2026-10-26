@@ -1,0 +1,234 @@
+[
+  {
+    "file": "PNG/Syntropy-Logo-colour-2000px.png",
+    "width": 2000,
+    "height": 669,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-colour-4000px.png",
+    "width": 4000,
+    "height": 1338,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-colour-8000px.png",
+    "width": 8000,
+    "height": 2676,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-colour-1024px.png",
+    "width": 1024,
+    "height": 1134,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-colour-2048px.png",
+    "width": 2048,
+    "height": 2267,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-colour-4096px.png",
+    "width": 4096,
+    "height": 4535,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-dark-2000px.png",
+    "width": 2000,
+    "height": 669,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-dark-4000px.png",
+    "width": 4000,
+    "height": 1338,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-dark-8000px.png",
+    "width": 8000,
+    "height": 2676,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-dark-1024px.png",
+    "width": 1024,
+    "height": 1134,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-dark-2048px.png",
+    "width": 2048,
+    "height": 2267,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-dark-4096px.png",
+    "width": 4096,
+    "height": 4535,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-mono-2000px.png",
+    "width": 2000,
+    "height": 669,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-mono-4000px.png",
+    "width": 4000,
+    "height": 1338,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-mono-8000px.png",
+    "width": 8000,
+    "height": 2676,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-mono-1024px.png",
+    "width": 1024,
+    "height": 1134,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-mono-2048px.png",
+    "width": 2048,
+    "height": 2267,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-mono-4096px.png",
+    "width": 4096,
+    "height": 4535,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-white-2000px.png",
+    "width": 2000,
+    "height": 669,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-white-4000px.png",
+    "width": 4000,
+    "height": 1338,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Logo-white-8000px.png",
+    "width": 8000,
+    "height": 2676,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-white-1024px.png",
+    "width": 1024,
+    "height": 1134,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-white-2048px.png",
+    "width": 2048,
+    "height": 2267,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Icon-white-4096px.png",
+    "width": 4096,
+    "height": 4535,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "PNG/Syntropy-Brand-Sheet-3200px.png",
+    "width": 3200,
+    "height": 2400,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "Applications/Syntropy-Avatar-Light.png",
+    "width": 1200,
+    "height": 1200,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "Applications/Syntropy-Avatar-Navy.png",
+    "width": 1200,
+    "height": 1200,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "Applications/Syntropy-Signage-Navy.png",
+    "width": 1920,
+    "height": 640,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  },
+  {
+    "file": "Applications/Syntropy-Voucher-Sample.png",
+    "width": 1200,
+    "height": 600,
+    "alpha": true,
+    "srgb": true,
+    "bitDepth": 8
+  }
+]

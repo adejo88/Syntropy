@@ -239,16 +239,21 @@ func (c *Client) ParseWebhook(ctx context.Context, creds gateway.Credentials, he
 		}
 	}
 	kind := "ignore"
-	if strings.EqualFold(evt.Payload.Status, "SUCCESS") || strings.EqualFold(evt.Payload.Status, "SUCCESSFUL") {
+	status := evt.Payload.Status
+	if strings.EqualFold(status, "SUCCESS") || strings.EqualFold(status, "SUCCESSFUL") {
 		kind = "paid"
 	}
 	if evt.Payload.Refunded {
 		kind = "refund"
+		status = "processed"
 	}
 	amt := parseInt64(evt.Payload.Amount)
 	ch := strings.ToLower(firstNonEmpty(evt.Payload.Instrument, evt.Payload.Channel))
 	return gateway.WebhookEvent{
 		Kind:              kind,
+		Status:            status,
+		Currency:          evt.Payload.Currency,
+		EventID:           evt.Payload.TransactionID,
 		ProviderReference: evt.Payload.Reference,
 		ProviderTxID:      evt.Payload.TransactionID,
 		AmountKobo:        amt,

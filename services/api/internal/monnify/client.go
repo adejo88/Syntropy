@@ -261,8 +261,26 @@ func (c *Client) ParseWebhook(ctx context.Context, creds gateway.Credentials, he
 		kind = "refund"
 	}
 	amt, _ := ParseNairaToKobo(evt.EventData.AmountPaid)
+	currency := firstNonEmpty(evt.EventData.CurrencyCode, evt.EventData.Currency)
+	refundStatus := ""
+	eventID := ""
+	if kind == "refund" {
+		eventID = evt.EventData.TransactionReference
+		if currency == "" {
+			currency = "NGN"
+		}
+		switch {
+		case strings.Contains(et, "FAIL"):
+			refundStatus = "failed"
+		case strings.Contains(et, "SUCCESSFUL_REFUND"):
+			refundStatus = "processed"
+		}
+	}
 	return gateway.WebhookEvent{
 		Kind:              kind,
+		Status:            refundStatus,
+		Currency:          currency,
+		EventID:           eventID,
 		ProviderReference: evt.EventData.PaymentReference,
 		ProviderTxID:      evt.EventData.TransactionReference,
 		AmountKobo:        amt,

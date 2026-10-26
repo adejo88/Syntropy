@@ -39,11 +39,14 @@ type LiveSession struct {
 	SiteName       *string    `json:"site_name,omitempty"`
 	SiteID         *uuid.UUID `json:"site_id,omitempty"`
 	SessionTimeSec *int64     `json:"session_time_sec,omitempty"`
-	InputOctets    *int64     `json:"input_octets,omitempty"`
-	OutputOctets   *int64     `json:"output_octets,omitempty"`
-	TotalOctets    int64      `json:"total_octets"`
-	Online         bool       `json:"online"`
-	AcctStartTime  *time.Time `json:"acct_start_time,omitempty"`
+	// InputOctets is RADIUS Acct-Input-Octets: octets the access point received from the device (upload).
+	InputOctets *int64 `json:"input_octets,omitempty"`
+	// OutputOctets is RADIUS Acct-Output-Octets: octets the access point sent to the device (download).
+	OutputOctets  *int64     `json:"output_octets,omitempty"`
+	TotalOctets   int64      `json:"total_octets"`
+	Online        bool       `json:"online"`
+	AcctStartTime *time.Time `json:"acct_start_time,omitempty"`
+	VoucherCode   *string    `json:"voucher_code,omitempty"`
 }
 
 // Service lists sessions and enqueues CoA disconnects.
@@ -63,7 +66,7 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 			COALESCE(sb.radius_username, COALESCE(e.pppoe_username, '')),
 			e.package_snapshot->>'name',
 			COALESCE(sb.mac_address::text, ra.callingstationid),
-			COALESCE(sb.framed_ip::text, ra.framedipaddress::text),
+			COALESCE(host(sb.framed_ip), host(ra.framedipaddress)),
 			sb.nas_identifier,
 			COALESCE(sb.acct_session_id, ra.acctsessionid),
 			e.phone,
@@ -80,7 +83,8 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 			ra.acctinputoctets,
 			ra.acctoutputoctets,
 			(ra.radacctid IS NOT NULL) AS online,
-			ra.acctstarttime
+			ra.acctstarttime,
+			`+voucherHintSelect+`
 		FROM entitlements e
 		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
 		LEFT JOIN routers r ON r.id = COALESCE(sb.nas_id, e.router_id)
@@ -133,6 +137,7 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 			&ls.OutputOctets,
 			&online,
 			&ls.AcctStartTime,
+			&ls.VoucherCode,
 		); err != nil {
 			return nil, err
 		}
@@ -165,11 +170,12 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 	// (edge case: binding missing but radacct username still maps via entitlement).
 	extra, err := s.pool.Query(ctx, `
 		SELECT e.id, ra.username, e.package_snapshot->>'name',
-		       ra.callingstationid, ra.framedipaddress::text, sb.nas_identifier, ra.acctsessionid,
+		       ra.callingstationid, host(ra.framedipaddress), sb.nas_identifier, ra.acctsessionid,
 		       e.phone, e.service_type, e.source, e.status, e.expires_at,
 		       COALESCE(ra.acctinputoctets,0)+COALESCE(ra.acctoutputoctets,0),
 		       e.bytes_limit, r.name, si.name, si.id,
-		       ra.acctsessiontime, ra.acctinputoctets, ra.acctoutputoctets, ra.acctstarttime
+		       ra.acctsessiontime, ra.acctinputoctets, ra.acctoutputoctets, ra.acctstarttime,
+		       `+voucherHintSelect+`
 		FROM radacct ra
 		JOIN session_bindings sb ON sb.radius_username = ra.username
 		JOIN entitlements e ON e.id = sb.entitlement_id AND e.org_id = $1
@@ -191,7 +197,7 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 			&ls.MacAddress, &ls.FramedIP, &ls.NasIdentifier, &ls.AcctSessionID,
 			&ls.Phone, &ls.ServiceType, &ls.Source, &ls.Status, &ls.ExpiresAt,
 			&ls.BytesUsed, &ls.BytesLimit, &ls.RouterName, &ls.SiteName, &ls.SiteID,
-			&ls.SessionTimeSec, &ls.InputOctets, &ls.OutputOctets, &ls.AcctStartTime,
+			&ls.SessionTimeSec, &ls.InputOctets, &ls.OutputOctets, &ls.AcctStartTime, &ls.VoucherCode,
 		); err != nil {
 			continue
 		}
@@ -206,6 +212,9 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 					out[i].AcctStartTime = ls.AcctStartTime
 					out[i].FramedIP = ls.FramedIP
 					out[i].MacAddress = ls.MacAddress
+					if out[i].VoucherCode == nil {
+						out[i].VoucherCode = ls.VoucherCode
+					}
 					var in, outb int64
 					if ls.InputOctets != nil {
 						in = *ls.InputOctets
@@ -237,6 +246,15 @@ func (s *Service) ListActive(ctx context.Context, orgID uuid.UUID) ([]LiveSessio
 	}
 	return out, nil
 }
+
+// voucherHintSelect is the masked code an operator can recognise. The full
+// code is not stored in clear text after it is issued.
+const voucherHintSelect = `(SELECT NULLIF(btrim(v.code_hint), '')
+ FROM vouchers v
+ WHERE v.org_id = e.org_id
+   AND (v.redeemed_entitlement_id = e.id OR (e.source = 'voucher' AND e.source_id = v.id))
+ ORDER BY (v.redeemed_entitlement_id = e.id) DESC, v.redeemed_at DESC NULLS LAST
+ LIMIT 1)`
 
 func sessionDisplay(ls LiveSession) string {
 	if ls.Phone != nil && *ls.Phone != "" {

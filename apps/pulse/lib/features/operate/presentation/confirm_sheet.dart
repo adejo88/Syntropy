@@ -26,7 +26,7 @@ Future<bool> showConfirmSheet(
                 child: Container(
                   width: 36,
                   height: 4,
-                  decoration: BoxDecoration(color: Theme.of(context).dividerColor, borderRadius: BorderRadius.circular(99)),
+                  decoration: BoxDecoration(color: Theme.of(context).dividerColor, borderRadius: BorderRadius.zero),
                 ),
               ),
               const SizedBox(height: 16),

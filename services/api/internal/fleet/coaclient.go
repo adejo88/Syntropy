@@ -29,13 +29,18 @@ type CoAResponse struct {
 	LatencyMS int64  `json:"latency_ms"`
 }
 
+// CoAHTTPTimeout is how long the worker waits for hub-agent POST /internal/v1/coa.
+// hub-agent spends DialTimeout (3s) opening the UDP socket and ReadWait (4s)
+// waiting for a RADIUS reply. A shorter HTTP budget cancels first and the
+// worker only sees "context deadline exceeded", which is not a CoA code.
+const CoAHTTPTimeout = 8 * time.Second
+
 // SendCoA posts CoA/DM request to hub-agent.
 func (c *HubClient) SendCoA(ctx context.Context, req CoARequest) (CoAResponse, error) {
 	if !c.Enabled() {
 		return CoAResponse{Accepted: false, Code: "HUB_DISABLED", Message: "hub-agent not configured"}, nil
 	}
-	// Bound CoA request timeout so unreachable NAS UDP sockets do not block worker threads.
-	coaCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	coaCtx, cancel := context.WithTimeout(ctx, CoAHTTPTimeout)
 	defer cancel()
 
 	b, _ := json.Marshal(req)

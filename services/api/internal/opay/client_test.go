@@ -43,6 +43,17 @@ func TestParseWebhookOfficialVector(t *testing.T) {
 	}
 }
 
+func TestRefundedCallbackIsProcessedRefund(t *testing.T) {
+	body := []byte(`{"payload":{"amount":"10000","currency":"NGN","reference":"syn_1","refunded":true,"status":"SUCCESS","transactionId":"tx-9"},"sha512":"ignored"}`)
+	evt, err := NewClient(true).ParseWebhook(context.Background(), gateway.Credentials{}, http.Header{}, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evt.Kind != "refund" || evt.Status != "processed" || evt.Currency != "NGN" || evt.EventID != "tx-9" || evt.AmountKobo != 10000 {
+		t.Fatalf("%+v", evt)
+	}
+}
+
 func TestMockInitializeDoesNotNeedPublicKey(t *testing.T) {
 	c := NewClient(true)
 	out, err := c.Initialize(context.Background(), gateway.Credentials{}, gateway.InitRequest{Reference: "syn_1", AmountKobo: 100})

@@ -389,7 +389,16 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	if _, err = tx.Exec(ctx, `
 		UPDATE routers SET wg_public_key = $2, wg_allowed_ip = $3::inet, status = 'pending',
 			bootstrap_secrets_delivered_at = COALESCE(bootstrap_secrets_delivered_at, NOW()),
-			provision_stage = 'enrolled', stage_detail = '', stage_updated_at = NOW(), updated_at = NOW()
+			provision_stage = CASE
+				WHEN stage_rank(provision_stage) < stage_rank('enrolled') THEN 'enrolled'
+				ELSE provision_stage END,
+			stage_detail = CASE
+				WHEN stage_rank(provision_stage) < stage_rank('enrolled') THEN ''
+				ELSE stage_detail END,
+			stage_updated_at = CASE
+				WHEN stage_rank(provision_stage) < stage_rank('enrolled') THEN NOW()
+				ELSE stage_updated_at END,
+			updated_at = NOW()
 		WHERE id = $1
 	`, routerID, strings.TrimSpace(req.PubKey), ipOnly); err != nil {
 		return "", err

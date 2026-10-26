@@ -219,8 +219,8 @@ func (r *Runner) Run(ctx context.Context) {
 				r.lastFinance = time.Now()
 			}
 
-			// Allowance re-injection: heartbeat loss > 30 min extends active
-			// vouchers by outage duration + 15 min buffer (billing integrity).
+			// Allowance re-injection: heartbeat loss credits each entitlement
+			// for the paid time that overlapped the outage.
 			if r.comp != nil && (r.lastComp.IsZero() || time.Since(r.lastComp) >= r.compEvery) {
 				if err := r.comp.Sweep(ctx); err != nil {
 					slog.Error("compensation sweep", "error", err, "component", "worker")
@@ -523,7 +523,7 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 		routerWG        *string
 	)
 	err = r.pool.QueryRow(ctx, `
-		SELECT COALESCE(sb.radius_username,''), COALESCE(sb.nas_identifier, r.nas_identifier, ''),
+		SELECT COALESCE(NULLIF(sb.radius_username, ''), NULLIF(e.radius_username, ''), ''), COALESCE(sb.nas_identifier, r.nas_identifier, ''),
 		       sb.acct_session_id, sb.wg_coa_target_ip::text, r.wg_allowed_ip::text
 		FROM entitlements e
 		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
@@ -558,6 +558,7 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 		sess = *acct
 	}
 	secret := r.packetSecret(ctx)
+	sessionOpen := false
 	if action != "upgrade" {
 		// Keep radcheck on time expiry so Expiration/Session-Timeout still
 		// reject reconnects without a "user vanished" race. Wipe only on
@@ -592,6 +593,14 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 				outboxID)
 			return nil
 		}
+		sessionOpen = true
+	} else if username != "" && !sessionStillOpen(ctx, r, username) {
+		// An upgrade for a session that already stopped has nothing to change.
+		// Retrying it used to sit on a silent NAS until the outbox lag tripped /readyz.
+		_, _ = r.pool.Exec(ctx,
+			`UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'session already closed' WHERE id = $1`,
+			outboxID)
+		return nil
 	}
 	if r.hub != nil && target != "" && username != "" {
 		attrs := map[string]string{}
@@ -611,13 +620,13 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 		// DISCONNECT gets no ACK and the fleet push plane is available, remove
 		// the hotspot session via the guarded ROS op instead — same outcome,
 		// proven channel.
-		if err != nil && action == "disconnect" && r.fleet != nil && target != "" && username != "" {
+		if err != nil && (action == "disconnect" || action == "upgrade") && r.fleet != nil && target != "" && username != "" {
 			fbOut, _ := r.fleet.HotspotDisconnectByBinding(ctx, entID)
 			if fbOut.Applied {
-				slog.Info("disconnect applied via ros fallback", "target", target, "user", username, "component", "worker")
+				slog.Info("session reset via ros fallback", "target", target, "user", username, "action", action, "component", "worker")
 				return nil
 			}
-			slog.Warn("disconnect ros fallback did not apply", "reason", fbOut.Reason, "component", "worker")
+			slog.Warn("session reset ros fallback did not apply", "reason", fbOut.Reason, "action", action, "component", "worker")
 		}
 		if err != nil {
 			if action == "upgrade" && upgradeNAKDone(resp.Code) {
@@ -635,7 +644,11 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 				WHERE username = $1 AND acctstoptime IS NULL
 				  AND ($2 = '' OR acctsessionid = $2)
 			`, username, sess)
+			sessionOpen = false
 		}
+	}
+	if sessionOpen {
+		return errors.New("hotspot session still open")
 	}
 	_ = outboxID
 	return nil
@@ -645,6 +658,14 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 // The extended Expiration is already in SQL; retrying cannot recreate the session.
 func upgradeNAKDone(code string) bool {
 	return code == "CoA-NAK"
+}
+
+func sessionStillOpen(ctx context.Context, r *Runner, username string) bool {
+	var open int
+	_ = r.pool.QueryRow(ctx,
+		`SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`,
+		username).Scan(&open)
+	return open > 0
 }
 
 func (r *Runner) packetSecret(ctx context.Context) string {

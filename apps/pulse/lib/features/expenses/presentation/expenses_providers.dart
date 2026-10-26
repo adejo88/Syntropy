@@ -54,10 +54,44 @@ final filteredExpensesProvider = Provider<AsyncValue<List<ExpenseRecord>>>((ref)
   });
 });
 
-final totalExpensesKoboProvider = Provider<int>((ref) {
-  final expenses = ref.watch(expensesProvider);
-  return expenses.maybeWhen(
-    data: (list) => list.where((item) => item.voidedAt == null).fold<int>(0, (acc, item) => acc + item.amountKobo),
-    orElse: () => 0,
+/// The ledger returns the 500 most recent expenses, so these totals describe
+/// that window, not the whole period. `/v1/finance/summary` is authoritative.
+final expenseTotalsProvider = Provider<ExpenseTotals>((ref) {
+  final list = ref.watch(expensesProvider).maybeWhen(
+        data: (rows) => rows,
+        orElse: () => const <ExpenseRecord>[],
+      );
+  var accrued = 0;
+  var paid = 0;
+  for (final item in list) {
+    if (item.voided) continue;
+    accrued += item.amountKobo;
+    paid += item.paidKobo;
+  }
+  return ExpenseTotals(
+    accruedKobo: accrued,
+    paidKobo: paid,
+    payableKobo: accrued > paid ? accrued - paid : 0,
+    truncated: list.length >= expensePageLimit,
+    count: list.length,
   );
 });
+
+/// `ListExpenses` caps the feed at 500 rows.
+const int expensePageLimit = 500;
+
+class ExpenseTotals {
+  const ExpenseTotals({
+    required this.accruedKobo,
+    required this.paidKobo,
+    required this.payableKobo,
+    required this.truncated,
+    required this.count,
+  });
+
+  final int accruedKobo;
+  final int paidKobo;
+  final int payableKobo;
+  final bool truncated;
+  final int count;
+}

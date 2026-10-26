@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -31,23 +32,31 @@ func TestNetworkConfigOps(t *testing.T) {
 		}
 	}
 	// Bridge must be retuned in place. Removing it orphans DHCP and firewall
-	// rules that RouterOS bound to the old interface id.
-	bridgeSet, bridgeAdd, bridgeRemove := false, false, false
+	// rules that RouterOS bound to the old interface id. proxy-arp belongs
+	// on the guest VLAN, and filtering is a later set on the same bridge.
+	bridgeSet, bridgeAdd, bridgeRemove, vlanProxy, filtering := false, false, false, false, false
 	for _, op := range ops {
-		if op.Menu != "/interface/bridge" {
-			continue
+		if op.Menu == "/interface/bridge" {
+			switch op.Action {
+			case OpActionSet:
+				if op.Params["arp"] == "enabled" {
+					bridgeSet = true
+				}
+				if op.Params["vlan-filtering"] == "yes" {
+					filtering = true
+				}
+			case OpActionAdd:
+				bridgeAdd = !op.Optional && op.Params["arp"] == "enabled"
+			case OpActionRemoveWhere:
+				bridgeRemove = true
+			}
 		}
-		switch op.Action {
-		case OpActionSet:
-			bridgeSet = op.Params["arp"] == "proxy-arp"
-		case OpActionAdd:
-			bridgeAdd = op.Optional && op.Params["arp"] == "proxy-arp"
-		case OpActionRemoveWhere:
-			bridgeRemove = true
+		if op.Menu == "/interface/vlan" && op.Params["name"] == GuestVLANName && op.Params["arp"] == "proxy-arp" {
+			vlanProxy = true
 		}
 	}
-	if !bridgeSet || !bridgeAdd || bridgeRemove {
-		t.Fatal("hotspot bridge must be set in place with proxy-arp, never removed")
+	if !bridgeSet || !bridgeAdd || bridgeRemove || !vlanProxy || !filtering {
+		t.Fatal("hotspot bridge must be set in place, proxy-arp on the guest VLAN, filtering last, never removed")
 	}
 	// Hotspot profile add carries dns-name + login-by
 	foundProfile := false
@@ -95,10 +104,11 @@ func TestNetworkConfigOps(t *testing.T) {
 func allowedMenuKey(menu string) bool {
 	switch menu {
 	case "/ip/pool", "/ip/address", "/ip/dhcp-server/network", "/ip/dhcp-server/option",
-		"/ip/dhcp-server", "/ip/hotspot", "/ip/hotspot/profile", "/ip/hotspot/user-profile",
+		"/ip/dhcp-server", "/ip/dhcp-server/lease", "/ip/hotspot", "/ip/hotspot/profile", "/ip/hotspot/user-profile",
 		"/ip/hotspot/walled-garden", "/ip/hotspot/walled-garden/ip", "/ip/hotspot/ip-binding",
 		"/ip/firewall/filter", "/ip/firewall/nat", "/ip/firewall/address-list", "/ip/firewall/mangle",
-		"/ip/dns/static", "/interface/bridge", "/interface/bridge/port",
+		"/ip/dns/static", "/interface/bridge", "/interface/bridge/port", "/interface/bridge/vlan",
+		"/interface/vlan",
 		"/interface/wireless", "/interface/wireless/security-profiles",
 		"/interface/wifi", "/interface/wifi/security-profiles", "/interface/wifi/security",
 		"/interface/wifi/configuration", "/interface/list", "/interface/list/member",
@@ -186,6 +196,70 @@ func TestRebootOpsAndTetherEnableOps(t *testing.T) {
 // RB-06/07/08/09: the full pack carries the MT-06 remainder, guest hygiene,
 // the guarded admin-disable, and marks hotspot-scoped ops optional so a
 // vpn_only board degrades them instead of failing the batch.
+func TestAdminLoginRejected(t *testing.T) {
+	if !adminLoginRejected(errors.New(`hub ros exec: status 502: invalid user name or password (6)`)) {
+		t.Fatal("login trap should fall back to the edge user")
+	}
+	if adminLoginRejected(errors.New("not enough permissions (9)")) {
+		t.Fatal("a permissions error is not a login failure")
+	}
+	if adminLoginRejected(nil) {
+		t.Fatal("nil error is not a login failure")
+	}
+}
+
+func TestRedactCoAReasonHidesLoginAndSecret(t *testing.T) {
+	got := redactCoAReason("failure s3cret and edge-pass", "edge-pass", "s3cret")
+	if got != "failure [redacted] and [redacted]" {
+		t.Fatalf("got %q", got)
+	}
+	if strings.Contains(redactCoAReason("not enough permissions (9)", "", ""), "redacted") {
+		t.Fatal("unrelated router error was rewritten")
+	}
+}
+
+func TestCoAOpsAppliedRequiresEveryResult(t *testing.T) {
+	if coaOpsApplied(nil) {
+		t.Fatal("empty result counted as applied")
+	}
+	ok := []HubOpResult{{OK: true}, {OK: true}}
+	if !coaOpsApplied(ok) {
+		t.Fatal("all-ok batch was rejected")
+	}
+	bad := []HubOpResult{{OK: true}, {Index: 3, Menu: "/radius", Action: "ensure_coa_source", OK: false, Error: "not enough permissions (9)"}}
+	if coaOpsApplied(bad) {
+		t.Fatal("failed op counted as applied")
+	}
+	if !strings.Contains(coaOpsReason(bad), "not enough permissions (9)") {
+		t.Fatalf("reason %q", coaOpsReason(bad))
+	}
+}
+
+func TestCoASourceOpsDoesNotRetargetHotspotAuth(t *testing.T) {
+	if CoASourceOps("", "secret") != nil || CoASourceOps("10.0.0.1", "") != nil {
+		t.Fatal("missing hub address or secret must not push")
+	}
+	ops := CoASourceOps("10.0.0.1", "s3cret")
+	if len(ops) != 3 {
+		t.Fatalf("got %d ops", len(ops))
+	}
+	if ops[0].Menu != "/radius/incoming" || ops[0].Params["accept"] != "yes" || ops[0].Params["port"] != "3799" {
+		t.Fatalf("incoming: %+v", ops[0])
+	}
+	last := ops[2]
+	if last.Menu != "/radius" || last.Action != OpActionEnsureCoASource {
+		t.Fatalf("ensure: %+v", last)
+	}
+	if len(last.Params) != 2 || last.Params["address"] != "10.0.0.1" || last.Params["secret"] != "s3cret" {
+		t.Fatal("ensure carries only the hub address and secret")
+	}
+	for _, op := range ops {
+		if op.Params["service"] == "hotspot" || strings.Contains(op.Params["service"], "hotspot") {
+			t.Fatal("CoA source must not become a hotspot authentication server")
+		}
+	}
+}
+
 func TestHardeningPackFull(t *testing.T) {
 	ops := HardeningPackFull(HardeningPackParams{
 		MgmtSubnet:  "10.66.0.0/24",
@@ -210,7 +284,9 @@ func TestHardeningPackFull(t *testing.T) {
 		"/ip settings set tcp-syncookies=yes",
 		"add action=accept chain=input comment=syntropy-coa-in dst-port=3799 in-interface=wg-syntropy protocol=udp src-address=10.66.0.1",
 		"add action=drop chain=forward comment=syntropy-block-smtp dst-port=25 in-interface=bridge-syntropy-hs out-interface-list=WAN protocol=tcp",
+		"add action=drop chain=forward comment=syntropy-block-smtp dst-port=25 in-interface=vlan-syntropy-hs out-interface-list=WAN protocol=tcp",
 		"add action=drop chain=input comment=syntropy-drop-rogue-dhcp in-interface=bridge-syntropy-hs protocol=udp src-port=67",
+		"add action=drop chain=input comment=syntropy-drop-rogue-dhcp in-interface=vlan-syntropy-hs protocol=udp src-port=67",
 		"tls-host=use-application-dns.net",
 	} {
 		if !strings.Contains(joined, want) {

@@ -117,9 +117,113 @@ func (s *Service) processAdjustment(ctx context.Context, id uuid.UUID) error {
 	} else {
 		return err
 	}
+	// The ledger trigger revokes the grant when the refunds cover the
+	// capture. Delete the RADIUS password here as well: the disconnect job
+	// can finish without reaching the router, and the password would keep
+	// working until that job ran.
+	if err = cutCoveredRefundAccess(ctx, tx, org, payment); err != nil {
+		return err
+	}
 	_, err = tx.Exec(ctx, `UPDATE finance_provider_events SET processed_at=now(),last_error=NULL WHERE id=$1`, id)
 	if err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// cutCoveredRefundAccess marks the checkout refunded and removes hotspot
+// credentials once refunds cover the captured amount. A partial refund does
+// not call this. Rows the ledger trigger already revoked still lose their
+// RADIUS password here.
+func cutCoveredRefundAccess(ctx context.Context, tx pgx.Tx, orgID, paymentID uuid.UUID) error {
+	var captured, refunded int64
+	var intentID uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT p.amount_kobo, p.intent_id, COALESCE((SELECT sum(r.amount_kobo) FROM finance_refunds r WHERE r.payment_id=p.id),0)
+		FROM payments p WHERE p.id=$1 AND p.org_id=$2
+	`, paymentID, orgID).Scan(&captured, &intentID, &refunded)
+	if err != nil {
+		return err
+	}
+	if !RefundCutsAccess(refunded, captured) {
+		return nil
+	}
+	if _, err = tx.Exec(ctx, `UPDATE payment_intents SET status='refunded', updated_at=now() WHERE id=$1 AND org_id=$2`, intentID, orgID); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `
+		UPDATE vouchers SET status='void'
+		WHERE org_id=$1 AND status='unused'
+		  AND id=(SELECT voucher_id FROM payment_intents WHERE id=$2 AND org_id=$1)
+	`, orgID, intentID); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT e.id, COALESCE(NULLIF(e.radius_username, ''), NULLIF(sb.radius_username, ''), '')
+		FROM entitlements e
+		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+		WHERE e.org_id = $1
+		  AND e.status IN ('active', 'pending_fulfillment', 'grace', 'revoked')
+		  AND (
+		    e.payment_intent_id = $2
+		    OR (e.source = 'voucher' AND e.source_id = (SELECT voucher_id FROM payment_intents WHERE id = $2 AND org_id = $1))
+		  )
+		FOR UPDATE OF e
+	`, orgID, intentID)
+	if err != nil {
+		return err
+	}
+	type grant struct {
+		id   uuid.UUID
+		user string
+	}
+	var grants []grant
+	for rows.Next() {
+		var g grant
+		if err = rows.Scan(&g.id, &g.user); err != nil {
+			rows.Close()
+			return err
+		}
+		grants = append(grants, g)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, g := range grants {
+		tag, err := tx.Exec(ctx, `
+			UPDATE entitlements SET status='revoked', updated_at=now()
+			WHERE id=$1 AND org_id=$2 AND status IN ('active','pending_fulfillment','grace')
+		`, g.id, orgID)
+		if err != nil {
+			return err
+		}
+		wiped := false
+		if g.user != "" {
+			del, err := tx.Exec(ctx, `DELETE FROM radcheck WHERE username=$1`, g.user)
+			if err != nil {
+				return err
+			}
+			reply, err := tx.Exec(ctx, `DELETE FROM radreply WHERE username=$1`, g.user)
+			if err != nil {
+				return err
+			}
+			wiped = del.RowsAffected()+reply.RowsAffected() > 0
+		}
+		if tag.RowsAffected() == 0 && !wiped {
+			continue
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"entitlement_id": g.id.String(),
+			"reason":         "full_refund",
+		})
+		if _, err = tx.Exec(ctx, `
+			INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
+			VALUES ($1, 'entitlement', $2, 'coa_disconnect', $3)
+		`, orgID, g.id, payload); err != nil {
+			return err
+		}
+	}
+	return nil
 }

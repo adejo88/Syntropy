@@ -78,6 +78,26 @@ func TestParseWebhookRequiresSig(t *testing.T) {
 	}
 }
 
+func TestSuccessfulRefundWebhookIsProcessed(t *testing.T) {
+	c := NewClient(true)
+	body := []byte(`{"eventType":"SUCCESSFUL_REFUND","eventData":{"paymentStatus":"REVERSED","currency":"NGN","amountPaid":"100.00","transactionReference":"MNFY|1","paymentReference":"syn_1"}}`)
+	evt, err := c.ParseWebhook(context.Background(), gateway.Credentials{}, nil, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evt.Kind != "refund" || evt.Status != "processed" || evt.Currency != "NGN" || evt.EventID != "MNFY|1" || evt.ProviderReference != "syn_1" || evt.AmountKobo != 10000 {
+		t.Fatalf("%+v", evt)
+	}
+	failed := []byte(`{"eventType":"FAILED_REFUND","eventData":{"currency":"NGN","amountPaid":"100.00","transactionReference":"MNFY|2","paymentReference":"syn_2"}}`)
+	evt, err = c.ParseWebhook(context.Background(), gateway.Credentials{}, nil, failed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evt.Kind != "refund" || evt.Status != "failed" {
+		t.Fatalf("failed refund must not cut access: %+v", evt)
+	}
+}
+
 type financeTransport func(*http.Request) (*http.Response, error)
 
 func (f financeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

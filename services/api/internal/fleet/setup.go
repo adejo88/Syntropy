@@ -448,6 +448,16 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 	if req.Hotspot.DNSName == "" && r.HotspotDNSName != nil {
 		req.Hotspot.DNSName = *r.HotspotDNSName
 	}
+	// An empty selection used to delete every syntropy-hs-port and then
+	// fail the gateway add. Refuse before any router op runs.
+	if len(filterBridgePorts(req.Bridge.Ports, req.WANInterface)) == 0 {
+		return ConfigJob{}, fmt.Errorf("%w: select at least one LAN port before applying network config", ErrInvalidInput)
+	}
+	uplinks, err := s.listAccessPointUplinks(ctx, orgID, routerID)
+	if err != nil {
+		return ConfigJob{}, err
+	}
+	req.AccessPointUplinks = uplinks
 
 	ops := NetworkConfigOps(req, r.NasIdentifier)
 	rsc, report := RenderNetworkConfigRSC(req, r.NasIdentifier)
@@ -552,6 +562,15 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 			setup_state = CASE WHEN $4 <> '' THEN $4 ELSE setup_state END,
 			setup_completed_at = CASE WHEN $5 THEN NOW() ELSE setup_completed_at END,
 			hotspot_dns_name = COALESCE(NULLIF($6, ''), hotspot_dns_name),
+			provision_stage = CASE
+				WHEN $5 AND stage_rank(provision_stage) < stage_rank('managed') THEN 'managed'
+				ELSE provision_stage END,
+			stage_detail = CASE
+				WHEN $5 AND stage_rank(provision_stage) < stage_rank('managed') THEN ''
+				ELSE stage_detail END,
+			stage_updated_at = CASE
+				WHEN $5 AND stage_rank(provision_stage) < stage_rank('managed') THEN NOW()
+				ELSE stage_updated_at END,
 			updated_at = NOW()
 		WHERE id = $1
 	`, routerID, string(payload), string(reportJSON), newSetupState, setupCompleted, req.Hotspot.DNSName)

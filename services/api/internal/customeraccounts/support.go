@@ -132,7 +132,7 @@ func (h *Handler) completeRecovery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	org, _, err := h.svc.router(r.Context(), chi.URLParam(r, "routerSlug"))
+	org, _, _, err := h.svc.router(r.Context(), chi.URLParam(r, "routerSlug"))
 	if err != nil {
 		writeError(w, err)
 		return

@@ -25,8 +25,7 @@ export function FinishStepBody({
   const online = Boolean(status?.online);
   // eslint-disable-next-line react-hooks/purity -- display-only data age
   const { stuck } = stageViewState(status ?? undefined, Date.now());
-  const applied =
-    Boolean(router.setup_completed_at) || (router.last_apply_report?.length ?? 0) > 0;
+  const applied = Boolean(router.setup_completed_at);
 
   return (
     <div className="space-y-4">
@@ -58,10 +57,7 @@ export function FinishStepBody({
         online={online}
         onSaved={() => {
           void authFetchRouter(token, router.id).then((body) => {
-            if (body) {
-              onRouterUpdated(body);
-              import("sonner").then(({ toast }) => toast.success("Router updated"));
-            }
+            if (body) onRouterUpdated(body);
           });
         }}
       />

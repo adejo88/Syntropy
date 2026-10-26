@@ -37,6 +37,15 @@ func (p *Provisioner) WithSocket(s SocketProvisioner) *Provisioner {
 	return p
 }
 
+// provisionClosesIntent is false for the unpaid grace window. That grant
+// stores the same payment_intent_id as the checkout. Closing the intent
+// there makes the later payment record the money and skip the paid access.
+// An empty source is the legacy scan that did not load the column; those
+// rows are paid grants and still close the intent.
+func provisionClosesIntent(source string) bool {
+	return source != "grace"
+}
+
 // ProcessProvision claims and fulfills one outbox provision event.
 func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, entitlementID uuid.UUID) error {
 	tx, err := p.pool.Begin(ctx)
@@ -278,7 +287,9 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 	if err != nil {
 		return err
 	}
-	if intentID != nil {
+	// Grace entitlements share the unpaid intent. Closing it here made the
+	// later bank payment record the receipt and skip the paid grant.
+	if intentID != nil && provisionClosesIntent(source) {
 		_, err = tx.Exec(ctx, `
 			UPDATE payment_intents SET status = 'fulfilled', updated_at = NOW() WHERE id = $1
 		`, *intentID)

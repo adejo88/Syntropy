@@ -568,7 +568,8 @@ func (s *Service) intentView(ctx context.Context, intentID uuid.UUID, handoff st
 	var delivered *time.Time
 	err = s.pool.QueryRow(ctx, `
 		SELECT id, status, credentials_delivered_at FROM entitlements
-		WHERE payment_intent_id = $1 ORDER BY created_at DESC LIMIT 1
+		WHERE payment_intent_id = $1 AND source = 'payment'
+		ORDER BY created_at DESC LIMIT 1
 	`, intentID).Scan(&entID, &entStatus, &delivered)
 	if err == nil {
 		v.EntitlementID = &entID
@@ -1013,12 +1014,23 @@ func (s *Service) MarkPaid(ctx context.Context, orgID uuid.UUID, in MarkPaidInpu
 		}
 		return amountErr
 	}
-	if !CanFulfillStatus(status) {
+	paymentGrants := 0
+	if status == "fulfilled" && fulfillment != "voucher" {
+		if err = tx.QueryRow(ctx, `SELECT count(*) FROM entitlements WHERE payment_intent_id = $1 AND source = 'payment'`, intentID).Scan(&paymentGrants); err != nil {
+			return err
+		}
+	}
+	if fulfillment == "voucher" && !CanFulfillStatus(status) {
+		return tx.Commit(ctx)
+	}
+	if fulfillment != "voucher" && !SessionGrantNeeded(status, fulfillment, paymentGrants) {
 		return tx.Commit(ctx)
 	}
 
 	// Revoke grace and enqueue disconnect atomically before provisioning paid access.
-	if status == "grace_active" {
+	// A grace provision used to mark this intent fulfilled. The paid grant is
+	// still missing, and the short grace login must not stay online beside it.
+	if status == "grace_active" || (status == "fulfilled" && paymentGrants == 0) {
 		rows, e := tx.Query(ctx, `SELECT id FROM entitlements WHERE payment_intent_id=$1 AND source='grace'`, intentID)
 		if e != nil {
 			return e

@@ -116,7 +116,7 @@ func (h *Handler) required(next http.Handler) http.Handler {
 			writeError(w, errCredentials)
 			return
 		}
-		org, _, err := h.svc.router(r.Context(), chi.URLParam(r, "routerSlug"))
+		org, _, _, err := h.svc.router(r.Context(), chi.URLParam(r, "routerSlug"))
 		if err != nil {
 			writeError(w, err)
 			return
@@ -130,7 +130,7 @@ func (h *Handler) required(next http.Handler) http.Handler {
 }
 func (h *Handler) authContext(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	org, _, err := h.svc.router(r.Context(), chi.URLParam(r, "routerSlug"))
+	org, _, canonical, err := h.svc.router(r.Context(), chi.URLParam(r, "routerSlug"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -161,7 +161,7 @@ func (h *Handler) authContext(w http.ResponseWriter, r *http.Request) {
 			cookie(w, challengeCookie, challenge, 3600)
 		}
 	}
-	httpx.WriteJSON(w, 200, map[string]any{"authenticated": ok, "csrf_token": challenge, "registration_enabled": register, "purchases_enabled": buy})
+	httpx.WriteJSON(w, 200, map[string]any{"authenticated": ok, "csrf_token": challenge, "registration_enabled": register, "purchases_enabled": buy, "router_slug": canonical})
 }
 func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) {
 	if _, ok := customeraccess.From(r.Context()); ok {
@@ -181,7 +181,7 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	org, _, err := h.svc.router(r.Context(), chi.URLParam(r, "routerSlug"))
+	org, _, _, err := h.svc.router(r.Context(), chi.URLParam(r, "routerSlug"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -262,6 +262,8 @@ func writeError(w http.ResponseWriter, err error) {
 		status, code, msg = 403, "CUSTOMER_DISABLED", err.Error()
 	case errors.Is(err, errConflict), errors.Is(err, errReauth), errors.Is(err, errActionRequired):
 		status, code, msg = 409, "CUSTOMER_ACTION_REQUIRED", err.Error()
+	case errors.Is(err, errHotspotNotFound):
+		status, code, msg = 404, "HOTSPOT_NOT_FOUND", errHotspotNotFound.Error()
 	case errors.Is(err, pgx.ErrNoRows):
 		status, code, msg = 404, "CUSTOMER_NOT_FOUND", "Account resource not found"
 	}

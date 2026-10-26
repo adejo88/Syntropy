@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
@@ -50,6 +50,7 @@ import { AccountAccessForm } from "./account-access-form";
 import { AccountPrivacy } from "./account-privacy";
 
 export function CustomerAccount({ slug }: { slug: string }) {
+  const nav = useRouter();
   const search = useSearchParams();
   const carried = new URLSearchParams();
   for (const k of ["mac", "ip", "link-login", "dst", "link-orig"]) {
@@ -122,6 +123,15 @@ export function CustomerAccount({ slug }: { slug: string }) {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    const canonical = context?.router_slug;
+    if (!canonical || canonical === slug) return;
+    const q = search.toString();
+    nav.replace(
+      `/p/${encodeURIComponent(canonical)}/account${q ? `?${q}` : ""}`,
+    );
+  }, [context, slug, search, nav]);
 
   useEffect(() => {
     let alive = true;
@@ -206,7 +216,7 @@ export function CustomerAccount({ slug }: { slug: string }) {
           >
             <p className="font-semibold">{error}</p>
             <div className="flex items-center gap-3 pt-1">
-              {!context && (
+              {!context && /password|sign in|signed in/i.test(error) && (
                 <button
                   type="button"
                   className="underline hover:text-destructive/80 cursor-pointer"

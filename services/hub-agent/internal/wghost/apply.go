@@ -70,6 +70,12 @@ func (c Config) ApplyPeer(publicKey, allowedIP string, keepalive int) error {
 	if err != nil {
 		return fmt.Errorf("wg set: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	// `wg set` programs the crypto peer only; it installs no kernel route, so
+	// without this hub->router packets leave via the default gateway and the
+	// RouterOS API dial times out while the handshake still looks healthy.
+	if out, err := exec.Command("ip", "route", "replace", ip, "dev", c.Interface).CombinedOutput(); err != nil {
+		return fmt.Errorf("ip route replace %s dev %s: %w: %s", ip, c.Interface, err, strings.TrimSpace(string(out)))
+	}
 	// Persist peers across reboot (wg set alone is runtime-only)
 	_ = persistWG(c.Interface)
 	return nil

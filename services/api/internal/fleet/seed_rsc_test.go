@@ -118,6 +118,7 @@ func TestRenderSeedRSCContract(t *testing.T) {
 		"/ip address add address=$synTunnelIP interface=wg-syntropy comment=syntropy-mgmt",
 		"allowed-address=$synTunnelSubnet endpoint-address=$synHubHost endpoint-port=$synHubPort",
 		"/radius add service=hotspot,ppp address=$synRadiusHost secret=$synRadiusSecret",
+		"/radius add service=login address=$synHubCoaIP secret=$synRadiusSecret timeout=1s comment=syntropy-coa-source",
 		"mac-auth-password=$synMacAuth",
 		// abort before half-configuring
 		`:error "SYNTROPY: enrollment failed"`,

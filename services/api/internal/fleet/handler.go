@@ -767,8 +767,8 @@ func (h *Handler) AddAccessPoint(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// RetryAccessPointBypass handles POST /v1/routers/{routerId}/access-points/{apId}/bypass.
-func (h *Handler) RetryAccessPointBypass(w http.ResponseWriter, r *http.Request) {
+// InstallAccessPoint handles POST /v1/routers/{routerId}/access-points/{apId}/install.
+func (h *Handler) InstallAccessPoint(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
 		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
@@ -784,7 +784,37 @@ func (h *Handler) RetryAccessPointBypass(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid access point id")
 		return
 	}
-	ap, push, err := h.svc.RetryAccessPointBypass(r.Context(), c.OrgID, routerID, apID, c.Role)
+	ap, push, err := h.svc.InstallAccessPoint(r.Context(), c.OrgID, routerID, apID, c.Role)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"access_point": ap,
+		"applied":      push.Applied,
+		"attempted":    push.Attempted,
+		"reason":       push.Reason,
+	})
+}
+
+// ClearAccessPointBypass handles POST /v1/routers/{routerId}/access-points/{apId}/clear-bypass.
+func (h *Handler) ClearAccessPointBypass(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	routerID, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	apID, err := uuid.Parse(chi.URLParam(r, "apId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid access point id")
+		return
+	}
+	ap, push, err := h.svc.ClearAccessPointBypass(r.Context(), c.OrgID, routerID, apID, c.Role)
 	if err != nil {
 		writeFleetErr(w, err)
 		return

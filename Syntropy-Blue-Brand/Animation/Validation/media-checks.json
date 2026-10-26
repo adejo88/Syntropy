@@ -1,0 +1,46 @@
+{
+  "Syntropy-Reveal-colour-4K.mp4": {
+    "width": 3840,
+    "height": 2160,
+    "fps": 60,
+    "frames": 192,
+    "duration_seconds": 3.2,
+    "decode_ok": true,
+    "alpha_declared": false
+  },
+  "Syntropy-Reveal-transparent-4K.webm": {
+    "width": 3840,
+    "height": 2160,
+    "fps": 60,
+    "frames": 192,
+    "duration_seconds": 3.2,
+    "decode_ok": true,
+    "alpha_declared": true
+  },
+  "Syntropy-Reveal-white-4K.mp4": {
+    "width": 3840,
+    "height": 2160,
+    "fps": 60,
+    "frames": 192,
+    "duration_seconds": 3.2,
+    "decode_ok": true,
+    "alpha_declared": false
+  },
+  "transparent_alpha": {
+    "mode": "RGBA",
+    "alpha_extrema": [
+      0,
+      255
+    ],
+    "corner_alpha": 0
+  },
+  "preview_webp": {
+    "size": [
+      960,
+      540
+    ],
+    "frames": 96,
+    "duration_ms": 3199,
+    "loop": 1
+  }
+}

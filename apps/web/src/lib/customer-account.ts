@@ -5,6 +5,7 @@ export type AccountContext = {
   csrf_token: string;
   registration_enabled: boolean;
   purchases_enabled: boolean;
+  router_slug?: string;
 };
 export type AccountPlan = {
   id: string;

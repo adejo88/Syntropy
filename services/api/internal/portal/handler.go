@@ -193,7 +193,7 @@ func (h *Handler) ListPackages(w http.ResponseWriter, r *http.Request) {
 		hosts = []string{}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"router_slug":            slug,
+		"router_slug":            rt.PortalSlug,
 		"site_name":              siteName,
 		"branding":               branding,
 		"hotspot_dns_name":       dnsName,

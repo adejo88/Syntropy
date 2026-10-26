@@ -113,21 +113,36 @@
 :do { /ip dhcp-server network remove [find comment=syntropy-lan] } on-error={}
 :do { /ip dhcp-server network remove [find comment=syntropy-hs] } on-error={}
 :do { /ip pool remove [find name=hs-pool] } on-error={}
+:if ([:len [/interface bridge find name=bridge-syntropy-hs]] = 0) do={ /interface bridge add name=bridge-syntropy-hs arp=enabled comment=syntropy-hotspot } else={ /interface bridge set [find name=bridge-syntropy-hs] arp=enabled comment=syntropy-hotspot disabled=no }
+:do { /interface vlan add name=vlan-syntropy-hs interface=bridge-syntropy-hs vlan-id=100 arp=proxy-arp comment=syntropy-hs-vlan } on-error={}
+:do { /interface vlan set [find name=vlan-syntropy-hs] interface=bridge-syntropy-hs vlan-id=100 arp=proxy-arp } on-error={}
+:do { /interface vlan add name=vlan-syntropy-ap interface=bridge-syntropy-hs vlan-id=88 arp=reply-only comment=syntropy-ap-vlan } on-error={}
+:do { /interface vlan set [find name=vlan-syntropy-ap] interface=bridge-syntropy-hs vlan-id=88 arp=reply-only } on-error={}
+:do { /interface list member remove [find comment=syntropy-lan] } on-error={}
+:do { /interface list member add list=LAN interface=vlan-syntropy-hs comment=syntropy-lan } on-error={}
+:do { /interface list member add list=LAN interface=vlan-syntropy-ap comment=syntropy-lan } on-error={}
+:do { /system scheduler remove [find name=syntropy-vlan-rollback] } on-error={}
+/system scheduler add name=syntropy-vlan-rollback interval=90s start-time=startup on-event=":log error \"SYNTROPY: VLAN rollback - restoring flat hotspot\"; :do { /interface bridge set [find name=bridge-syntropy-hs] vlan-filtering=no } on-error={}; :do { /ip address remove [find comment=syntropy-hs-gateway] } on-error={}; :do { /ip address add address=10.10.0.1/24 interface=bridge-syntropy-hs comment=syntropy-hs-gateway } on-error={}; :do { /ip dhcp-server set [find name=hs-dhcp] interface=bridge-syntropy-hs } on-error={}; :do { /ip hotspot set [find name=hs-syntropy] interface=bridge-syntropy-hs } on-error={}; /system scheduler remove [find name=syntropy-vlan-rollback]" comment=syntropy-vlan-rollback
 :do { /ip address remove [find comment=syntropy-hs-gateway] } on-error={}
-:if ([:len [/interface bridge find name=bridge-syntropy-hs]] = 0) do={ /interface bridge add name=bridge-syntropy-hs arp=proxy-arp comment=syntropy-hotspot } else={ /interface bridge set [find name=bridge-syntropy-hs] arp=proxy-arp comment=syntropy-hotspot disabled=no }
-:do { /interface list member add list=LAN interface=bridge-syntropy-hs comment=syntropy-lan } on-error={}
-/ip address add address=10.10.0.1/24 interface=bridge-syntropy-hs comment=syntropy-hs-gateway
+/ip address add address=10.10.0.1/24 interface=vlan-syntropy-hs comment=syntropy-hs-gateway
 /ip pool add name=hs-pool ranges=10.10.0.10-10.10.0.250
-/ip dhcp-server add name=hs-dhcp interface=bridge-syntropy-hs address-pool=hs-pool disabled=no lease-time=1h \
+/ip dhcp-server add name=hs-dhcp interface=vlan-syntropy-hs address-pool=hs-pool disabled=no lease-time=1h \
     authoritative=yes comment=syntropy-hs
 /ip dhcp-server network add address=10.10.0.0/24 gateway=10.10.0.1 dns-server=10.10.0.1 comment=syntropy-hs
+:do { /ip address remove [find comment=syntropy-ap-gateway] } on-error={}
+/ip address add address=10.88.0.1/24 interface=vlan-syntropy-ap comment=syntropy-ap-gateway
+:do { /ip dhcp-server remove [find name=ap-dhcp] } on-error={}
+:do { /ip dhcp-server network remove [find comment=syntropy-ap] } on-error={}
+/ip dhcp-server add name=ap-dhcp interface=vlan-syntropy-ap address-pool=static-only disabled=no lease-time=1d \
+    authoritative=yes add-arp=yes comment=syntropy-ap
+/ip dhcp-server network add address=10.88.0.0/24 gateway=10.88.0.1 dns-server=10.88.0.1 comment=syntropy-ap
 
 # --- 2a. DHCP Option 114 - RFC 8910 Captive Portal API URL (per DHCP lease) ---
 :do { /ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-set="" } on-error={}
 :do { [:parse "/ip dhcp-server network set [find comment=syntropy-hs] dhcp-option-114=\"\""] } on-error={}
 :do { /ip dhcp-server option sets remove [find name=syn-capport-set] } on-error={}
 :do { /ip dhcp-server option remove [find comment=syntropy-capport] } on-error={}
-/ip dhcp-server set [find name=hs-dhcp] lease-script=":local capURL \"https://gate.syntropy.io/v1/captive/lab-gate\"; :if (\$leaseBound = \"1\") do={ :local macName \$leaseActMAC; :while ([:typeof [:find \$macName \":\"]] != \"nil\") do={ :local p [:find \$macName \":\"]; :set macName ([:pick \$macName 0 \$p] . \"-\" . [:pick \$macName (\$p + 1) [:len \$macName]]) }; :local optName (\"syn-cap-\" . \$macName); :do { /ip dhcp-server option remove [find name=\$optName] } on-error={}; :do { /ip dhcp-server option add name=\$optName code=114 value=(\"'\" . \$capURL . \"?mac=\" . \$leaseActMAC . \"'\") } on-error={ :log warning \"SYNTROPY: capport lease option add failed\" }; :do { /ip dhcp-server lease set [find where address=\$leaseActIP and server=\$leaseServerName] dhcp-option=\$optName } on-error={ :log warning \"SYNTROPY: capport lease option attach failed\" } } else={ :do { /ip dhcp-server lease set [find where address=\$leaseActIP and server=\$leaseServerName] dhcp-option=\"\" } on-error={} }"
+/ip dhcp-server set [find name=hs-dhcp] lease-script=":local capURL \"https://gate.syntropy.io/v1/captive/lab-gate\"; :local macName \$leaseActMAC; :while ([:typeof [:find \$macName \":\"]] != \"nil\") do={ :local p [:find \$macName \":\"]; :set macName ([:pick \$macName 0 \$p] . \"-\" . [:pick \$macName (\$p + 1) [:len \$macName]]) }; :local optName (\"syn-cap-\" . \$macName); :if (\$leaseBound = \"1\") do={ :do { /ip dhcp-server option remove [find name=\$optName] } on-error={}; :do { /ip dhcp-server option add name=\$optName code=114 value=(\"'\" . \$capURL . \"?mac=\" . \$leaseActMAC . \"'\") } on-error={ :log warning \"SYNTROPY: capport lease option add failed\" }; :do { /ip dhcp-server lease make-static [find where address=\$leaseActIP and server=\$leaseServerName] } on-error={}; :do { /ip dhcp-server lease set [find where address=\$leaseActIP and server=\$leaseServerName] dhcp-option=\$optName comment=syntropy-capport } on-error={ :log warning \"SYNTROPY: capport lease option attach failed\" } } else={ :do { /ip dhcp-server option remove [find name=\$optName] } on-error={}; :do { /ip dhcp-server lease remove [find where address=\$leaseActIP and server=\$leaseServerName and comment=syntropy-capport] } on-error={} }"
 
 # Static DNS record for Hotspot login DNS name
 :do { /ip dns static remove [find name=login.hotspot] } on-error={}
@@ -137,30 +152,37 @@
 # --- 2b. Bridge ports: customer LAN + AP uplinks (Grandstream etc.) ---
 :do { /interface bridge port remove [find comment=syntropy-lan-port] } on-error={}
 :do { /interface bridge port remove [find comment=syntropy-hs-port] } on-error={}
-:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether2 comment=syntropy-hs-port hw=yes } on-error={
-  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether2 comment=syntropy-hs-port } on-error={}
+:do { /interface bridge port remove [find comment=syntropy-ap-port] } on-error={}
+:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether2 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port hw=yes } on-error={
+  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether2 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={}
 }
-:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether3 comment=syntropy-hs-port hw=yes } on-error={
-  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether3 comment=syntropy-hs-port } on-error={}
+:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether3 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port hw=yes } on-error={
+  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether3 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={}
 }
-:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether4 comment=syntropy-hs-port hw=yes } on-error={
-  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether4 comment=syntropy-hs-port } on-error={}
+:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether4 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port hw=yes } on-error={
+  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether4 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={}
 }
-:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether5 comment=syntropy-hs-port hw=yes } on-error={
-  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether5 comment=syntropy-hs-port } on-error={}
+:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether5 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port hw=yes } on-error={
+  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether5 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={}
 }
-:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether6 comment=syntropy-hs-port hw=yes } on-error={
-  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether6 comment=syntropy-hs-port } on-error={}
+:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether6 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port hw=yes } on-error={
+  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether6 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={}
 }
-:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether7 comment=syntropy-hs-port hw=yes } on-error={
-  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether7 comment=syntropy-hs-port } on-error={}
+:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether7 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port hw=yes } on-error={
+  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether7 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={}
 }
-:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether8 comment=syntropy-hs-port hw=yes } on-error={
-  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether8 comment=syntropy-hs-port } on-error={}
+:do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether8 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port hw=yes } on-error={
+  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=ether8 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={}
 }
-:do { /interface bridge port add bridge=bridge-syntropy-hs interface=sfp1 comment=syntropy-hs-port hw=yes } on-error={
-  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=sfp1 comment=syntropy-hs-port } on-error={}
+:do { /interface bridge port add bridge=bridge-syntropy-hs interface=sfp1 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port hw=yes } on-error={
+  :do { /interface bridge port add bridge=bridge-syntropy-hs interface=sfp1 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={}
 }
+
+# Guest VLAN 100 is untagged on customer ports. VLAN 88 is tagged on AP uplinks.
+:do { /interface bridge vlan remove [find comment=syntropy-vlan-100] } on-error={}
+/interface bridge vlan add bridge=bridge-syntropy-hs vlan-ids=100 tagged=bridge-syntropy-hs untagged=ether2,ether3,ether4,ether5,ether6,ether7,ether8,sfp1 comment=syntropy-vlan-100
+:do { /interface bridge vlan remove [find comment=syntropy-vlan-88] } on-error={}
+/interface bridge vlan add bridge=bridge-syntropy-hs vlan-ids=88 tagged=bridge-syntropy-hs comment=syntropy-vlan-88
 
 :put "SYNTROPY: Configuring management OOB (192.168.88.0/24)"
 # --- 2c. Management OOB (192.168.88.0/24) - not for customers ---
@@ -174,7 +196,7 @@
 /ip pool add name=mgmt-pool ranges=192.168.88.10-192.168.88.50
 :do { /ip dhcp-server remove [find name=mgmt-dhcp] } on-error={}
 :do { /ip dhcp-server network remove [find comment=syntropy-mgmt] } on-error={}
-/ip dhcp-server add name=mgmt-dhcp interface=bridge-syntropy-mgmt address-pool=mgmt-pool disabled=no lease-time=1h comment=syntropy-mgmt
+/ip dhcp-server add name=mgmt-dhcp interface=bridge-syntropy-mgmt address-pool=mgmt-pool disabled=no lease-time=1h conflict-detection=no comment=syntropy-mgmt
 /ip dhcp-server network add address=192.168.88.0/24 gateway=192.168.88.1 dns-server=192.168.88.1,1.1.1.1 comment=syntropy-mgmt
 # Mgmt bridge has no member ports (no OOB port reserved) - access via the
 # WG tunnel, or attach a port: /interface bridge port add bridge=bridge-syntropy-mgmt interface=<port>
@@ -197,7 +219,7 @@
     http-cookie-lifetime=1d html-directory=hotspot \
     hotspot-address=10.10.0.1 dns-name=login.hotspot
 :do { /ip hotspot remove [find name=hs-syntropy] } on-error={}
-/ip hotspot add name=hs-syntropy interface=bridge-syntropy-hs profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m
+/ip hotspot add name=hs-syntropy interface=vlan-syntropy-hs profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m
 
 # --- Single device (block tethering / hotspot sharing) ---
 # Personal Hotspot NATs behind one MAC. RADIUS cannot see the extra device.
@@ -206,10 +228,10 @@
 :do { /ip firewall filter remove [find where !dynamic and comment~"syntropy-tether-"] } on-error={}
 :do { /ip firewall filter remove [find where !dynamic and comment~"syntropy-antishare-"] } on-error={}
 :do { /ip firewall mangle remove [find where !dynamic and comment~"syntropy-antishare-"] } on-error={}
-:do { /ip firewall mangle add chain=postrouting out-interface=bridge-syntropy-hs action=change-ttl new-ttl=set:1 passthrough=yes comment=syntropy-tether-ttl1 } on-error={}
-:do { /ip firewall mangle add chain=forward in-interface=bridge-syntropy-hs action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:63 comment=syntropy-tether-ttl63 } on-error={}
-:do { /ip firewall mangle add chain=forward in-interface=bridge-syntropy-hs action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:127 comment=syntropy-tether-ttl127 } on-error={}
-:do { /ip firewall mangle add chain=forward in-interface=bridge-syntropy-hs action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:254 comment=syntropy-tether-ttl254 } on-error={}
+:do { /ip firewall mangle add chain=postrouting out-interface=vlan-syntropy-hs action=change-ttl new-ttl=set:1 passthrough=yes comment=syntropy-tether-ttl1 } on-error={}
+:do { /ip firewall mangle add chain=forward in-interface=vlan-syntropy-hs action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:63 comment=syntropy-tether-ttl63 } on-error={}
+:do { /ip firewall mangle add chain=forward in-interface=vlan-syntropy-hs action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:127 comment=syntropy-tether-ttl127 } on-error={}
+:do { /ip firewall mangle add chain=forward in-interface=vlan-syntropy-hs action=mark-packet new-packet-mark=syntropy-tether passthrough=no ttl=equal:254 comment=syntropy-tether-ttl254 } on-error={}
 :do { /ip firewall filter add chain=forward action=drop packet-mark=syntropy-tether comment=syntropy-tether-drop } on-error={}
 :do { /ip firewall filter move [find comment=syntropy-tether-drop] 0 } on-error={}
 :do { [:parse "/ipv6 firewall mangle remove [find comment~\"syntropy-tether-\"]"] } on-error={}
@@ -246,19 +268,32 @@
 :do { /ip hotspot walled-garden remove [find comment~"monnify"] } on-error={}
 :do { /ip hotspot walled-garden remove [find comment~"opay"] } on-error={}
 :do { /ip hotspot walled-garden ip remove [find comment~"syntropy"] } on-error={}
+:do { /ip hotspot walled-garden ip remove [find comment~"paystack"] } on-error={}
+:do { /ip hotspot walled-garden ip remove [find comment~"monnify"] } on-error={}
+:do { /ip hotspot walled-garden ip remove [find comment~"opay"] } on-error={}
+:do { /ip hotspot walled-garden ip remove [find comment~"extra-allow"] } on-error={}
 /ip hotspot walled-garden add dst-host="gate.syntropy.io" comment="syntropy-gate"
+:do { /ip hotspot walled-garden ip add dst-host="gate.syntropy.io" protocol=tcp dst-port=443 action=accept comment="syntropy-gate" } on-error={ :log warning "SYNTROPY: https allow failed for gate.syntropy.io" }
 /ip hotspot walled-garden add dst-host="api.syntropy.io" comment="syntropy-api"
+:do { /ip hotspot walled-garden ip add dst-host="api.syntropy.io" protocol=tcp dst-port=443 action=accept comment="syntropy-api" } on-error={ :log warning "SYNTROPY: https allow failed for api.syntropy.io" }
 /ip hotspot walled-garden add dst-host="paystack.com" comment="paystack"
+:do { /ip hotspot walled-garden ip add dst-host="paystack.com" protocol=tcp dst-port=443 action=accept comment="paystack" } on-error={ :log warning "SYNTROPY: https allow failed for paystack.com" }
 /ip hotspot walled-garden add dst-host="*.paystack.com" comment="paystack"
 /ip hotspot walled-garden add dst-host="*.paystack.co" comment="paystack"
 /ip hotspot walled-garden add dst-host="checkout.paystack.com" comment="paystack"
+:do { /ip hotspot walled-garden ip add dst-host="checkout.paystack.com" protocol=tcp dst-port=443 action=accept comment="paystack" } on-error={ :log warning "SYNTROPY: https allow failed for checkout.paystack.com" }
 /ip hotspot walled-garden add dst-host="api.paystack.co" comment="paystack"
+:do { /ip hotspot walled-garden ip add dst-host="api.paystack.co" protocol=tcp dst-port=443 action=accept comment="paystack" } on-error={ :log warning "SYNTROPY: https allow failed for api.paystack.co" }
 /ip hotspot walled-garden add dst-host="js.paystack.co" comment="paystack"
+:do { /ip hotspot walled-garden ip add dst-host="js.paystack.co" protocol=tcp dst-port=443 action=accept comment="paystack" } on-error={ :log warning "SYNTROPY: https allow failed for js.paystack.co" }
 /ip hotspot walled-garden add dst-host="*.monnify.com" comment="monnify"
 /ip hotspot walled-garden add dst-host="sandbox.monnify.com" comment="monnify"
+:do { /ip hotspot walled-garden ip add dst-host="sandbox.monnify.com" protocol=tcp dst-port=443 action=accept comment="monnify" } on-error={ :log warning "SYNTROPY: https allow failed for sandbox.monnify.com" }
 /ip hotspot walled-garden add dst-host="api.monnify.com" comment="monnify"
+:do { /ip hotspot walled-garden ip add dst-host="api.monnify.com" protocol=tcp dst-port=443 action=accept comment="monnify" } on-error={ :log warning "SYNTROPY: https allow failed for api.monnify.com" }
 /ip hotspot walled-garden add dst-host="*.opaycheckout.com" comment="opay"
 /ip hotspot walled-garden add dst-host="cashier.opaycheckout.com" comment="opay"
+:do { /ip hotspot walled-garden ip add dst-host="cashier.opaycheckout.com" protocol=tcp dst-port=443 action=accept comment="opay" } on-error={ :log warning "SYNTROPY: https allow failed for cashier.opaycheckout.com" }
 /ip hotspot walled-garden add dst-host="*.interswitchng.com" comment="interswitch"
 /ip hotspot walled-garden add dst-host="*.flutterwave.com" comment="flutterwave"
 /ip hotspot walled-garden add dst-host="*.remita.net" comment="remita"
@@ -296,10 +331,14 @@
 :do { /ip firewall filter add chain=input action=accept protocol=icmp in-interface=wg-syntropy comment=syntropy-icmp-wg } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=icmp in-interface=wg-syntropy comment=syntropy-icmp-wg" }
 :do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 in-interface=wg-syntropy comment=syntropy-mgmt-wg } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 in-interface=wg-syntropy comment=syntropy-mgmt-wg" }
 :do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 src-address=192.168.88.0/24 comment=syntropy-mgmt-local } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=tcp dst-port=22,8291,8728,8729 src-address=192.168.88.0/24 comment=syntropy-mgmt-local" }
-:do { /ip firewall filter add chain=input action=accept protocol=udp dst-port=53 in-interface=bridge-syntropy-hs comment=syntropy-lan-dns-udp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=udp dst-port=53 in-interface=bridge-syntropy-hs comment=syntropy-lan-dns-udp" }
-:do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=53 in-interface=bridge-syntropy-hs comment=syntropy-lan-dns-tcp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=tcp dst-port=53 in-interface=bridge-syntropy-hs comment=syntropy-lan-dns-tcp" }
-:do { /ip firewall filter add chain=input action=accept protocol=udp dst-port=67 in-interface=bridge-syntropy-hs comment=syntropy-lan-dhcp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=udp dst-port=67 in-interface=bridge-syntropy-hs comment=syntropy-lan-dhcp" }
-:do { /ip firewall filter add chain=input action=accept protocol=icmp in-interface=bridge-syntropy-hs comment=syntropy-lan-icmp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=icmp in-interface=bridge-syntropy-hs comment=syntropy-lan-icmp" }
+:do { /ip firewall filter add chain=input action=accept protocol=udp dst-port=53 in-interface=vlan-syntropy-hs comment=syntropy-lan-dns-udp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=udp dst-port=53 in-interface=vlan-syntropy-hs comment=syntropy-lan-dns-udp" }
+:do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=53 in-interface=vlan-syntropy-hs comment=syntropy-lan-dns-tcp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=tcp dst-port=53 in-interface=vlan-syntropy-hs comment=syntropy-lan-dns-tcp" }
+:do { /ip firewall filter add chain=input action=accept protocol=udp dst-port=67 in-interface=vlan-syntropy-hs comment=syntropy-lan-dhcp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=udp dst-port=67 in-interface=vlan-syntropy-hs comment=syntropy-lan-dhcp" }
+:do { /ip firewall filter add chain=input action=accept protocol=icmp in-interface=vlan-syntropy-hs comment=syntropy-lan-icmp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=icmp in-interface=vlan-syntropy-hs comment=syntropy-lan-icmp" }
+:do { /ip firewall filter add chain=input action=accept protocol=udp dst-port=67 in-interface=vlan-syntropy-ap src-address=10.88.0.0/24 comment=syntropy-ap-dhcp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=udp dst-port=67 in-interface=vlan-syntropy-ap src-address=10.88.0.0/24 comment=syntropy-ap-dhcp" }
+:do { /ip firewall filter add chain=input action=accept protocol=udp dst-port=53 in-interface=vlan-syntropy-ap src-address=10.88.0.0/24 comment=syntropy-ap-dns-udp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=udp dst-port=53 in-interface=vlan-syntropy-ap src-address=10.88.0.0/24 comment=syntropy-ap-dns-udp" }
+:do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=53 in-interface=vlan-syntropy-ap src-address=10.88.0.0/24 comment=syntropy-ap-dns-tcp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=tcp dst-port=53 in-interface=vlan-syntropy-ap src-address=10.88.0.0/24 comment=syntropy-ap-dns-tcp" }
+:do { /ip firewall filter add chain=input action=accept protocol=icmp in-interface=vlan-syntropy-ap src-address=10.88.0.0/24 comment=syntropy-ap-icmp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=icmp in-interface=vlan-syntropy-ap src-address=10.88.0.0/24 comment=syntropy-ap-icmp" }
 # OOB mgmt bridge keeps DHCP/DNS/ICMP so the 192.168.88.x fallback stays usable
 :do { /ip firewall filter add chain=input action=accept protocol=udp dst-port=67 in-interface=bridge-syntropy-mgmt comment=syntropy-mgmt-dhcp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=udp dst-port=67 in-interface=bridge-syntropy-mgmt comment=syntropy-mgmt-dhcp" }
 :do { /ip firewall filter add chain=input action=accept protocol=udp dst-port=53 in-interface=bridge-syntropy-mgmt comment=syntropy-mgmt-dns-udp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=udp dst-port=53 in-interface=bridge-syntropy-mgmt comment=syntropy-mgmt-dns-udp" }
@@ -309,23 +348,26 @@
 :do { /ip firewall filter add chain=forward action=drop in-interface-list=WAN src-address-list=syntropy-bogons comment=syntropy-drop-wan-fwd-bogon } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface-list=WAN src-address-list=syntropy-bogons comment=syntropy-drop-wan-fwd-bogon" }
 :do { /ip firewall filter add chain=input action=drop connection-state=invalid comment=syntropy-drop-invalid } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop connection-state=invalid comment=syntropy-drop-invalid" }
 :do { /ip firewall filter add chain=forward action=drop connection-state=invalid comment=syntropy-fwd-drop-invalid } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop connection-state=invalid comment=syntropy-fwd-drop-invalid" }
-:do { /ip firewall filter add chain=input action=reject reject-with=tcp-reset protocol=tcp dst-port=853 in-interface=bridge-syntropy-hs comment=syntropy-reject-dot } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=reject reject-with=tcp-reset protocol=tcp dst-port=853 in-interface=bridge-syntropy-hs comment=syntropy-reject-dot" }
-:do { /ip firewall filter add chain=forward action=reject reject-with=tcp-reset protocol=tcp dst-port=853 in-interface=bridge-syntropy-hs comment=syntropy-reject-dot-fwd } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=reject reject-with=tcp-reset protocol=tcp dst-port=853 in-interface=bridge-syntropy-hs comment=syntropy-reject-dot-fwd" }
-:do { /ip firewall filter add chain=input action=drop protocol=udp dst-port=853 in-interface=bridge-syntropy-hs comment=syntropy-block-doq } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop protocol=udp dst-port=853 in-interface=bridge-syntropy-hs comment=syntropy-block-doq" }
-:do { /ip firewall filter add chain=forward action=drop protocol=udp dst-port=853 in-interface=bridge-syntropy-hs comment=syntropy-block-doq-fwd } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=udp dst-port=853 in-interface=bridge-syntropy-hs comment=syntropy-block-doq-fwd" }
-:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=25 in-interface=bridge-syntropy-hs out-interface-list=WAN comment=syntropy-block-smtp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=25 in-interface=bridge-syntropy-hs out-interface-list=WAN comment=syntropy-block-smtp" }
-:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=bridge-syntropy-hs tls-host=cloudflare-dns.com comment=syntropy-block-doh } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=443 in-interface=bridge-syntropy-hs tls-host=cloudflare-dns.com comment=syntropy-block-doh" }
-:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=bridge-syntropy-hs tls-host=dns.google comment=syntropy-block-doh } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=443 in-interface=bridge-syntropy-hs tls-host=dns.google comment=syntropy-block-doh" }
-:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=bridge-syntropy-hs tls-host=dns.quad9.net comment=syntropy-block-doh } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=443 in-interface=bridge-syntropy-hs tls-host=dns.quad9.net comment=syntropy-block-doh" }
-:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=bridge-syntropy-hs tls-host=dns.adguard.com comment=syntropy-block-doh } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=443 in-interface=bridge-syntropy-hs tls-host=dns.adguard.com comment=syntropy-block-doh" }
-:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=bridge-syntropy-hs tls-host=use-application-dns.net comment=syntropy-block-doh } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=443 in-interface=bridge-syntropy-hs tls-host=use-application-dns.net comment=syntropy-block-doh" }
-:do { /ip firewall filter add chain=input action=drop protocol=udp src-port=67 in-interface=bridge-syntropy-hs comment=syntropy-drop-rogue-dhcp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop protocol=udp src-port=67 in-interface=bridge-syntropy-hs comment=syntropy-drop-rogue-dhcp" }
+:do { /ip firewall filter add chain=input action=reject reject-with=tcp-reset protocol=tcp dst-port=853 in-interface=vlan-syntropy-hs comment=syntropy-reject-dot } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=reject reject-with=tcp-reset protocol=tcp dst-port=853 in-interface=vlan-syntropy-hs comment=syntropy-reject-dot" }
+:do { /ip firewall filter add chain=forward action=reject reject-with=tcp-reset protocol=tcp dst-port=853 in-interface=vlan-syntropy-hs comment=syntropy-reject-dot-fwd } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=reject reject-with=tcp-reset protocol=tcp dst-port=853 in-interface=vlan-syntropy-hs comment=syntropy-reject-dot-fwd" }
+:do { /ip firewall filter add chain=input action=drop protocol=udp dst-port=853 in-interface=vlan-syntropy-hs comment=syntropy-block-doq } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop protocol=udp dst-port=853 in-interface=vlan-syntropy-hs comment=syntropy-block-doq" }
+:do { /ip firewall filter add chain=forward action=drop protocol=udp dst-port=853 in-interface=vlan-syntropy-hs comment=syntropy-block-doq-fwd } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=udp dst-port=853 in-interface=vlan-syntropy-hs comment=syntropy-block-doq-fwd" }
+:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=25 in-interface=vlan-syntropy-hs out-interface-list=WAN comment=syntropy-block-smtp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=25 in-interface=vlan-syntropy-hs out-interface-list=WAN comment=syntropy-block-smtp" }
+:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=vlan-syntropy-hs tls-host=cloudflare-dns.com comment=syntropy-block-doh } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=443 in-interface=vlan-syntropy-hs tls-host=cloudflare-dns.com comment=syntropy-block-doh" }
+:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=vlan-syntropy-hs tls-host=dns.google comment=syntropy-block-doh } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=443 in-interface=vlan-syntropy-hs tls-host=dns.google comment=syntropy-block-doh" }
+:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=vlan-syntropy-hs tls-host=dns.quad9.net comment=syntropy-block-doh } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=443 in-interface=vlan-syntropy-hs tls-host=dns.quad9.net comment=syntropy-block-doh" }
+:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=vlan-syntropy-hs tls-host=dns.adguard.com comment=syntropy-block-doh } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=443 in-interface=vlan-syntropy-hs tls-host=dns.adguard.com comment=syntropy-block-doh" }
+:do { /ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=vlan-syntropy-hs tls-host=use-application-dns.net comment=syntropy-block-doh } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop protocol=tcp dst-port=443 in-interface=vlan-syntropy-hs tls-host=use-application-dns.net comment=syntropy-block-doh" }
+:do { /ip firewall filter add chain=input action=drop protocol=udp src-port=67 in-interface=vlan-syntropy-hs comment=syntropy-drop-rogue-dhcp } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop protocol=udp src-port=67 in-interface=vlan-syntropy-hs comment=syntropy-drop-rogue-dhcp" }
+:do { /ip firewall filter add chain=forward action=drop in-interface=vlan-syntropy-hs dst-address=10.88.0.0/24 comment=syntropy-drop-guest-ap } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface=vlan-syntropy-hs dst-address=10.88.0.0/24 comment=syntropy-drop-guest-ap" }
+:do { /ip firewall filter add chain=forward action=drop in-interface=vlan-syntropy-ap dst-address=10.10.0.0/24 comment=syntropy-drop-ap-guest } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface=vlan-syntropy-ap dst-address=10.10.0.0/24 comment=syntropy-drop-ap-guest" }
+:do { /ip firewall filter add chain=forward action=accept in-interface=vlan-syntropy-ap out-interface-list=WAN comment=syntropy-ap-wan } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=accept in-interface=vlan-syntropy-ap out-interface-list=WAN comment=syntropy-ap-wan" }
 :do { /ip firewall filter add chain=input action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-new } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-new" }
 :do { /ip firewall filter add chain=forward action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-fwd-new } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-fwd-new" }
-:do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=80,443,64872-64875 in-interface=bridge-syntropy-hs comment=syntropy-hotspot-local } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=tcp dst-port=80,443,64872-64875 in-interface=bridge-syntropy-hs comment=syntropy-hotspot-local" }
+:do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=80,443,64872-64875 in-interface=vlan-syntropy-hs comment=syntropy-hotspot-local } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=tcp dst-port=80,443,64872-64875 in-interface=vlan-syntropy-hs comment=syntropy-hotspot-local" }
 # Terminal input drop: everything not accepted above is refused (guests cannot reach SSH/Winbox/API)
 :do { /ip firewall filter add chain=input action=drop comment=syntropy-input-final-drop } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop comment=syntropy-input-final-drop" }
-:do { /ip firewall filter add chain=forward action=drop in-interface=bridge-syntropy-hs out-interface=wg-syntropy comment=syntropy-fwd-block-guest-wg } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface=bridge-syntropy-hs out-interface=wg-syntropy comment=syntropy-fwd-block-guest-wg" }
+:do { /ip firewall filter add chain=forward action=drop in-interface=vlan-syntropy-hs out-interface=wg-syntropy comment=syntropy-fwd-block-guest-wg } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface=vlan-syntropy-hs out-interface=wg-syntropy comment=syntropy-fwd-block-guest-wg" }
 
 :do { /ip firewall nat add chain=srcnat action=masquerade out-interface=ether1 comment=syntropy-nat } on-error={ :log error "SYNTROPY: firewall rule failed: /ip firewall nat add chain=srcnat action=masquerade out-interface=ether1 comment=syntropy-nat" }
 :do { /ip firewall nat add chain=srcnat action=masquerade out-interface=wg-syntropy comment=syntropy-nat-wg } on-error={ :log error "SYNTROPY: firewall rule failed: /ip firewall nat add chain=srcnat action=masquerade out-interface=wg-syntropy comment=syntropy-nat-wg" }
@@ -386,6 +428,12 @@
 /system identity set name="syn-abc123"
 # FreeRADIUS nas.shortname MUST equal: syn-abc123
 
+# Enable VLAN filtering last. The rollback armed with the address move
+# restores the flat bridge if this import dies before the disarm.
+/interface bridge set [find name=bridge-syntropy-hs] vlan-filtering=yes
+:do { /system scheduler remove [find name=syntropy-vlan-rollback] } on-error={}
+:put "SYNTROPY: VLAN filtering on - management VLAN 88, guest VLAN 100"
+
 # --- 15. Import complete - disarm the rollback timer ---
 :do { /system scheduler remove [find name=syntropy-rollback] } on-error={}
 :put "SYNTROPY: rollback timer disarmed - import complete"
@@ -396,8 +444,9 @@
 # HOTSPOT CAPTIVE PORTAL READY
 #
 # 1) Access Points / customer LAN:
-#    - AP mode: Access Point / Bridge (NOT router); AP-side DHCP and captive
-#      portal DISABLED (this MikroTik handles both)
+#    - AP mode: bridge. AP DHCP server and NAT off.
+#    - AP management VLAN 88 (DHCP client). Guest SSID untagged (VLAN 100).
+#    - The router reserves 10.88.0.10-10.88.0.250 on vlan-syntropy-ap for those APs.
 #    - AP/customer uplinks plug into: ether2, ether3, ether4, ether5, ether6, ether7, ether8, sfp1 (members of hotspot bridge bridge-syntropy-hs)
 #    - No OOB port reserved: manage via the WG tunnel or attach a mgmt port
 # 2) Devices join Wi-Fi → get 10.10.0.0/24 / DNS 10.10.0.1 → redirected to Gate captive portal

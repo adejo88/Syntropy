@@ -2,10 +2,16 @@ package acctsync
 
 import "strconv"
 
-// ShouldPushTimeout is true when the NAS was given a longer session than the
-// time still left. After radreply is rewritten, the next sync does not push again.
+// pushTimeoutSlack is longer than one accounting sync (30s). radreply is
+// rewritten to the seconds still left on every pass, so the stored timeout is
+// always a little higher than the new remainder. The NAS counts its own
+// Session-Timeout down; CoA is only for a real shorten.
+const pushTimeoutSlack = 60
+
+// ShouldPushTimeout is true when the NAS was given a meaningfully longer
+// session than the time still left. A single sync of drift does not push.
 func ShouldPushTimeout(stored, remain int) (string, bool) {
-	if remain < 1 || stored <= remain {
+	if remain < 1 || stored <= remain+pushTimeoutSlack {
 		return "", false
 	}
 	return strconv.Itoa(remain), true

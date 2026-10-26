@@ -69,14 +69,28 @@ class CoreApi implements SessionRepository, OperateRepository {
   }
 
   @override
-  Future<int> revenueKobo(String date) async {
-    final body = await _get('/v1/reports/revenue', {
-      'from': date,
-      'to': date,
-      'group_by': 'day',
-      'tz': 'Africa/Lagos',
-    });
-    return body['total_kobo'] as int? ?? 0;
+  Future<FinanceSnapshot> financeSummary({required String from, required String to}) async {
+    final body = await _get('/v1/finance/summary', {'from': from, 'to': to});
+    return FinanceSnapshot.fromJson(body, from: from, to: to);
+  }
+
+  @override
+  Future<FinanceExceptionFeed> financeExceptions() async {
+    final body = await _get('/v1/finance/exceptions');
+    final rows = asItems(body).map((row) {
+      return FinanceExceptionRow(
+        kind: row['kind'] as String? ?? '',
+        subjectId: row['subject_id'] as String? ?? '',
+        amountKobo: jsonInt(row['amount_kobo']),
+        since: parseTime(row['since']),
+        detail: row['detail'] as String? ?? '',
+      );
+    }).toList();
+    return FinanceExceptionFeed(
+      items: rows,
+      truncated: body['truncated'] as bool? ?? false,
+      generatedAt: parseTime(body['generated_at']),
+    );
   }
 
   @override
@@ -147,6 +161,7 @@ class CoreApi implements SessionRepository, OperateRepository {
         inputOctets: jsonIntOrNull(row['input_octets']),
         outputOctets: jsonIntOrNull(row['output_octets']),
         startedAt: parseTime(row['acct_start_time']),
+        voucherCode: row['voucher_code'] as String?,
       );
     }).toList();
   }
@@ -297,18 +312,22 @@ class CoreApi implements SessionRepository, OperateRepository {
 
   @override
   Future<List<ExpenseRecord>> expenses() async {
-    return asItems(await _get('/v1/expenses')).map((row) {
-      return ExpenseRecord(
-        id: row['id'] as String? ?? '',
-        category: row['category'] as String? ?? 'other',
-        title: row['title'] as String? ?? '',
-        amountKobo: jsonInt(row['amount_kobo']),
-        expenseDate: row['expense_date'] as String? ?? '',
-        notes: row['notes'] as String?,
-        createdAt: parseTime(row['created_at']),
-        voidedAt: parseTime(row['voided_at']),
-      );
-    }).toList();
+    return asItems(await _get('/v1/expenses')).map(parseExpense).toList();
+  }
+
+  ExpenseRecord parseExpense(Map<String, dynamic> row) {
+    return ExpenseRecord(
+      id: row['id'] as String? ?? '',
+      category: row['category'] as String? ?? 'other',
+      title: row['title'] as String? ?? '',
+      amountKobo: jsonInt(row['amount_kobo']),
+      expenseDate: row['expense_date'] as String? ?? '',
+      notes: row['notes'] as String?,
+      createdAt: parseTime(row['created_at']),
+      voidedAt: parseTime(row['voided_at']),
+      paidKobo: jsonInt(row['paid_kobo']),
+      evidenceReference: row['evidence_reference'] as String? ?? '',
+    );
   }
 
   @override
@@ -330,16 +349,7 @@ class CoreApi implements SessionRepository, OperateRepository {
       if (notes != null && notes.isNotEmpty) 'notes': notes,
     };
     final body = await _post('/v1/expenses', payload, headers: {'Idempotency-Key': idempotencyKey});
-    return ExpenseRecord(
-      id: body['id'] as String? ?? '',
-      category: body['category'] as String? ?? category,
-      title: body['title'] as String? ?? title,
-      amountKobo: jsonInt(body['amount_kobo']),
-      expenseDate: body['expense_date'] as String? ?? expenseDate,
-      notes: body['notes'] as String? ?? notes,
-      createdAt: parseTime(body['created_at']),
-      voidedAt: parseTime(body['voided_at']),
-    );
+    return parseExpense(body);
   }
 
   @override

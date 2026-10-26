@@ -24,7 +24,7 @@ class MetricTile extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       decoration: BoxDecoration(
         color: colors.surfaceCard,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: colors.borderSubtle),
       ),
       child: Column(
@@ -63,7 +63,7 @@ class MetricTile extends StatelessWidget {
       return Expanded(
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.zero,
           child: content,
         ),
       );
@@ -93,7 +93,7 @@ class PulseCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = pulseColorsOf(context);
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.zero,
       side: BorderSide(color: borderColor ?? colors.borderSubtle),
     );
 
@@ -129,7 +129,7 @@ class StatusBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: color.withValues(alpha: 0.25)),
       ),
       child: Row(

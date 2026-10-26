@@ -3,10 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
+import 'package:syntropy_pulse/app/brand_logo.dart';
 import 'package:syntropy_pulse/app/providers.dart';
 import 'package:syntropy_pulse/app/theme.dart';
-import 'package:syntropy_pulse/app/brand_logo.dart';
 import 'package:syntropy_pulse/features/session/application/session_controller.dart';
 import 'package:syntropy_pulse/features/session/application/session_state.dart';
 import 'package:syntropy_pulse/l10n/app_localizations.dart';
@@ -16,7 +15,18 @@ class SplashPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    return const Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SyntropyPulseLogo(height: 52),
+            SizedBox(height: 32),
+            CircularProgressIndicator(),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -31,11 +41,26 @@ class _SignInPageState extends ConsumerState<SignInPage> {
   final _email = TextEditingController(text: const String.fromEnvironment('SEED_EMAIL'));
   final _password = TextEditingController(text: const String.fromEnvironment('SEED_PASSWORD'));
   var _busy = false;
+  var _showPassword = false;
 
   Future<void> _submit() async {
     setState(() => _busy = true);
     await ref.read(sessionProvider.notifier).login(_email.text, _password.text);
     if (mounted) setState(() => _busy = false);
+  }
+
+  static bool _initialAutoSignInAttempted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    const autoSignIn = bool.fromEnvironment('AUTO_SIGN_IN', defaultValue: false);
+    if (autoSignIn && !_initialAutoSignInAttempted && _email.text.isNotEmpty && _password.text.isNotEmpty) {
+      _initialAutoSignInAttempted = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _submit();
+      });
+    }
   }
 
   @override
@@ -57,9 +82,9 @@ class _SignInPageState extends ConsumerState<SignInPage> {
           children: [
             const Align(
               alignment: Alignment.centerLeft,
-              child: SyntropyPulseIcon(size: 44),
+              child: SyntropyPulseLogo(height: 48),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 20),
             Text(l10n.appTitle, style: Theme.of(context).textTheme.headlineMedium),
             const SizedBox(height: 8),
             Text('Site health, today’s revenue, and the access a customer is waiting for.', style: Theme.of(context).textTheme.bodyMedium),
@@ -76,8 +101,21 @@ class _SignInPageState extends ConsumerState<SignInPage> {
             TextField(
               key: const Key('password'),
               controller: _password,
-              decoration: InputDecoration(labelText: l10n.password),
-              obscureText: true,
+              style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: colors.foreground),
+              cursorColor: colors.cyan,
+              decoration: InputDecoration(
+                labelText: l10n.password,
+                suffixIcon: IconButton(
+                  key: const Key('password_visibility'),
+                  tooltip: _showPassword ? l10n.hidePassword : l10n.showPassword,
+                  onPressed: () => setState(() => _showPassword = !_showPassword),
+                  icon: Icon(_showPassword ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                ),
+              ),
+              obscureText: !_showPassword,
+              enableSuggestions: false,
+              autocorrect: false,
+              keyboardType: TextInputType.visiblePassword,
               autofillHints: const [AutofillHints.password],
               onSubmitted: (_) => _submit(),
             ),
@@ -94,7 +132,7 @@ class _SignInPageState extends ConsumerState<SignInPage> {
               child: FilledButton(
                 onPressed: _busy ? null : _submit,
                 child: _busy
-                    ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: colors.voidBlack))
+                    ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: colors.onBrand))
                     : Text(l10n.signIn),
               ),
             ),
@@ -171,12 +209,7 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
       );
       if (ok) {
         unawaited(HapticFeedback.heavyImpact());
-        final pending = ref.read(pendingLocationProvider);
-        ref.read(pendingLocationProvider.notifier).text = null;
-        ref.read(unlockedProvider.notifier).enabled = true;
-        if (mounted) {
-          context.go(pending ?? '/home');
-        }
+        await ref.read(sessionProvider.notifier).continueAfterUnlock();
       } else {
         unawaited(HapticFeedback.mediumImpact());
         if (mounted) {
@@ -209,6 +242,8 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               const Spacer(),
+              const SyntropyPulseLogo(height: 38),
+              const SizedBox(height: 36),
               Container(
                 width: 88,
                 height: 88,
@@ -250,7 +285,7 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   decoration: BoxDecoration(
                     color: colors.danger.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.zero,
                     border: Border.all(color: colors.danger.withValues(alpha: 0.3)),
                   ),
                   child: Row(
@@ -275,15 +310,15 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
                   key: const Key('unlock_button'),
                   onPressed: _busy ? null : _authenticate,
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: colors.cyan,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    backgroundColor: colors.brandCobalt,
+                    foregroundColor: colors.onBrand,
+                    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
                   ),
                   icon: _busy
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 20,
                           height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          child: CircularProgressIndicator(strokeWidth: 2, color: colors.onBrand),
                         )
                       : const Icon(Icons.lock_open, size: 20),
                   label: Text(
@@ -299,6 +334,72 @@ class _UnlockPageState extends ConsumerState<UnlockPage> {
                   l10n.signOut,
                   style: TextStyle(color: colors.silver, fontSize: 13),
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class ReconnectPage extends ConsumerStatefulWidget {
+  const ReconnectPage({super.key});
+
+  @override
+  ConsumerState<ReconnectPage> createState() => _ReconnectPageState();
+}
+
+class _ReconnectPageState extends ConsumerState<ReconnectPage> {
+  var _busy = false;
+
+  Future<void> _retry() async {
+    setState(() => _busy = true);
+    await ref.read(sessionProvider.notifier).retry();
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final colors = pulseColorsOf(context);
+    final auth = ref.watch(sessionProvider);
+    final email = auth is AuthOffline ? auth.email : '';
+    return Scaffold(
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: SyntropyPulseLogo(height: 48),
+              ),
+              const SizedBox(height: 28),
+              Text(l10n.stillSignedIn, style: Theme.of(context).textTheme.headlineMedium),
+              if (email.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(email, style: Theme.of(context).textTheme.titleMedium),
+              ],
+              const SizedBox(height: 12),
+              Text(l10n.sessionKept, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.silver)),
+              const Spacer(),
+              FilledButton(
+                key: const Key('try_again'),
+                onPressed: _busy ? null : _retry,
+                child: _busy
+                    ? SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: colors.onBrand),
+                      )
+                    : Text(l10n.tryAgain),
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => ref.read(sessionProvider.notifier).logout(),
+                child: Text(l10n.signOut),
               ),
             ],
           ),

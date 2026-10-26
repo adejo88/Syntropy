@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:syntropy_pulse/app/providers.dart';
 import 'package:syntropy_pulse/app/router.dart';
 import 'package:syntropy_pulse/app/theme.dart';
+import 'package:syntropy_pulse/features/session/application/session_controller.dart';
+import 'package:syntropy_pulse/features/session/application/session_state.dart';
 import 'package:syntropy_pulse/features/telemetry/pulse_log.dart';
 import 'package:syntropy_pulse/l10n/app_localizations.dart';
 
@@ -35,15 +37,16 @@ class _PulseAppState extends ConsumerState<PulseApp> with WidgetsBindingObserver
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
-      if (ref.read(biometricEnabledProvider)) {
-        ref.read(unlockedProvider.notifier).enabled = false;
-        final router = ref.read(routerProvider);
-        final loc = router.routeInformationProvider.value.uri.path;
-        if (loc != '/unlock' && loc != '/sign-in' && loc != '/splash') {
-          ref.read(pendingLocationProvider.notifier).text = loc;
-        }
-        router.go('/unlock');
+      final auth = ref.read(sessionProvider);
+      if (auth is AuthSignedOut || auth is AuthRejected || auth is AuthRestoring) return;
+      if (!ref.read(biometricEnabledProvider)) return;
+      ref.read(unlockedProvider.notifier).enabled = false;
+      final router = ref.read(routerProvider);
+      final loc = router.routeInformationProvider.value.uri.path;
+      if (loc != '/unlock' && loc != '/sign-in' && loc != '/splash' && loc != '/reconnect') {
+        ref.read(pendingLocationProvider.notifier).text = loc;
       }
+      router.go('/unlock');
     }
   }
 

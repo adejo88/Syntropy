@@ -175,7 +175,7 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	_, routerID, err := h.svc.router(r.Context(), chi.URLParam(r, "routerSlug"))
+	_, routerID, _, err := h.svc.router(r.Context(), chi.URLParam(r, "routerSlug"))
 	if err != nil {
 		writeError(w, err)
 		return

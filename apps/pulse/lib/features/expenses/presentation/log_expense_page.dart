@@ -132,16 +132,17 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
       ref.invalidate(expensesProvider);
 
       if (mounted) {
+        final colors = pulseColorsOf(context);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Row(
               children: [
-                const Icon(Icons.check_circle_outline, color: Colors.white, size: 20),
+                Icon(Icons.check_circle_outline, color: colors.voidBlack, size: 20),
                 const SizedBox(width: 8),
-                Expanded(child: Text(l10n.expenseRecorded)),
+                Expanded(child: Text(l10n.expenseRecorded, style: TextStyle(color: colors.voidBlack))),
               ],
             ),
-            backgroundColor: pulseColorsOf(context).mint,
+            backgroundColor: colors.mint,
           ),
         );
         context.pop();
@@ -182,7 +183,7 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
                             padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
                               color: colors.danger.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.zero,
                             ),
                             child: Icon(Icons.receipt_long_outlined, size: 24, color: colors.danger),
                           ),
@@ -220,7 +221,7 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: colors.danger.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.zero,
                           border: Border.all(color: colors.danger.withValues(alpha: 0.4)),
                         ),
                         child: Row(
@@ -258,14 +259,14 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
                             HapticFeedback.selectionClick();
                             setState(() => _category = cat);
                           },
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.zero,
                           child: Container(
                             padding: const EdgeInsets.all(10),
                             decoration: BoxDecoration(
                               color: selected
                                   ? cat.accentColor.withValues(alpha: 0.12)
                                   : colors.surfaceCard,
-                              borderRadius: BorderRadius.circular(8),
+                              borderRadius: BorderRadius.zero,
                               border: Border.all(
                                 color: selected ? cat.accentColor : colors.borderSubtle,
                                 width: selected ? 1.5 : 1.0,
@@ -327,11 +328,11 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
                         filled: true,
                         fillColor: colors.surfaceCard,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.zero,
                           borderSide: BorderSide(color: colors.borderSubtle),
                         ),
                         enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.zero,
                           borderSide: BorderSide(color: colors.borderSubtle),
                         ),
                       ),
@@ -394,11 +395,11 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
                         filled: true,
                         fillColor: colors.surfaceCard,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.zero,
                           borderSide: BorderSide(color: colors.borderSubtle),
                         ),
                         enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.zero,
                           borderSide: BorderSide(color: colors.borderSubtle),
                         ),
                       ),
@@ -450,12 +451,12 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
                               const SizedBox(height: 6),
                               InkWell(
                                 onTap: _pickDate,
-                                borderRadius: BorderRadius.circular(8),
+                                borderRadius: BorderRadius.zero,
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
                                   decoration: BoxDecoration(
                                     color: colors.surfaceCard,
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.zero,
                                     border: Border.all(color: colors.borderSubtle),
                                   ),
                                   child: Row(
@@ -509,11 +510,11 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
                         filled: true,
                         fillColor: colors.surfaceCard,
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.zero,
                           borderSide: BorderSide(color: colors.borderSubtle),
                         ),
                         enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.zero,
                           borderSide: BorderSide(color: colors.borderSubtle),
                         ),
                       ),
@@ -537,7 +538,7 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
                       onPressed: _busy ? null : () => context.pop(),
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
                         side: BorderSide(color: colors.borderSubtle),
                       ),
                       child: Text(
@@ -554,15 +555,15 @@ class _LogExpensePageState extends ConsumerState<LogExpensePage> {
                       onPressed: _busy ? null : _submit,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: colors.danger,
-                        foregroundColor: Colors.white,
+                        foregroundColor: colors.voidBlack,
                         padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
                       ),
                       child: _busy
-                          ? const SizedBox(
+                          ? SizedBox(
                               width: 20,
                               height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              child: CircularProgressIndicator(strokeWidth: 2, color: colors.voidBlack),
                             )
                           : const Row(
                               mainAxisAlignment: MainAxisAlignment.center,

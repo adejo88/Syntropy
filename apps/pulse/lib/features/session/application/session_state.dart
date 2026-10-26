@@ -12,6 +12,19 @@ class AuthSignedOut extends AuthView {
   const AuthSignedOut();
 }
 
+/// A refresh token is on the device, and biometric unlock is required
+/// before that token is sent to Core.
+class AuthLocked extends AuthView {
+  const AuthLocked();
+}
+
+/// Core could not be reached. The refresh token stays on the device.
+class AuthOffline extends AuthView {
+  const AuthOffline({this.email = ''});
+
+  final String email;
+}
+
 class AuthRejected extends AuthView {
   const AuthRejected(this.message);
   final String message;
