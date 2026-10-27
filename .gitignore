@@ -15,6 +15,7 @@
 !**/.env.example
 *.pem
 *.key
+syntropy-admin.conf
 
 # Node
 node_modules/
