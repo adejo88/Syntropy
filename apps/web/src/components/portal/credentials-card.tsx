@@ -179,16 +179,16 @@ export function CredentialsCard({
   }, [autoConnect, loginURL, username, password, dst]);
 
   return (
-    <div className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-4">
+    <div className="rounded-none border border-border/80 bg-card/60 p-5 sm:p-6 space-y-4">
       {/* Header */}
       <div className="flex items-start gap-3">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-none border border-border bg-muted/60 text-foreground shadow-2xs">
-          <Wifi className="size-5" />
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-none border border-border/60 bg-muted/40 text-foreground">
+          <Wifi className="size-5 text-emerald-500" />
         </span>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm sm:text-base font-bold uppercase tracking-wider text-foreground">{title}</h2>
-            <span className="inline-flex items-center gap-1 rounded-none border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest text-emerald-400">
+            <h2 className="text-base font-semibold text-foreground">{title}</h2>
+            <span className="inline-flex items-center gap-1 rounded-none border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
               Active
             </span>
           </div>
@@ -202,7 +202,7 @@ export function CredentialsCard({
       {username && password && !loginURL && (
         <div
           role="alert"
-          className="rounded-none border border-amber-500/30 bg-amber-500/10 p-3 text-xs font-semibold text-amber-400"
+          className="rounded-none border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs font-medium text-amber-500 dark:text-amber-400"
         >
           We could not reach the router login page automatically. Open any
           website — the Wi-Fi sign-in page will appear — then enter the
@@ -213,14 +213,14 @@ export function CredentialsCard({
         <div className="pt-1">
           <Button
             type="button"
-            className="h-11 w-full rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest shadow-xs transition-colors flex items-center justify-center gap-2"
+            className="h-12 w-full rounded-none bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold normal-case shadow-none transition-colors flex items-center justify-center gap-2"
             onClick={onConnectClick}
           >
             <span>Connect to Wi-Fi</span>
             <ArrowRight className="size-4" />
           </Button>
           {autoConnect && countdown > 0 && (
-            <p className="mt-1.5 text-center text-[11px] font-mono text-muted-foreground">
+            <p className="mt-2 text-center text-xs font-mono text-muted-foreground">
               Auto-submitting credentials in {countdown}s…
             </p>
           )}
@@ -228,7 +228,7 @@ export function CredentialsCard({
       )}
 
       {/* Credentials Details Box */}
-      <div className="space-y-3 rounded-none border border-border bg-muted/40 p-4">
+      <div className="space-y-3 rounded-none border border-border/60 bg-muted/20 p-4">
         <CredRow
           icon={<User className="size-3.5 text-muted-foreground" />}
           label="Username"
@@ -267,7 +267,7 @@ export function CredentialsCard({
         )}
       </div>
 
-      <p className="text-center text-[11px] text-muted-foreground">
+      <p className="text-center text-xs text-muted-foreground">
         If Wi-Fi does not start, tap Connect again. Keep this page until the
         router confirms you are online.
       </p>
@@ -294,11 +294,11 @@ function CredRow({
   return (
     <div className="flex items-center justify-between gap-2">
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
+        <div className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
           {icon}
           <span>{label}</span>
         </div>
-        <code className="mt-0.5 block truncate font-mono text-sm font-bold text-foreground">
+        <code className="mt-0.5 block truncate font-mono text-sm font-semibold text-foreground">
           {value}
         </code>
       </div>
@@ -306,15 +306,15 @@ function CredRow({
         type="button"
         onClick={onCopy}
         className={cn(
-          "inline-flex h-8 items-center gap-1 rounded-none border border-border px-3 text-xs font-bold uppercase tracking-wider shadow-2xs transition-colors",
+          "inline-flex h-8 items-center gap-1.5 rounded-none border px-3 text-xs font-medium transition-colors",
           copied
-            ? "border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-            : "bg-card text-foreground hover:bg-muted/40",
+            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            : "border-border/40 bg-muted/40 hover:bg-muted/70 text-foreground",
         )}
       >
         {copied ? (
           <>
-            <Check className="size-3.5 text-emerald-700 dark:text-emerald-400" />
+            <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>Copied</span>
           </>
         ) : (

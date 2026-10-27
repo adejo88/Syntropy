@@ -90,7 +90,7 @@ export function ActivationCard({
   dst,
   loginHosts,
   fallbackLogin,
-  accent = "#18181b",
+  accent,
 }: ActivationCardProps) {
   const extraHosts = loginHosts ?? NO_HOSTS;
   const loginURL = resolveHotspotLogin(linkLogin, extraHosts, fallbackLogin);
@@ -209,12 +209,12 @@ export function ActivationCard({
     return (
       <div
         role="status"
-        className="overflow-hidden rounded-none border border-emerald-500/40 bg-card p-6 shadow-xs space-y-3 text-center"
+        className="rounded-none border border-emerald-500/30 bg-emerald-500/10 p-6 space-y-3 text-center shadow-none"
       >
-        <span className="mx-auto flex size-14 items-center justify-center rounded-full bg-emerald-500/15">
+        <span className="mx-auto flex size-14 items-center justify-center rounded-none border border-emerald-500/30 bg-emerald-500/20">
           <Check className="size-7 text-emerald-600 dark:text-emerald-400" aria-hidden />
         </span>
-        <h2 className="text-lg font-bold uppercase tracking-wider text-foreground">
+        <h2 className="text-lg font-bold tracking-tight text-foreground">
           You&apos;re online
         </h2>
         <p className="text-sm text-muted-foreground">
@@ -223,7 +223,7 @@ export function ActivationCard({
         {typeof navigator !== "undefined" &&
           (/iPhone|iPad|Macintosh/i.test(navigator.userAgent) ||
             /CaptiveNetworkSupport/i.test(navigator.userAgent)) && (
-          <div className="rounded-none border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+          <div className="rounded-none border border-emerald-500/30 bg-emerald-500/15 p-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
             iPhone / iPad: Tap <strong>Done</strong> in the top-right corner to close this window.
           </div>
         )}
@@ -236,7 +236,7 @@ export function ActivationCard({
                 window.close();
               } catch {}
             }}
-            className="inline-flex min-h-11 items-center justify-center gap-1.5 text-xs font-bold uppercase tracking-widest text-emerald-700 dark:text-emerald-400 underline underline-offset-4"
+            className="inline-flex min-h-11 items-center justify-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 underline underline-offset-4"
           >
             Done &mdash; Close Window
           </button>
@@ -249,20 +249,20 @@ export function ActivationCard({
     <div
       role="status"
       aria-live="polite"
-      className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-5"
+      className="rounded-none border border-border/80 bg-card/60 p-5 sm:p-6 space-y-5 shadow-none"
     >
       <div className="flex items-center gap-3">
         <span
-          className="flex size-10 shrink-0 items-center justify-center rounded-none border border-border bg-muted/60"
+          className="flex size-10 shrink-0 items-center justify-center rounded-none border border-border/60 bg-muted/40"
           style={{ color: accent }}
         >
           <Wifi className="size-5" aria-hidden />
         </span>
         <div>
-          <h2 className="text-base font-bold uppercase tracking-wider text-foreground">
+          <h2 className="text-base font-bold tracking-tight text-foreground">
             {restored ? "Session restored" : "You’re in"}
           </h2>
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {phase === "preparing"
               ? "Setting up your session. Keep this page open."
               : phase === "timeout"
@@ -292,11 +292,11 @@ export function ActivationCard({
           <Button
             type="button"
             onClick={onRetry}
-            className="h-12 w-full rounded-none bg-primary text-primary-foreground text-sm font-bold uppercase tracking-widest"
+            className="h-12 w-full rounded-none bg-primary text-primary-foreground text-sm font-semibold uppercase tracking-wider"
           >
             Try again
           </Button>
-          <p className="text-[13px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground text-center">
             If it doesn&apos;t start, the attendant can help.
           </p>
         </div>
@@ -311,12 +311,12 @@ export function ActivationCard({
                   <Button
                     type="button"
                     disabled
-                    className="h-12 w-full rounded-none bg-primary text-primary-foreground text-sm font-bold uppercase tracking-widest flex items-center justify-center gap-2"
+                    className="h-12 w-full rounded-none bg-primary text-primary-foreground text-sm font-semibold uppercase tracking-wider flex items-center justify-center gap-2"
                   >
                     <Loader2 className="size-4 animate-spin" aria-hidden />
                     <span>Connecting to Wi‑Fi...</span>
                   </Button>
-                  <p className="text-[13px] text-muted-foreground text-center animate-pulse">
+                  <p className="text-xs text-muted-foreground text-center animate-pulse">
                     Starting your session on this router.
                   </p>
                 </div>
@@ -325,13 +325,13 @@ export function ActivationCard({
                   <Button
                     type="button"
                     onClick={() => connect("manual")}
-                    className="h-12 w-full rounded-none bg-primary text-primary-foreground text-sm font-bold uppercase tracking-widest flex items-center justify-center gap-2"
+                    className="h-12 w-full rounded-none bg-primary text-primary-foreground hover:opacity-90 active:scale-[0.99] text-sm font-semibold uppercase tracking-wider flex items-center justify-center gap-2 transition-all shadow-none"
                   >
                     <span>Connect now</span>
                     <ArrowRight className="size-4" aria-hidden />
                   </Button>
                   {alreadyAttempted && (
-                    <p className="text-[13px] text-muted-foreground text-center">
+                    <p className="text-xs text-muted-foreground text-center">
                       If your Wi‑Fi didn&apos;t start automatically, tap Connect now.
                     </p>
                   )}
@@ -340,39 +340,39 @@ export function ActivationCard({
             </>
           ) : (
             <div
-              className="rounded-none border border-amber-500/30 bg-amber-500/10 p-3.5 text-[13px] font-medium text-amber-700 dark:text-amber-400"
+              className="rounded-none border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs font-medium text-amber-700 dark:text-amber-400"
               role="alert"
             >
               We couldn&apos;t reach the router login page from here. Open any
-              website — the Wi‑Fi sign-in page will appear — then use the
+              website — the Wi-Fi sign-in page will appear — then use the
               credentials below.
             </div>
           )}
 
           {/* Manual fallback, collapsed by default */}
-          <div className="border-t border-border pt-3">
+          <div className="pt-2 text-center">
             {!showManual ? (
               <button
                 type="button"
                 onClick={() => setShowManual(true)}
                 aria-expanded={false}
-                className="inline-flex min-h-11 items-center gap-1.5 text-[13px] font-semibold text-muted-foreground hover:text-foreground transition-colors"
+                className="inline-flex min-h-10 items-center justify-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
               >
-                <ChevronDown className="size-4" aria-hidden />
-                <span>Wi‑Fi doesn&apos;t start? Enter these manually</span>
+                <ChevronDown className="size-3.5" aria-hidden />
+                <span>Wi‑Fi doesn&apos;t start? Enter manually</span>
               </button>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-3 text-left">
                 <button
                   type="button"
                   onClick={() => setShowManual(false)}
                   aria-expanded
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground"
+                  className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
                 >
                   <ChevronDown className="size-3.5 rotate-180" aria-hidden />
                   <span>Hide credentials</span>
                 </button>
-                <div className="space-y-3 rounded-none border border-border bg-muted/40 p-4">
+                <div className="space-y-3 rounded-none border border-border/60 bg-muted/20 p-4">
                   <CredRow
                     icon={<User className="size-3.5 text-muted-foreground" />}
                     label="Username"
@@ -459,11 +459,11 @@ function CredRow({
   return (
     <div className="flex items-center justify-between gap-2">
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
+        <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
           {icon}
           <span>{label}</span>
         </div>
-        <code className="mt-0.5 block truncate font-mono text-sm font-bold text-foreground">
+        <code className="mt-0.5 block truncate font-mono text-sm font-semibold text-foreground">
           {value}
         </code>
       </div>
@@ -471,10 +471,10 @@ function CredRow({
         type="button"
         onClick={onCopy}
         className={cn(
-          "inline-flex h-8 items-center gap-1 rounded-none border border-border px-3 text-xs font-bold uppercase tracking-wider shadow-2xs transition-colors",
+          "inline-flex h-8 items-center gap-1 rounded-none border border-border/60 px-2.5 text-xs font-medium uppercase tracking-wider transition-colors",
           copied
-            ? "border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-            : "bg-card text-foreground hover:bg-muted/40",
+            ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-400"
+            : "bg-background/80 text-foreground hover:bg-background",
         )}
       >
         {copied ? (

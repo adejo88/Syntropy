@@ -30,8 +30,6 @@ import {
 } from "@/lib/api";
 import { isDefaultOrDarkAccent } from "@/components/portal/portal-chrome";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 export type SessionStatsCardProps = {
@@ -95,8 +93,8 @@ export function SessionStatsCard({
   if (!stats) {
     return (
       <div className="space-y-4">
-        <div className="h-64 animate-pulse rounded-none border border-border bg-card p-6 shadow-xs" />
-        <div className="h-40 animate-pulse rounded-none border border-border bg-card p-6 shadow-xs" />
+        <div className="h-64 animate-pulse rounded-none border border-border/60 bg-card/40 p-6" />
+        <div className="h-40 animate-pulse rounded-none border border-border/60 bg-card/40 p-6" />
       </div>
     );
   }
@@ -141,11 +139,11 @@ export function SessionStatsCard({
   if (!isConnected) {
     return (
       <div className="space-y-4">
-        {/* Main Card with Danger Zone Notice and Lookup Entry */}
-        <Card className="rounded-none border border-border bg-card p-6 shadow-xs space-y-6">
+        {/* Main Card with Notice and Lookup Entry */}
+        <div className="rounded-none border border-border/80 bg-card/60 p-5 sm:p-6 space-y-6">
           {/* Header */}
           <div className="space-y-1">
-            <h2 className="text-base sm:text-lg font-bold tracking-wider uppercase text-foreground">
+            <h2 className="text-base font-semibold text-foreground">
               Session Status
             </h2>
             <p className="text-xs text-muted-foreground">
@@ -153,12 +151,12 @@ export function SessionStatsCard({
             </p>
           </div>
 
-          {/* Notice Box (Styled in Danger Zone Format) */}
-          <div className="rounded-none bg-muted/70 p-4 border border-border/40 flex items-center justify-between transition-colors">
+          {/* Notice Box */}
+          <div className="rounded-none bg-background/80 p-4 border border-border/60 flex items-center justify-between transition-colors">
             <div className="flex items-center gap-3">
-              <ShieldAlert className="size-5 text-destructive shrink-0" />
+              <ShieldAlert className="size-5 text-amber-500 shrink-0" />
               <div>
-                <p className="text-xs font-bold tracking-wider uppercase text-foreground">
+                <p className="text-xs font-semibold text-foreground">
                   No Active Session
                 </p>
                 <p className="text-xs text-muted-foreground mt-0.5">
@@ -168,11 +166,11 @@ export function SessionStatsCard({
             </div>
           </div>
 
-          {/* Manual Code / Token Lookup Entry (Sera Underline Style) */}
+          {/* Manual Code / Token Lookup Entry */}
           {onLookup && (
-            <form onSubmit={handleLookupSubmit} className="space-y-6 pt-1">
-              <div className="space-y-2">
-                <label className="text-[11px] font-bold tracking-widest uppercase text-foreground">
+            <form onSubmit={handleLookupSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-foreground">
                   Voucher or Restore Code
                 </label>
 
@@ -180,23 +178,23 @@ export function SessionStatsCard({
                   type="text"
                   value={manualCode}
                   onChange={(e) => setManualCode(e.target.value.toUpperCase())}
-                  placeholder="ENTER VOUCHER OR RESTORE TOKEN"
-                  className="h-11 w-full border-0 border-b border-input bg-transparent px-0 py-2.5 text-base md:text-lg font-mono tracking-widest uppercase text-foreground placeholder:text-muted-foreground/30 rounded-none shadow-none focus:border-foreground focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 transition-colors"
+                  placeholder="ENTER VOUCHER OR CODE"
+                  className="h-12 w-full rounded-none bg-background/80 border border-border/40 px-3.5 text-sm font-mono tracking-wider uppercase text-foreground placeholder:text-muted-foreground/40 shadow-none focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 transition-colors"
                   disabled={lookupBusy}
                 />
 
                 {lookupError && (
-                  <p className="text-[11px] text-destructive font-medium">
+                  <p className="text-xs text-destructive font-medium">
                     {lookupError}
                   </p>
                 )}
               </div>
 
-              {/* Primary Action Button (Default Shadcn Black Theme) */}
+              {/* Primary Action Button */}
               <Button
                 type="submit"
                 disabled={lookupBusy || !manualCode.trim()}
-                className="h-11 w-full rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold tracking-widest uppercase flex items-center justify-center gap-2 shadow-xs transition-colors active:translate-y-px"
+                className="h-12 w-full rounded-none bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold normal-case flex items-center justify-center gap-2 shadow-none transition-colors"
               >
                 {lookupBusy ? (
                   <>
@@ -214,23 +212,23 @@ export function SessionStatsCard({
           )}
 
           {/* Quick Nav Links */}
-          <div className="pt-2 border-t border-border flex flex-col sm:flex-row gap-2">
+          <div className="pt-2 border-t border-border/30 flex flex-col sm:flex-row gap-2">
             <Link
               href={`/p/${slug}?tab=voucher${mac ? `&mac=${encodeURIComponent(mac)}` : ""}`}
-              className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-none border border-border bg-card px-4 text-xs font-bold uppercase tracking-wider text-foreground hover:bg-muted/40 transition-colors shadow-2xs"
+              className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-none bg-background/80 border border-border/40 px-4 text-xs font-medium text-foreground hover:bg-muted/50 transition-colors"
             >
               <Ticket className="size-3.5" />
               <span>Redeem Voucher</span>
             </Link>
             <Link
               href={`/p/${slug}?tab=plans${mac ? `&mac=${encodeURIComponent(mac)}` : ""}`}
-              className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-none border border-border bg-card px-4 text-xs font-bold uppercase tracking-wider text-foreground hover:bg-muted/40 transition-colors shadow-2xs"
+              className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-none bg-background/80 border border-border/40 px-4 text-xs font-medium text-foreground hover:bg-muted/50 transition-colors"
             >
               <Zap className="size-3.5" />
               <span>Buy Internet Plan</span>
             </Link>
           </div>
-        </Card>
+        </div>
       </div>
     );
   }
@@ -242,12 +240,12 @@ export function SessionStatsCard({
         <div className="flex items-center gap-2">
           <span
             className={cn(
-              "inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold uppercase tracking-wider border shadow-xs",
+              "inline-flex items-center gap-1.5 rounded-none px-2.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider border",
               isGrace
-                ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
+                ? "bg-amber-500/10 text-amber-500 dark:text-amber-400 border-amber-500/30"
                 : stats.online
-                  ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
-                  : "bg-teal-500/10 text-teal-400 border-teal-500/30",
+                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                  : "bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/30",
             )}
           >
             <span className="relative flex size-2">
@@ -274,7 +272,7 @@ export function SessionStatsCard({
           </span>
 
           {stats.fup_active && (
-            <span className="inline-flex items-center gap-1 bg-orange-500/10 border border-orange-500/20 px-2 py-0.5 text-[11px] font-semibold text-orange-700">
+            <span className="inline-flex items-center gap-1 rounded-none bg-orange-500/10 border border-orange-500/20 px-2.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider text-orange-600 dark:text-orange-400">
               <Activity className="size-3" />
               <span>FUP Throttled</span>
             </span>
@@ -286,7 +284,7 @@ export function SessionStatsCard({
             type="button"
             onClick={onRefresh}
             disabled={loading}
-            className="inline-flex h-8 items-center gap-1.5 border border-border bg-background px-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:bg-muted/50 transition-all active:scale-95 disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-none border border-border/60 bg-card/60 px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted/60 transition-all active:scale-95 disabled:opacity-50"
             title="Refresh counters"
           >
             <RefreshCw
@@ -298,275 +296,267 @@ export function SessionStatsCard({
       </div>
 
       {/* 2. Time Remaining Card */}
-      <Card className="border-border bg-card shadow-xs">
-        <CardContent className="p-4 sm:p-5">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="text-center sm:text-left space-y-1">
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                <Clock className="size-3.5" />
-                <span>Time Remaining</span>
-              </div>
-
-              <div className="flex items-baseline justify-center sm:justify-start gap-1 font-mono">
-                {timeComp.days > 0 && (
-                  <div className="flex items-baseline gap-0.5">
-                    <span className="text-3xl font-extrabold text-foreground">
-                      {timeComp.days}
-                    </span>
-                    <span className="text-xs font-semibold text-muted-foreground mr-1.5">
-                      d
-                    </span>
-                  </div>
-                )}
-                <div className="flex items-baseline gap-0.5">
-                  <span className="text-3xl font-extrabold text-foreground">
-                    {String(timeComp.hours).padStart(2, "0")}
-                  </span>
-                  <span className="text-xs font-semibold text-muted-foreground mr-1">
-                    h
-                  </span>
-                </div>
-                <span className="text-xl font-bold text-muted-foreground/40">:</span>
-                <div className="flex items-baseline gap-0.5">
-                  <span className="text-3xl font-extrabold text-foreground">
-                    {String(timeComp.minutes).padStart(2, "0")}
-                  </span>
-                  <span className="text-xs font-semibold text-muted-foreground mr-1">
-                    m
-                  </span>
-                </div>
-                <span className="text-xl font-bold text-muted-foreground/40">:</span>
-                <div className="flex items-baseline gap-0.5">
-                  <span
-                    className={cn("text-3xl font-extrabold", !isCustomAccent && "text-foreground")}
-                    style={isCustomAccent ? { color: accent } : undefined}
-                  >
-                    {String(timeComp.seconds).padStart(2, "0")}
-                  </span>
-                  <span className="text-xs font-semibold text-muted-foreground">s</span>
-                </div>
-              </div>
-
-              <p className="text-xs font-medium text-muted-foreground pt-0.5">
-                Plan: <strong className="text-foreground">{stats.plan_name || "High-Speed Access"}</strong>
-              </p>
+      <div className="rounded-none border border-border/70 bg-card/60 p-4 sm:p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="text-center sm:text-left space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Clock className="size-3.5" />
+              <span>Time Remaining</span>
             </div>
 
-            {/* Circular Progress Gauge */}
-            <div className="relative flex size-20 shrink-0 items-center justify-center mx-auto sm:mx-0">
-              <svg className="size-full -rotate-90" viewBox="0 0 36 36">
-                <path
-                  className="text-muted"
-                  strokeWidth="3.5"
-                  stroke="currentColor"
-                  fill="none"
-                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                />
-                <path
-                  strokeDasharray={`${timePercent}, 100`}
-                  strokeWidth="3.5"
-                  strokeLinecap="butt"
-                  stroke={isCustomAccent ? accent : "currentColor"}
-                  fill="none"
-                  className={cn("transition-all duration-1000 ease-out", !isCustomAccent && "text-foreground")}
-                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                />
-              </svg>
-              <div className="absolute flex flex-col items-center justify-center text-center">
-                <span className="text-xs font-bold text-foreground">
-                  {Math.round(timePercent)}%
+            <div className="flex items-baseline justify-center sm:justify-start gap-1 font-mono">
+              {timeComp.days > 0 && (
+                <div className="flex items-baseline gap-0.5">
+                  <span className="text-3xl font-bold text-foreground">
+                    {timeComp.days}
+                  </span>
+                  <span className="text-xs font-medium text-muted-foreground mr-1.5">
+                    d
+                  </span>
+                </div>
+              )}
+              <div className="flex items-baseline gap-0.5">
+                <span className="text-3xl font-bold text-foreground">
+                  {String(timeComp.hours).padStart(2, "0")}
                 </span>
-                <span className="text-[8px] font-semibold text-muted-foreground uppercase">
-                  Left
+                <span className="text-xs font-medium text-muted-foreground mr-1">
+                  h
                 </span>
               </div>
+              <span className="text-xl font-bold text-muted-foreground/40">:</span>
+              <div className="flex items-baseline gap-0.5">
+                <span className="text-3xl font-bold text-foreground">
+                  {String(timeComp.minutes).padStart(2, "0")}
+                </span>
+                <span className="text-xs font-medium text-muted-foreground mr-1">
+                  m
+                </span>
+              </div>
+              <span className="text-xl font-bold text-muted-foreground/40">:</span>
+              <div className="flex items-baseline gap-0.5">
+                <span
+                  className={cn("text-3xl font-bold", !isCustomAccent && "text-foreground")}
+                  style={isCustomAccent ? { color: accent } : undefined}
+                >
+                  {String(timeComp.seconds).padStart(2, "0")}
+                </span>
+                <span className="text-xs font-medium text-muted-foreground">s</span>
+              </div>
+            </div>
+
+            <p className="text-xs font-medium text-muted-foreground pt-0.5">
+              Plan: <strong className="text-foreground">{stats.plan_name || "High-Speed Access"}</strong>
+            </p>
+          </div>
+
+          {/* Circular Progress Gauge */}
+          <div className="relative flex size-20 shrink-0 items-center justify-center mx-auto sm:mx-0">
+            <svg className="size-full -rotate-90" viewBox="0 0 36 36">
+              <path
+                className="text-muted"
+                strokeWidth="3.5"
+                stroke="currentColor"
+                fill="none"
+                d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+              />
+              <path
+                strokeDasharray={`${timePercent}, 100`}
+                strokeWidth="3.5"
+                strokeLinecap="round"
+                stroke={isCustomAccent ? accent : "currentColor"}
+                fill="none"
+                className={cn("transition-all duration-1000 ease-out", !isCustomAccent && "text-emerald-500")}
+                d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+              />
+            </svg>
+            <div className="absolute flex flex-col items-center justify-center text-center">
+              <span className="text-xs font-bold text-foreground">
+                {Math.round(timePercent)}%
+              </span>
+              <span className="text-[9px] font-medium text-muted-foreground">
+                Left
+              </span>
             </div>
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </div>
 
       {/* 3. Data Allowance & Quota Card */}
-      <Card className="border-border bg-card shadow-xs">
-        <CardContent className="p-4 sm:p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <HardDrive
-                className={cn("size-3.5", !isCustomAccent && "text-foreground")}
-                style={isCustomAccent ? { color: accent } : undefined}
-              />
-              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Data Allowance
-              </h4>
-            </div>
-            <span className="text-xs font-bold text-foreground">
-              {isUnlimitedData
-                ? "Unlimited Data Plan"
-                : `${formatBytes(bytesUsed)} of ${formatBytes(bytesLimit)}`}
-            </span>
-          </div>
-
-          {/* Linear Progress Bar */}
-          <div className="relative h-2 w-full overflow-hidden bg-muted">
-            <div
-              className={cn(
-                "h-full transition-all duration-500 ease-out",
-                isUnlimitedData && !isCustomAccent
-                  ? "bg-foreground"
-                  : dataPercent > 90
-                    ? "bg-destructive"
-                    : dataPercent > 75
-                      ? "bg-amber-500"
-                      : "bg-teal-500",
-              )}
-              style={{
-                width: isUnlimitedData ? "100%" : `${Math.max(3, dataPercent)}%`,
-                backgroundColor: isUnlimitedData && isCustomAccent ? accent : undefined,
-              }}
+      <div className="rounded-none border border-border/70 bg-card/60 p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <HardDrive
+              className={cn("size-3.5", !isCustomAccent && "text-foreground")}
+              style={isCustomAccent ? { color: accent } : undefined}
             />
+            <h4 className="text-xs font-medium text-muted-foreground">
+              Data Allowance
+            </h4>
           </div>
+          <span className="text-xs font-semibold text-foreground">
+            {isUnlimitedData
+              ? "Unlimited Data Plan"
+              : `${formatBytes(bytesUsed)} of ${formatBytes(bytesLimit)}`}
+          </span>
+        </div>
 
-          {/* Data Meta Stats */}
-          <div className="flex items-center justify-between text-xs text-muted-foreground pt-0.5">
-            <span>Used: {formatBytes(bytesUsed)}</span>
-            <span>
-              {isUnlimitedData
-                ? "No quota limit"
-                : `Remaining: ${formatBytes(bytesRemaining)}`}
-            </span>
-          </div>
-        </CardContent>
-      </Card>
+        {/* Linear Progress Bar */}
+        <div className="relative h-2 w-full overflow-hidden rounded-none bg-muted">
+          <div
+            className={cn(
+              "h-full rounded-none transition-all duration-500 ease-out",
+              isUnlimitedData && !isCustomAccent
+                ? "bg-foreground"
+                : dataPercent > 90
+                  ? "bg-destructive"
+                  : dataPercent > 75
+                    ? "bg-amber-500"
+                    : "bg-emerald-500",
+            )}
+            style={{
+              width: isUnlimitedData ? "100%" : `${Math.max(3, dataPercent)}%`,
+              backgroundColor: isUnlimitedData && isCustomAccent ? accent : undefined,
+            }}
+          />
+        </div>
+
+        {/* Data Meta Stats */}
+        <div className="flex items-center justify-between text-xs text-muted-foreground pt-0.5">
+          <span>Used: {formatBytes(bytesUsed)}</span>
+          <span>
+            {isUnlimitedData
+              ? "No quota limit"
+              : `Remaining: ${formatBytes(bytesRemaining)}`}
+          </span>
+        </div>
+      </div>
 
       {/* 4. Live Bandwidth & Throughput Card */}
-      <Card className="border-border bg-card shadow-xs">
-        <CardContent className="p-4 sm:p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <Gauge className="size-3.5 text-primary" />
-              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Network Throughput
-              </h4>
+      <div className="rounded-none border border-border/70 bg-card/60 p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <Gauge className="size-3.5 text-primary" />
+            <h4 className="text-xs font-medium text-muted-foreground">
+              Network Throughput
+            </h4>
+          </div>
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+            <Zap className="size-3 text-amber-500" />
+            {rateLimitParts ? `${rateLimitParts.down} Max` : "Burstable"}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <div className="rounded-none border border-border/60 bg-muted/20 p-2.5 text-left">
+            <div className="flex items-center gap-1 text-muted-foreground text-[10px] font-medium">
+              <ArrowDownCircle className="size-3 text-emerald-500" />
+              <span>Download</span>
             </div>
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
-              <Zap className="size-3 text-amber-500" />
-              {rateLimitParts ? `${rateLimitParts.down} Max` : "Burstable"}
-            </span>
+            <p className="mt-1 text-xs font-semibold text-foreground font-mono">
+              {formatBytes(stats.output_octets ?? bytesUsed)}
+            </p>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            <div className="border border-border bg-muted/30 p-2.5 text-left">
-              <div className="flex items-center gap-1 text-muted-foreground text-[10px] font-semibold uppercase">
-                <ArrowDownCircle className="size-3 text-emerald-400" />
-                <span>Download</span>
-              </div>
-              <p className="mt-1 text-xs font-bold text-foreground font-mono">
-                {formatBytes(stats.output_octets ?? bytesUsed)}
-              </p>
+          <div className="rounded-none border border-border/60 bg-muted/20 p-2.5 text-left">
+            <div className="flex items-center gap-1 text-muted-foreground text-[10px] font-medium">
+              <ArrowUpCircle className="size-3 text-sky-500" />
+              <span>Upload</span>
             </div>
-
-            <div className="border border-border bg-muted/30 p-2.5 text-left">
-              <div className="flex items-center gap-1 text-muted-foreground text-[10px] font-semibold uppercase">
-                <ArrowUpCircle className="size-3 text-sky-400" />
-                <span>Upload</span>
-              </div>
-              <p className="mt-1 text-xs font-bold text-foreground font-mono">
-                {formatBytes(stats.input_octets ?? 0)}
-              </p>
-            </div>
-
-            <div className="col-span-2 sm:col-span-1 border border-border bg-muted/30 p-2.5 text-left">
-              <div className="flex items-center gap-1 text-muted-foreground text-[10px] font-semibold uppercase">
-                <Activity className="size-3 text-primary" />
-                <span>Speed Tier</span>
-              </div>
-              <p className="mt-1 text-xs font-bold text-foreground truncate font-mono">
-                {stats.rate_limit || "Unrestricted"}
-              </p>
-            </div>
+            <p className="mt-1 text-xs font-semibold text-foreground font-mono">
+              {formatBytes(stats.input_octets ?? 0)}
+            </p>
           </div>
-        </CardContent>
-      </Card>
+
+          <div className="col-span-2 sm:col-span-1 rounded-none border border-border/60 bg-muted/20 p-2.5 text-left">
+            <div className="flex items-center gap-1 text-muted-foreground text-[10px] font-medium">
+              <Activity className="size-3 text-primary" />
+              <span>Speed Tier</span>
+            </div>
+            <p className="mt-1 text-xs font-semibold text-foreground truncate font-mono">
+              {stats.rate_limit || "Unrestricted"}
+            </p>
+          </div>
+        </div>
+      </div>
 
       {/* 5. Device Connection Specs Card */}
-      <Card className="border-border bg-card shadow-xs">
-        <CardContent className="p-4 sm:p-5 space-y-2.5">
-          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-            <Smartphone className="size-3.5 text-muted-foreground" />
-            <span>Connection Specs</span>
-          </h4>
+      <div className="rounded-none border border-border/70 bg-card/60 p-4 sm:p-5 space-y-2.5">
+        <h4 className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
+          <Smartphone className="size-3.5 text-muted-foreground" />
+          <span>Connection Specs</span>
+        </h4>
 
-          <dl className="divide-y divide-border text-xs">
-            {stats.mac_address && (
-              <div className="flex items-center justify-between py-1.5">
-                <dt className="text-muted-foreground">Device MAC</dt>
-                <dd className="flex items-center gap-1 font-mono font-semibold text-foreground">
-                  <span>{stats.mac_address}</span>
-                  <button
-                    type="button"
-                    onClick={() => copyToClipboard(stats.mac_address!, "mac")}
-                    className="text-muted-foreground hover:text-foreground p-0.5"
-                    title="Copy MAC"
-                  >
-                    {copiedKey === "mac" ? (
-                      <CheckCircle2 className="size-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="size-3" />
-                    )}
-                  </button>
-                </dd>
-              </div>
-            )}
+        <dl className="divide-y divide-border/30 text-xs">
+          {stats.mac_address && (
+            <div className="flex items-center justify-between py-1.5">
+              <dt className="text-muted-foreground">Device MAC</dt>
+              <dd className="flex items-center gap-1 font-mono font-semibold text-foreground">
+                <span>{stats.mac_address}</span>
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(stats.mac_address!, "mac")}
+                  className="text-muted-foreground hover:text-foreground p-1 rounded-none hover:bg-muted/40 transition-colors"
+                  title="Copy MAC"
+                >
+                  {copiedKey === "mac" ? (
+                    <CheckCircle2 className="size-3 text-emerald-500" />
+                  ) : (
+                    <Copy className="size-3" />
+                  )}
+                </button>
+              </dd>
+            </div>
+          )}
 
-            {stats.framed_ip && (
-              <div className="flex items-center justify-between py-1.5">
-                <dt className="text-muted-foreground">Assigned IP</dt>
-                <dd className="font-mono font-semibold text-foreground">
-                  {stats.framed_ip}
-                </dd>
-              </div>
-            )}
+          {stats.framed_ip && (
+            <div className="flex items-center justify-between py-1.5">
+              <dt className="text-muted-foreground">Assigned IP</dt>
+              <dd className="font-mono font-semibold text-foreground">
+                {stats.framed_ip}
+              </dd>
+            </div>
+          )}
 
-            {stats.radius_username && (
-              <div className="flex items-center justify-between py-1.5">
-                <dt className="text-muted-foreground">Session ID</dt>
-                <dd className="flex items-center gap-1 font-mono font-semibold text-foreground">
-                  <span>{stats.radius_username}</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyToClipboard(stats.radius_username!, "user")
-                    }
-                    className="text-muted-foreground hover:text-foreground p-0.5"
-                    title="Copy ID"
-                  >
-                    {copiedKey === "user" ? (
-                      <CheckCircle2 className="size-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="size-3" />
-                    )}
-                  </button>
-                </dd>
-              </div>
-            )}
+          {stats.radius_username && (
+            <div className="flex items-center justify-between py-1.5">
+              <dt className="text-muted-foreground">Session ID</dt>
+              <dd className="flex items-center gap-1 font-mono font-semibold text-foreground">
+                <span>{stats.radius_username}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyToClipboard(stats.radius_username!, "user")
+                  }
+                  className="text-muted-foreground hover:text-foreground p-1 rounded-none hover:bg-muted/40 transition-colors"
+                  title="Copy ID"
+                >
+                  {copiedKey === "user" ? (
+                    <CheckCircle2 className="size-3 text-emerald-500" />
+                  ) : (
+                    <Copy className="size-3" />
+                  )}
+                </button>
+              </dd>
+            </div>
+          )}
 
-            {stats.site_name && (
-              <div className="flex items-center justify-between py-1.5">
-                <dt className="text-muted-foreground">Hotspot Location</dt>
-                <dd className="font-semibold text-foreground">{stats.site_name}</dd>
-              </div>
-            )}
-          </dl>
-        </CardContent>
-      </Card>
+          {stats.site_name && (
+            <div className="flex items-center justify-between py-1.5">
+              <dt className="text-muted-foreground">Hotspot Location</dt>
+              <dd className="font-semibold text-foreground">{stats.site_name}</dd>
+            </div>
+          )}
+        </dl>
+      </div>
 
       {/* 6. Primary Action: Extend Plan / Buy More Data */}
       {stats.can_extend_session !== false && (
         <div className="pt-1">
           <Link
             href={`/p/${slug}${mac ? `?mac=${encodeURIComponent(mac)}` : ""}`}
-            className="flex h-11 w-full items-center justify-center gap-2 rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest shadow-xs transition-all active:scale-[0.98]"
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-none bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold shadow-none transition-all active:scale-[0.98]"
           >
-            <Sparkles className="size-3.5" />
+            <Sparkles className="size-4" />
             <span>Extend Plan or Buy More Data</span>
           </Link>
         </div>

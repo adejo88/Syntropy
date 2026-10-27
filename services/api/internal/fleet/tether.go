@@ -27,7 +27,7 @@ import (
 //     second DHCP lease on the same MAC).
 func WriteSingleDeviceEnforcement(b *strings.Builder, hotspotBridge string, enable bool) {
 	if hotspotBridge == "" {
-		hotspotBridge = "bridge-syntropy-hs"
+		hotspotBridge = GuestVLANName
 	}
 	disabled := " disabled=yes"
 	if enable {

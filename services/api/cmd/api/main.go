@@ -15,12 +15,15 @@ import (
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/accounting"
 	"github.com/salanium/syntropy/services/api/internal/activation"
 	"github.com/salanium/syntropy/services/api/internal/agents"
 	"github.com/salanium/syntropy/services/api/internal/audit"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/compensation"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
+	"github.com/salanium/syntropy/services/api/internal/customeraccess"
+	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/customers"
 	"github.com/salanium/syntropy/services/api/internal/docsapi"
 	"github.com/salanium/syntropy/services/api/internal/entitlements"
@@ -198,10 +201,16 @@ func main() {
 	auditH := audit.NewHandler(pool)
 	agentH := agents.NewHandler(agentSvc)
 	reportH := reports.NewHandler(reportSvc)
+	financeH := accounting.NewHandler(accounting.NewService(pool))
 	sessionSvc := sessions.NewService(pool)
 	sessionH := sessions.NewHandler(sessionSvc)
 	entH := entitlements.NewHandler(entSvc)
 	custH := customers.NewHandler(custSvc)
+	accountH, err := customeraccounts.NewHandler(customeraccounts.NewService(pool), cfg.PublicPortalBase).WithTrustedProxies(cfg.CustomerTrustedProxyCIDRs)
+	if err != nil {
+		slog.Error("customer proxy configuration", "error", err)
+		os.Exit(1)
+	}
 	pushH := push.NewHandler(push.NewService(pool))
 	radiusOpsH := radiusops.NewHandler(radiusOpsSvc)
 	healthH := health.NewHandler(pool)
@@ -210,7 +219,9 @@ func main() {
 	r := chi.NewRouter()
 	r.Use(chimw.Recoverer)
 	r.Use(chimw.RealIP)
+	r.Use(accountH.Optional)
 	r.Use(middleware.RequestID)
+	r.Use(middleware.Source)
 	r.Use(middleware.AccessLog)
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   cfg.CORSOrigins,
@@ -246,6 +257,7 @@ func main() {
 	}
 
 	r.Route("/v1", func(r chi.Router) {
+		accountH.Routes(r)
 		r.Post("/auth/login", authH.Login)
 		r.Post("/auth/agent/login", agentH.Login)
 		r.Post("/auth/refresh", authH.Refresh)
@@ -278,6 +290,10 @@ func main() {
 				httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid id")
 				return
 			}
+			if err := customeraccess.Check(req.Context(), pool, "entitlement", id); err != nil {
+				httpx.WriteError(w, 403, "CUSTOMER_AUTH_REQUIRED", "Sign in to the account that owns this plan")
+				return
+			}
 			proof := strings.TrimSpace(req.Header.Get("X-Proof-Code"))
 			if proof == "" {
 				proof = strings.TrimSpace(req.URL.Query().Get("proof_code"))
@@ -302,6 +318,10 @@ func main() {
 					"restored":               true,
 					"hotspot_login":          map[string]string{"username": sess.Username, "password": sess.Password},
 				})
+				return
+			}
+			if err := customeraccess.Check(req.Context(), pool, "entitlement", id); err != nil {
+				httpx.WriteError(w, 403, "CUSTOMER_AUTH_REQUIRED", "Sign in to the account that owns this plan")
 				return
 			}
 			tok := req.Header.Get("X-Handoff-Token")
@@ -345,6 +365,10 @@ func main() {
 			id, err := uuid.Parse(chi.URLParam(req, "entitlementId"))
 			if err != nil {
 				httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid id")
+				return
+			}
+			if err := customeraccess.Check(req.Context(), pool, "entitlement", id); err != nil {
+				httpx.WriteError(w, 403, "CUSTOMER_AUTH_REQUIRED", "Sign in to the account that owns this plan")
 				return
 			}
 			tok := req.Header.Get("X-Handoff-Token")
@@ -479,7 +503,8 @@ func main() {
 			r.Post("/routers/{routerId}/devices", fleetH.RegisterDevice)
 			r.Get("/routers/{routerId}/access-points", fleetH.ListAccessPoints)
 			r.Post("/routers/{routerId}/access-points", fleetH.AddAccessPoint)
-			r.Post("/routers/{routerId}/access-points/{apId}/bypass", fleetH.RetryAccessPointBypass)
+			r.Post("/routers/{routerId}/access-points/{apId}/install", fleetH.InstallAccessPoint)
+			r.Post("/routers/{routerId}/access-points/{apId}/clear-bypass", fleetH.ClearAccessPointBypass)
 			r.Delete("/routers/{routerId}/access-points/{apId}", fleetH.RemoveAccessPoint)
 			r.Delete("/devices/{deviceId}", fleetH.RevokeDevice)
 			r.Get("/routers/{routerId}/status", fleetH.GetRouterStatus)
@@ -501,6 +526,9 @@ func main() {
 			r.Get("/sessions", sessionH.List)
 			r.Post("/sessions/{entitlementId}/kick", sessionH.Kick)
 
+			r.Get("/orgs/me/customer-accounts", accountH.AdminLookup)
+			r.Put("/orgs/me/customer-account-settings", accountH.AdminChange)
+			r.Post("/orgs/me/customer-accounts/{accountId}/support", accountH.AdminChange)
 			r.Get("/customers", custH.List)
 			r.Post("/customers", custH.Create)
 			r.Get("/customers/{customerId}", custH.Get)
@@ -537,6 +565,16 @@ func main() {
 			r.Delete("/expenses/{expenseId}", reportH.VoidExpense)
 			r.Get("/reports/pnl", reportH.PnL)
 			r.Get("/reports/revenue", reportH.Revenue)
+			r.Get("/finance/summary", financeH.Summary)
+			r.Get("/finance/journals", financeH.Journal)
+			r.Get("/finance/export", financeH.Export)
+			r.Get("/finance/exceptions", financeH.Exceptions)
+			r.Get("/finance/receipts", financeH.Receipts)
+			r.Get("/finance/settlements", financeH.Settlements)
+			r.Post("/finance/settlements", financeH.RecordSettlement)
+			r.Post("/finance/bank-matches", financeH.MatchBank)
+			r.Post("/finance/expense-payments", financeH.PayExpense)
+			r.Post("/finance/period-closes", financeH.ClosePeriod)
 
 			// Platform-only surfaces (users.is_platform_admin via the plat
 			// claim): mint/list/void tenant activation codes.

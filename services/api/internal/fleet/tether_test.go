@@ -65,7 +65,7 @@ func TestWriteSingleDeviceEnforcementDisabledDefault(t *testing.T) {
 func TestWriteSingleDeviceEnforcementDefaultBridge(t *testing.T) {
 	var b strings.Builder
 	WriteSingleDeviceEnforcement(&b, "", false)
-	if !strings.Contains(b.String(), "out-interface=bridge-syntropy-hs") {
-		t.Fatal("empty bridge should default to bridge-syntropy-hs")
+	if !strings.Contains(b.String(), "out-interface=vlan-syntropy-hs") {
+		t.Fatal("empty bridge should default to the guest VLAN")
 	}
 }

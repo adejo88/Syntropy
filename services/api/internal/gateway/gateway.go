@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"context"
+	"github.com/google/uuid"
 	"net/http"
+	"time"
 )
 
 // Provider identifiers.
@@ -37,6 +39,10 @@ type InitResult struct {
 
 // VerifyResult is server-side confirmation.
 type VerifyResult struct {
+	Currency          string
+	Environment       string
+	Status            string
+	PaidAt            time.Time
 	Paid              bool
 	AmountKobo        int64
 	Channel           string
@@ -47,6 +53,12 @@ type VerifyResult struct {
 
 // WebhookEvent is a normalized inbound notification.
 type WebhookEvent struct {
+	AccountID         uuid.UUID
+	Environment       string
+	EventID           string
+	Status            string
+	Currency          string
+	OccurredAt        time.Time
 	Kind              string // paid | refund | dispute | ignore
 	ProviderReference string
 	ProviderTxID      string
@@ -57,6 +69,7 @@ type WebhookEvent struct {
 
 // Credentials are decrypted secrets + public config for one org provider.
 type Credentials struct {
+	AccountID   uuid.UUID
 	Provider    string
 	Environment string // test | live
 	// Shared

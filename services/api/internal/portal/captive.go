@@ -286,7 +286,7 @@ func scanDetailedSession(row pgx.Row) (*DetailedSession, error) {
 // DetailedByMAC returns detailed session for a device MAC.
 func (s *PGSessions) DetailedByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac string) (*DetailedSession, error) {
 	query := detailedSessionSelect + `
-		WHERE e.org_id = $1
+		WHERE e.org_id = $1 AND e.customer_account_id IS NULL
 		  AND (sb.mac_address = $2::macaddr OR replace(lower(ra.callingstationid), '-', ':') = $2)
 		  AND e.status IN ('active', 'grace')
 		ORDER BY e.expires_at DESC
@@ -319,7 +319,7 @@ func (s *PGSessions) DetailedByCode(ctx context.Context, orgID, routerID uuid.UU
 	}
 	query := detailedSessionSelect + `
 		JOIN vouchers v ON v.redeemed_entitlement_id = e.id
-		WHERE e.org_id = $1
+		WHERE e.org_id = $1 AND e.customer_account_id IS NULL
 		  AND v.code_hash IN ($2, $3)
 		  AND e.status IN ('active', 'grace')
 		ORDER BY e.expires_at DESC
@@ -339,7 +339,7 @@ func (s *PGSessions) DetailedByIP(ctx context.Context, orgID, routerID uuid.UUID
 		return nil, nil
 	}
 	query := detailedSessionSelect + `
-		WHERE e.org_id = $1
+		WHERE e.org_id = $1 AND e.customer_account_id IS NULL
 		  AND (ra.framedipaddress = $2::inet OR sb.framed_ip = $2::inet)
 		  AND e.status IN ('active', 'grace')
 		ORDER BY e.expires_at DESC
@@ -360,7 +360,7 @@ func (s *PGSessions) DetailedByToken(ctx context.Context, orgID, routerID uuid.U
 	}
 	sum := sha256.Sum256([]byte(token))
 	query := detailedSessionSelect + `
-		WHERE e.org_id = $1
+		WHERE e.org_id = $1 AND e.customer_account_id IS NULL
 		  AND e.restore_token_hash = $2
 		  AND e.status IN ('active', 'grace')
 		ORDER BY e.expires_at DESC

@@ -5,12 +5,17 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/salanium/syntropy/services/api/internal/kms"
 )
+
+// errRouterAdminMissing means the bootstrap management user is not stored.
+// Callers must not invent a new password: that would no longer match the router.
+var errRouterAdminMissing = errors.New("router admin credentials unavailable")
 
 // Router admin credential (RB-08): one named management user per router, in a
 // full-minus-dangerous-policies group, generated on first bootstrap and
@@ -40,17 +45,20 @@ func (s *Service) EnsureRouterAdminCredential(ctx context.Context, orgID, router
 	if err != nil {
 		return "", "", err
 	}
-	if user != nil && *user != "" {
+	if user != nil && strings.TrimSpace(*user) != "" {
 		if len(ct) > 0 && s.kms != nil {
 			if pt, err := s.kms.Decrypt(kms.Envelope{
 				Ciphertext: ct, DEKWrapped: dek, KeyID: derefStr(keyID), KeyVersion: derefInt(ver),
-			}, kms.AAD(orgID, kms.PurposeRouterAdmin)); err == nil {
-				return *user, string(pt), nil
+			}, kms.AAD(orgID, kms.PurposeRouterAdmin)); err == nil && len(pt) > 0 {
+				return strings.TrimSpace(*user), string(pt), nil
 			}
 		}
 		if plain != nil && *plain != "" {
-			return *user, *plain, nil
+			return strings.TrimSpace(*user), *plain, nil
 		}
+		// A stored name with no openable password must not be replaced. A new
+		// password would no longer match the account on the router.
+		return "", "", errRouterAdminMissing
 	}
 	// Generate: synops-<8 hex of the router UUID>, 18 random bytes — never
 	// derived from any public identifier (2026-09-26 audit L3 rule).
@@ -86,4 +94,46 @@ func (s *Service) EnsureRouterAdminCredential(ctx context.Context, orgID, router
 		WHERE id = $1 AND org_id = $2
 	`, routerID, orgID, u, pass)
 	return u, pass, err
+}
+
+// existingRouterAdmin returns the bootstrap management user already stored for
+// this router. It does not generate a replacement. That user is created in
+// group full, which includes the sensitive policy /radius add needs.
+func (s *Service) existingRouterAdmin(ctx context.Context, orgID, routerID uuid.UUID) (string, string, error) {
+	var (
+		user    *string
+		plain   *string
+		ct, dek []byte
+		keyID   *string
+		ver     *int
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT router_admin_user, router_admin_password, router_admin_password_ciphertext,
+		       router_admin_password_dek_wrapped, router_admin_password_kms_key_id,
+		       router_admin_password_key_version
+		FROM routers WHERE id = $1 AND org_id = $2
+	`, routerID, orgID).Scan(&user, &plain, &ct, &dek, &keyID, &ver)
+	if err != nil {
+		return "", "", err
+	}
+	if user == nil || strings.TrimSpace(*user) == "" {
+		return "", "", errRouterAdminMissing
+	}
+	name := strings.TrimSpace(*user)
+	if len(ct) > 0 && s.kms != nil {
+		pt, decErr := s.kms.Decrypt(kms.Envelope{
+			Ciphertext: ct, DEKWrapped: dek, KeyID: derefStr(keyID), KeyVersion: derefInt(ver),
+		}, kms.AAD(orgID, kms.PurposeRouterAdmin))
+		if decErr != nil {
+			return "", "", decErr
+		}
+		if len(pt) == 0 {
+			return "", "", errRouterAdminMissing
+		}
+		return name, string(pt), nil
+	}
+	if plain != nil && *plain != "" {
+		return name, *plain, nil
+	}
+	return "", "", errRouterAdminMissing
 }

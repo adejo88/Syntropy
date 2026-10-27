@@ -7,7 +7,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
@@ -27,6 +29,12 @@ func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 // Login POST /v1/auth/agent/login
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	if !agentLoginLimit.Allow("ip:" + r.RemoteAddr) {
+		h.svc.recordAudit(r.Context(), auditlog.Event{
+			Action:   "auth.agent_login",
+			Outcome:  auditlog.OutcomeDenied,
+			Reason:   "AGENT_LOGIN_THROTTLED",
+			Metadata: map[string]any{},
+		})
 		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many login attempts")
 		return
 	}
@@ -49,6 +57,13 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		org = &id
 	}
 	if agentPINLimit.Locked("pin:" + req.Phone) {
+		h.svc.recordAudit(r.Context(), auditlog.Event{
+			OrgID:    org,
+			Action:   "auth.agent_login",
+			Outcome:  auditlog.OutcomeDenied,
+			Reason:   "AGENT_PIN_LOCKED",
+			Metadata: map[string]any{"phone": req.Phone},
+		})
 		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "PIN locked; try later")
 		return
 	}
@@ -56,12 +71,37 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, ErrAuth) {
 			agentPINLimit.Record("pin:" + req.Phone)
+			h.svc.recordAudit(r.Context(), auditlog.Event{
+				OrgID:    org,
+				Action:   "auth.agent_login",
+				Outcome:  auditlog.OutcomeFailure,
+				Reason:   "AGENT_INVALID_PIN",
+				Metadata: map[string]any{"phone": req.Phone},
+			})
 			httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Invalid credentials")
 			return
+		}
+		if errors.Is(err, ErrInvalidInput) {
+			// Ambiguous phone across orgs with no org_id in the request.
+			h.svc.recordAudit(r.Context(), auditlog.Event{
+				OrgID:    org,
+				Action:   "auth.agent_login",
+				Outcome:  auditlog.OutcomeFailure,
+				Reason:   "AGENT_LOGIN_AMBIGUOUS_ORG",
+				Metadata: map[string]any{"phone": req.Phone},
+			})
 		}
 		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", err.Error())
 		return
 	}
+	orgID := agent.OrgID
+	h.svc.recordAudit(r.Context(), auditlog.Event{
+		OrgID:        &orgID,
+		ActorAgentID: &agent.ID,
+		ActorType:    auditlog.ActorAgent,
+		Action:       "auth.agent_login",
+		Metadata:     map[string]any{"phone": req.Phone},
+	})
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"access_token": tok,
 		"token_type":   "Bearer",
@@ -128,8 +168,10 @@ func (h *Handler) TopUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		AmountKobo     int64  `json:"amount_kobo"`
-		IdempotencyKey string `json:"idempotency_key"`
+		FundingMethod     string `json:"funding_method"`
+		EvidenceReference string `json:"evidence_reference"`
+		AmountKobo        int64  `json:"amount_kobo"`
+		IdempotencyKey    string `json:"idempotency_key"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid json")
@@ -138,7 +180,7 @@ func (h *Handler) TopUp(w http.ResponseWriter, r *http.Request) {
 	if req.IdempotencyKey == "" {
 		req.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	}
-	bal, err := h.svc.WalletTopUp(r.Context(), c.OrgID, agentID, c.UserID, c.Role, req.AmountKobo, req.IdempotencyKey)
+	bal, err := h.svc.WalletTopUp(r.Context(), c.OrgID, agentID, c.UserID, c.Role, req.AmountKobo, req.IdempotencyKey, FundingEvidence{Method: req.FundingMethod, Reference: req.EvidenceReference})
 	if err != nil {
 		if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInsufficientFunds) {
 			writeAgentErr(w, err)
@@ -361,7 +403,7 @@ func (h *Handler) VoidVoucher(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid voucher id")
 		return
 	}
-	if err := h.svc.VoidVoucher(r.Context(), c.OrgID, id, c.Role); err != nil {
+	if err := h.svc.VoidVoucher(r.Context(), c.OrgID, id, c.UserID, c.Role); err != nil {
 		writeAgentErr(w, err)
 		return
 	}
@@ -389,6 +431,16 @@ func (h *Handler) PrintBatch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list batch failed")
 		return
 	}
+	// This endpoint decrypts and returns unused voucher codes — a sensitive
+	// read. Record who pulled them (the codes themselves never enter the log).
+	h.svc.recordAudit(r.Context(), auditlog.Event{
+		OrgID:       &c.OrgID,
+		ActorUserID: &c.UserID,
+		Action:      "voucher.code_reveal",
+		EntityType:  "voucher_batch",
+		EntityID:    &batchID,
+		Metadata:    map[string]any{"items": len(items)},
+	})
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"batch_id": batchID,
 		"items":    items,
@@ -408,11 +460,17 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	codeKey := redeemCodeKey(req.Code)
-	if redeemBlocked(w, r, codeKey) {
+	if blocked, reason := redeemBlocked(w, r, codeKey); blocked {
+		// The throttle fires before any lookup, so there is no org to
+		// attribute the denial to — it lands platform-scope.
+		h.svc.auditRedeemAttempt(r.Context(), nil, auditlog.OutcomeDenied, reason, req.Code, req.RouterSlug, req.MacAddress, nil)
 		return
 	}
 	res, err := h.svc.RedeemVoucher(r.Context(), req.Code, req.RouterSlug, req.MacAddress)
 	if err != nil {
+		if customeraccounts.WritePublicError(w, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, ErrNotFound):
 			redeemFailed(r, codeKey)

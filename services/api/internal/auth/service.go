@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -32,6 +33,14 @@ func NewService(pool *pgxpool.Pool, tokens *TokenService) *Service {
 
 // Tokens exposes the token service.
 func (s *Service) Tokens() *TokenService { return s.tokens }
+
+// RecordAudit writes an audit event outside any transaction. Handlers use it
+// for attempts whose evidence must survive independently of the login itself
+// (failed logins, throttle denials) — other packages reach it via the org
+// switcher, which holds this service.
+func (s *Service) RecordAudit(ctx context.Context, e auditlog.Event) {
+	auditlog.RecordStandalone(ctx, s.pool, e)
+}
 
 // MemberInfo is returned after login.
 type MemberInfo struct {

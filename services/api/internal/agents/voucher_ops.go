@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
@@ -52,7 +53,6 @@ type VoucherDetail struct {
 
 // IssueSpecial creates one vanity voucher with an operator-chosen code.
 func (s *Service) IssueSpecial(ctx context.Context, orgID, packageID uuid.UUID, rawCode string, maxRedemptions int, note string, expiresAt *time.Time, byUser *uuid.UUID) (VoucherIssued, error) {
-	_ = byUser
 	norm := radiuswriter.NormalizeVoucherCode(rawCode)
 	// AAA-05: NIST SP 800-63B §5.1.2.1 sets a 20-bit floor on look-up secrets.
 	// This code is operator-chosen, not drawn from an alphabet, so it gets no
@@ -147,6 +147,31 @@ func (s *Service) IssueSpecial(ctx context.Context, orgID, packageID uuid.UUID, 
 		}
 		return VoucherIssued{}, err
 	}
+	// An operator-chosen code is the highest-abuse issuance path; its audit
+	// row commits with the voucher.
+	specialMeta := map[string]any{
+		"package_id":      packageID,
+		"max_redemptions": maxRedemptions,
+		"code_hint":       hint,
+		"batch_id":        batchID,
+	}
+	if notePtr != "" {
+		specialMeta["note"] = notePtr
+	}
+	if expiresAt != nil {
+		specialMeta["expires_at"] = exp.Format(time.RFC3339)
+	}
+	if err := auditlog.Record(ctx, tx, auditlog.Event{
+		OrgID:        &orgID,
+		ActorUserID:  byUser,
+		ActorAgentID: nil,
+		Action:       "voucher.special_issue",
+		EntityType:   "voucher",
+		EntityID:     &id,
+		Metadata:     specialMeta,
+	}); err != nil {
+		return VoucherIssued{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return VoucherIssued{}, err
 	}
@@ -154,7 +179,7 @@ func (s *Service) IssueSpecial(ctx context.Context, orgID, packageID uuid.UUID, 
 }
 
 // VoidVoucher marks an unused voucher void.
-func (s *Service) VoidVoucher(ctx context.Context, orgID, voucherID uuid.UUID, role auth.Role) error {
+func (s *Service) VoidVoucher(ctx context.Context, orgID, voucherID, byUser uuid.UUID, role auth.Role) error {
 	if !auth.CanWriteOrg(role) {
 		return ErrForbidden
 	}
@@ -169,6 +194,13 @@ func (s *Service) VoidVoucher(ctx context.Context, orgID, voucherID uuid.UUID, r
 	if tag.RowsAffected() == 0 {
 		return ErrConflict
 	}
+	s.recordAudit(ctx, auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: &byUser,
+		Action:      "voucher.void",
+		EntityType:  "voucher",
+		EntityID:    &voucherID,
+	})
 	return nil
 }
 

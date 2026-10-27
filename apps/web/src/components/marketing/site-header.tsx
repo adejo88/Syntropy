@@ -12,6 +12,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
+import { SyntropyIcon } from "@/components/brand/syntropy-logo";
 
 const links: { href: string; label: string; external?: boolean }[] = [
   { href: "#features", label: "Platform" },
@@ -53,13 +54,10 @@ export function SiteHeader() {
       <div className="flex h-14 w-full items-center justify-between gap-4 px-6 sm:h-16 sm:px-10 lg:px-16 xl:px-24">
         <Link
           href="/"
-          className="flex items-center gap-2 font-semibold tracking-tight text-foreground"
+          className="flex items-center gap-2.5 font-semibold tracking-tight text-foreground"
         >
-          <span
-            className="inline-flex size-2.5 rounded-full bg-primary shadow-[0_0_12px_var(--primary)]"
-            aria-hidden
-          />
-          Syntropy
+          <SyntropyIcon size={24} />
+          <span>Syntropy</span>
         </Link>
 
         <nav className="hidden items-center gap-5 lg:flex" aria-label="Primary">
@@ -107,7 +105,10 @@ export function SiteHeader() {
             </SheetTrigger>
             <SheetContent side="right" className="w-[min(100%,20rem)]">
               <SheetHeader>
-                <SheetTitle>Syntropy</SheetTitle>
+                <SheetTitle className="flex items-center gap-2">
+                  <SyntropyIcon size={20} />
+                  <span>Syntropy</span>
+                </SheetTitle>
               </SheetHeader>
               <nav className="mt-6 flex flex-col gap-1" aria-label="Mobile">
                 {links.map((l) => (

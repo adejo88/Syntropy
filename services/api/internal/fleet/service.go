@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"golang.org/x/crypto/curve25519"
@@ -64,6 +65,10 @@ type Service struct {
 	// SYNTROPY_ENROLL_TTL; default 15m).
 	enrollTTL time.Duration
 	gaps      OutageGapOpener
+	// coaEnsureAt / coaEnsureEvery pace the hub-address CoA registration.
+	// Zero means the next handshake sync should try.
+	coaEnsureAt    time.Time
+	coaEnsureEvery time.Duration
 }
 
 // OutageGapOpener records a blackout before a fresh heartbeat overwrites the gap.
@@ -483,6 +488,7 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 		WHERE status = 'online'
 		  AND (last_handshake_at IS NULL OR last_handshake_at < NOW() - INTERVAL '3 minutes')
 	`)
+	s.ensureCoASource(ctx)
 	// RB-06 (HP-05 automatic): a bootstrapped router that is Online gets the
 	// hardening pack pushed over the tunnel. The tunnel being up is the
 	// lockout-safe precondition; the marker + pending-event guard keep this
@@ -504,6 +510,135 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 		return updated, err
 	}
 	return updated, nil
+}
+
+// ensureCoASource registers the hub tunnel IP on each online router so CoA
+// from 10.0.0.1 (the hub) is answered. RouterOS ignores CoA whose source is
+// not listed in /radius. The edge API user cannot set a RADIUS secret (it
+// lacks the sensitive policy), so this logs in as the bootstrap management
+// user in group full. A failed push retries in 5 minutes; a success is
+// re-checked daily in case the router was reset.
+func (s *Service) ensureCoASource(ctx context.Context) {
+	if s.pool == nil || s.hub == nil || !s.hub.Enabled() {
+		return
+	}
+	if s.coaEnsureEvery > 0 && time.Since(s.coaEnsureAt) < s.coaEnsureEvery {
+		return
+	}
+	s.coaEnsureAt = time.Now()
+	s.coaEnsureEvery = 5 * time.Minute
+	ops := CoASourceOps(s.hubWGAddress(), s.radiusSecret)
+	if len(ops) == 0 {
+		return
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, org_id, host(wg_allowed_ip)
+		FROM routers
+		WHERE status = 'online' AND bootstrap_secrets_delivered_at IS NOT NULL
+		  AND wg_allowed_ip IS NOT NULL
+	`)
+	if err != nil {
+		slog.Warn("coa source lookup", "error", err, "component", "fleet")
+		return
+	}
+	defer rows.Close()
+	n, failed := 0, 0
+	for rows.Next() {
+		var id, org uuid.UUID
+		var ip string
+		if err := rows.Scan(&id, &org, &ip); err != nil {
+			failed++
+			continue
+		}
+		n++
+		user, pass, credErr := s.existingRouterAdmin(ctx, org, id)
+		if credErr != nil || pass == "" {
+			failed++
+			slog.Warn("coa source push", "router", id, "reason", "router admin credentials unavailable", "component", "fleet")
+			continue
+		}
+		res, err := s.hub.ApplyOps(ctx, ip, user, pass, ops)
+		if adminLoginRejected(err) {
+			// The named admin account on this router rejected the stored
+			// password. The edge API user can log in; it can add the RADIUS
+			// client only after its group has the password and sensitive policies.
+			edge, edgeErr := s.PushRouterOps(ctx, org, id, auth.RoleOwner, ops)
+			if edgeErr != nil || !edge.Applied {
+				failed++
+				reason := edge.Reason
+				if edgeErr != nil {
+					reason = edgeErr.Error()
+				}
+				slog.Warn("coa source push", "router", id, "reason", redactCoAReason(reason, pass, s.radiusSecret), "component", "fleet")
+				continue
+			}
+			slog.Info("coa source applied", "router", id, "hub", s.hubWGAddress(), "note", coaOpsNote(edge.Results), "component", "fleet")
+			continue
+		}
+		if err != nil || !coaOpsApplied(res) {
+			failed++
+			reason := coaOpsReason(res)
+			if err != nil {
+				reason = err.Error()
+			}
+			slog.Warn("coa source push", "router", id, "reason", redactCoAReason(reason, pass, s.radiusSecret), "component", "fleet")
+			continue
+		}
+		slog.Info("coa source applied", "router", id, "hub", s.hubWGAddress(), "note", coaOpsNote(res), "component", "fleet")
+	}
+	if err := rows.Err(); err != nil {
+		slog.Warn("coa source lookup", "error", err, "component", "fleet")
+		return
+	}
+	if n > 0 && failed == 0 {
+		s.coaEnsureEvery = 24 * time.Hour
+	}
+}
+
+func coaOpsApplied(res []HubOpResult) bool {
+	if len(res) == 0 {
+		return false
+	}
+	for _, pr := range res {
+		if !pr.OK {
+			return false
+		}
+	}
+	return true
+}
+
+func coaOpsNote(res []HubOpResult) string {
+	var parts []string
+	for _, pr := range res {
+		if pr.Note == "" || pr.Note == "no matching entries; skipped" {
+			continue
+		}
+		parts = append(parts, pr.Note)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func coaOpsReason(res []HubOpResult) string {
+	for _, pr := range res {
+		if !pr.OK {
+			return fmt.Sprintf("op %d (%s %s) failed: %s", pr.Index, pr.Menu, pr.Action, pr.Error)
+		}
+	}
+	return "router did not apply the coa source"
+}
+
+func adminLoginRejected(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "invalid user name or password")
+}
+
+func redactCoAReason(reason, pass, secret string) string {
+	if pass != "" {
+		reason = strings.ReplaceAll(reason, pass, "[redacted]")
+	}
+	if secret != "" {
+		reason = strings.ReplaceAll(reason, secret, "[redacted]")
+	}
+	return reason
 }
 
 // HardeningPackOpsFor derives HardeningPackFull for one router from its own
@@ -579,8 +714,17 @@ func (s *Service) AutoHardeningPush(ctx context.Context, orgID, routerID uuid.UU
 	}
 	// EN-17: hardening converged → provisioning stage 'hardened'.
 	_, err = s.pool.Exec(ctx, `
-		UPDATE routers SET hardening_pushed_at = NOW(), provision_stage = 'hardened',
-			stage_detail = '', stage_updated_at = NOW(), updated_at = NOW() WHERE id = $1
+		UPDATE routers SET hardening_pushed_at = NOW(),
+			provision_stage = CASE
+				WHEN stage_rank(provision_stage) < stage_rank('hardened') THEN 'hardened'
+				ELSE provision_stage END,
+			stage_detail = CASE
+				WHEN stage_rank(provision_stage) < stage_rank('hardened') THEN ''
+				ELSE stage_detail END,
+			stage_updated_at = CASE
+				WHEN stage_rank(provision_stage) < stage_rank('hardened') THEN NOW()
+				ELSE stage_updated_at END,
+			updated_at = NOW() WHERE id = $1
 	`, routerID)
 	return err
 }
@@ -1229,11 +1373,12 @@ func (s *Service) RebootRSC(ctx context.Context, orgID, routerID uuid.UUID) (str
 }
 
 // DeleteRouter hard-deletes a NAS with no entitlements or payment history.
-func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID uuid.UUID, role auth.Role) error {
+func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID, byUser uuid.UUID, role auth.Role) error {
 	if !auth.CanWriteOrg(role) {
 		return ErrForbidden
 	}
-	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
 		return err
 	}
 	var ents, pays int64
@@ -1244,7 +1389,8 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID uuid.UUID, r
 	`, routerID).Scan(&ents, &pays); err != nil {
 		return err
 	}
-	if !CanHardDeleteRouter(ents, pays) {
+	force := !CanHardDeleteRouter(ents, pays)
+	if force {
 		// Force-cascade: clean dependent records then the router itself.
 		_, _ = s.pool.Exec(ctx, `DELETE FROM enrollment_tokens WHERE router_id = $1`, routerID)
 		_, _ = s.pool.Exec(ctx, `DELETE FROM wg_peers WHERE router_id = $1`, routerID)
@@ -1260,6 +1406,20 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID uuid.UUID, r
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	// Recorded after the delete succeeded; the router row is gone, so the
+	// audit metadata is the only surviving record of what was removed.
+	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: &byUser,
+		Action:      "router.delete",
+		EntityType:  "router",
+		EntityID:    &routerID,
+		Metadata: map[string]any{
+			"name":          r.Name,
+			"portal_slug":   r.PortalSlug,
+			"force_cascade": force,
+		},
+	})
 	return nil
 }
 
@@ -1326,7 +1486,7 @@ type CreateRouterRequest struct {
 }
 
 // CreateRouter creates a router with unique nas_identifier.
-func (s *Service) CreateRouter(ctx context.Context, orgID uuid.UUID, role auth.Role, req CreateRouterRequest) (Router, error) {
+func (s *Service) CreateRouter(ctx context.Context, orgID, byUser uuid.UUID, role auth.Role, req CreateRouterRequest) (Router, error) {
 	if !auth.CanWriteOrg(role) {
 		return Router{}, ErrForbidden
 	}
@@ -1381,6 +1541,20 @@ func (s *Service) CreateRouter(ctx context.Context, orgID uuid.UUID, role auth.R
 		}
 		return Router{}, err
 	}
+	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: &byUser,
+		Action:      "router.create",
+		EntityType:  "router",
+		EntityID:    &id,
+		Metadata: map[string]any{
+			"name":             req.Name,
+			"portal_slug":      req.PortalSlug,
+			"site_id":          req.SiteID,
+			"nas_identifier":   nasID,
+			"enforcement_mode": mode,
+		},
+	})
 	return r, nil
 }
 
@@ -1973,6 +2147,10 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	if s.syslogEnabled && hubAddr != "" {
 		syslogHost = hubAddr
 	}
+	apUplinks, err := s.listAccessPointUplinks(ctx, orgID, routerID)
+	if err != nil {
+		return BootstrapResult{}, err
+	}
 	params := BootstrapParams{
 		NasIdentifier:    r.NasIdentifier,
 		PortalSlug:       r.PortalSlug,
@@ -2009,6 +2187,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		LocalMgmtCIDR:       "192.168.88.0/24",
 		HotspotDNSName:      hsDNS,
 		BridgePorts:         bridgePorts,
+		APUplinks:           apUplinks,
 		MgmtPort:            mgmtPort,
 		WifiEnabled:         opts.WifiEnabled,
 		WifiSSID:            opts.WifiSSID,
@@ -2223,6 +2402,10 @@ func (s *Service) bootstrapSeed(ctx context.Context, orgID, routerID, actor uuid
 	}
 	portalHost := hostFromURL(s.portalHost)
 	apiHost := hostFromURL(s.apiBase)
+	apUplinks, err := s.listAccessPointUplinks(ctx, orgID, routerID)
+	if err != nil {
+		return BootstrapResult{}, err
+	}
 	params := BootstrapParams{
 		NasIdentifier:  r.NasIdentifier,
 		PortalSlug:     r.PortalSlug,
@@ -2239,6 +2422,7 @@ func (s *Service) bootstrapSeed(ctx context.Context, orgID, routerID, actor uuid
 		HSPoolRanges:   opts.HSPoolRanges,
 		HotspotDNSName: hsDNS,
 		BridgePorts:    bridgePorts,
+		APUplinks:      apUplinks,
 		MgmtPort:       mgmtPort,
 		WifiEnabled:    opts.WifiEnabled,
 		WifiSSID:       opts.WifiSSID,
@@ -2550,6 +2734,20 @@ func (s *Service) ResolveRouterBySlug(ctx context.Context, slug string) (Router,
 			&r.HotspotLoginBaseURL, &r.WGPublicKey, &r.WGAllowedIP, &r.Status, &r.LastHandshakeAt,
 			&r.CreatedAt, &r.UpdatedAt, &siteName,
 		)
+	}
+	if errors.Is(err, pgx.ErrNoRows) && slug == LegacyCaptiveSlug {
+		var n int
+		var only string
+		if qerr := s.pool.QueryRow(ctx, `
+			SELECT count(*), COALESCE(min(r.portal_slug), '')
+			FROM routers r
+			WHERE r.status <> 'disabled'
+		`).Scan(&n, &only); qerr != nil {
+			return Router{}, "", qerr
+		}
+		if next, ok := SoleRouterSlug(slug, false, n, only); ok {
+			return s.ResolveRouterBySlug(ctx, next)
+		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Router{}, "", ErrNotFound

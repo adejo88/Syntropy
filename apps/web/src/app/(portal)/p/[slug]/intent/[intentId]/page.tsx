@@ -295,15 +295,16 @@ export default function IntentStatusPage() {
 
   return (
     <PortalChrome
-      title="Connection Status"
-      subtitle="Stay on this page while we activate your high-speed access."
+      title={null}
+      subtitle={null}
+      align="start"
     >
       <div className="space-y-4">
         {/* Error Alert */}
         {error && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-none border border-destructive/30 bg-destructive/5 p-3.5 text-xs font-medium text-destructive shadow-xs"
+            className="flex items-start gap-2.5 rounded-none border border-destructive/20 bg-destructive/10 p-3.5 text-xs font-medium text-destructive"
           >
             <AlertCircle className="size-4 shrink-0 text-destructive mt-0.5" />
             <span>{error}</span>
@@ -311,31 +312,31 @@ export default function IntentStatusPage() {
         )}
 
         {/* 3-Step Visual Progress Stepper */}
-        <div className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
+        <div className="rounded-none border border-border/80 bg-card/60 p-5 sm:p-6 space-y-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Access Activation
           </h3>
 
-          <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-bold uppercase tracking-wider">
+          <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-semibold uppercase tracking-wider">
             {/* Step 1: Payment */}
             <div className="flex flex-col items-center gap-1.5">
               <span
                 className={cn(
-                  "flex size-7 items-center justify-center rounded-none text-xs font-bold transition-all",
+                  "flex size-8 items-center justify-center rounded-none text-xs font-bold transition-all",
                   done || activating
                     ? "bg-emerald-600 text-white"
                     : failed
                       ? "bg-destructive text-white"
-                      : "bg-muted text-foreground animate-pulse",
+                      : "bg-muted/80 text-foreground animate-pulse",
                 )}
               >
                 {done || activating ? (
-                  <Check className="size-4" />
+                  <Check className="size-4 stroke-[2.5]" />
                 ) : (
                   <span>1</span>
                 )}
               </span>
-              <span className={done || activating ? "text-emerald-700" : "text-muted-foreground"}>
+              <span className={done || activating ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-muted-foreground"}>
                 Payment
               </span>
             </div>
@@ -344,18 +345,18 @@ export default function IntentStatusPage() {
             <div className="flex flex-col items-center gap-1.5">
               <span
                 className={cn(
-                  "flex size-7 items-center justify-center rounded-none text-xs font-bold transition-all",
+                  "flex size-8 items-center justify-center rounded-none text-xs font-bold transition-all",
                   sessionReady
                     ? "bg-emerald-600 text-white"
                     : activating || (done && !login)
                       ? "bg-amber-500 text-white"
-                      : "bg-muted text-muted-foreground",
+                      : "bg-muted/60 text-muted-foreground",
                 )}
               >
                 {sessionReady ? (
-                  <Check className="size-4" />
+                  <Check className="size-4 stroke-[2.5]" />
                 ) : activating || (done && !login) ? (
-                  <Loader2 className="size-3.5 animate-spin" />
+                  <Loader2 className="size-4 animate-spin" />
                 ) : (
                   <span>2</span>
                 )}
@@ -363,9 +364,9 @@ export default function IntentStatusPage() {
               <span
                 className={
                   sessionReady
-                    ? "text-emerald-700 font-bold"
+                    ? "text-emerald-600 dark:text-emerald-400 font-semibold"
                     : activating || (done && !login)
-                      ? "text-amber-700 font-bold"
+                      ? "text-amber-600 dark:text-amber-400 font-semibold"
                       : "text-muted-foreground"
                 }
               >
@@ -377,22 +378,22 @@ export default function IntentStatusPage() {
             <div className="flex flex-col items-center gap-1.5">
               <span
                 className={cn(
-                  "flex size-7 items-center justify-center rounded-none text-xs font-bold transition-all",
+                  "flex size-8 items-center justify-center rounded-none text-xs font-bold transition-all",
                   handedOff
-                    ? "bg-emerald-600 text-white shadow-2xs"
+                    ? "bg-emerald-600 text-white"
                     : login
                       ? "bg-amber-500 text-white"
-                      : "bg-muted text-muted-foreground",
+                      : "bg-muted/60 text-muted-foreground",
                 )}
               >
-                {handedOff ? <Check className="size-4" /> : <Wifi className="size-3.5" />}
+                {handedOff ? <Check className="size-4 stroke-[2.5]" /> : <Wifi className="size-4 stroke-[2.25]" />}
               </span>
               <span
                 className={
                   handedOff
-                    ? "text-emerald-700 font-bold"
+                    ? "text-emerald-600 dark:text-emerald-400 font-semibold"
                     : login
-                      ? "text-amber-700 font-bold"
+                      ? "text-amber-600 dark:text-amber-400 font-semibold"
                       : "text-muted-foreground"
                 }
               >
@@ -403,13 +404,13 @@ export default function IntentStatusPage() {
         </div>
 
         {/* Order Details Summary Card */}
-        <div className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-4">
-          <div className="flex items-center justify-between gap-2 border-b border-border pb-3">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">Order Summary</h3>
+        <div className="rounded-none border border-border/80 bg-card/60 p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2 border-b border-border/40 pb-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Order Summary</h3>
             {intent ? (
               <span
                 className={cn(
-                  "rounded-none px-2.5 py-0.5 text-[9px] font-bold uppercase tracking-widest text-white shadow-2xs",
+                  "rounded-none border-0 px-2 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider text-white",
                   done
                     ? "bg-emerald-600"
                     : failed
@@ -448,7 +449,7 @@ export default function IntentStatusPage() {
                   <div className="pt-2">
                     <a
                       href={intent.checkout_url || intent.authorization_url}
-                      className="flex h-11 w-full items-center justify-center gap-2 rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest shadow-xs transition-colors"
+                      className="flex h-12 w-full items-center justify-center gap-2 rounded-none bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold normal-case shadow-none transition-all active:scale-[0.99]"
                     >
                       <span>Complete {providerLabel(intent.provider)} Payment</span>
                       <ExternalLink className="size-3.5" />
@@ -460,7 +461,7 @@ export default function IntentStatusPage() {
 
           {/* Polling feedback */}
           {intent && !done && !login && !failed && (
-            <div className="flex items-center justify-center gap-2 rounded-none bg-muted/60 p-3 text-xs text-muted-foreground">
+            <div className="flex items-center justify-center gap-2 rounded-none border border-border/60 bg-muted/20 p-3 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin text-foreground" />
               <span>Verifying transaction with {providerLabel(intent.provider)}…</span>
             </div>
@@ -471,7 +472,7 @@ export default function IntentStatusPage() {
             <div className="pt-1">
               <button
                 type="button"
-                className="flex h-10 w-full items-center justify-center gap-2 rounded-none border border-border bg-card text-xs font-bold uppercase tracking-wider text-foreground shadow-2xs hover:bg-muted/40 transition-colors"
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-none border border-border/60 bg-card/60 hover:bg-card/90 text-xs font-semibold uppercase tracking-wider text-foreground transition-colors"
                 onClick={() => {
                   setPollingStopped(false);
                   setPollNonce((n) => n + 1);
@@ -488,7 +489,7 @@ export default function IntentStatusPage() {
             <div className="pt-2">
               <Link
                 href={`/p/${params.slug}${typeof window !== "undefined" ? window.location.search : ""}`}
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-none bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold uppercase tracking-widest shadow-xs transition-colors"
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-none bg-primary text-primary-foreground text-sm font-semibold normal-case shadow-none transition-all active:scale-[0.99]"
               >
                 <RefreshCw className="size-4" />
                 <span>Try Again</span>
@@ -512,9 +513,9 @@ export default function IntentStatusPage() {
         {showRecover && (
           <form
             onSubmit={onRecover}
-            className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-3"
+            className="rounded-none border border-border/80 bg-card/60 p-5 sm:p-6 space-y-3.5"
           >
-            <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">
+            <h3 className="text-sm font-semibold uppercase tracking-wider text-foreground">
               Finish connecting
             </h3>
             <p className="text-xs leading-relaxed text-muted-foreground">
@@ -530,7 +531,7 @@ export default function IntentStatusPage() {
               placeholder="08012345678"
               value={recoverPhone}
               onChange={(e) => setRecoverPhone(e.target.value.replace(/\D/g, "").slice(0, 11))}
-              className="h-11 w-full border-0 border-b border-border bg-transparent px-0 font-mono text-base tracking-widest text-foreground placeholder:text-muted-foreground/60 focus:border-foreground focus:outline-none"
+              className="h-12 w-full rounded-none border border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/70 px-3.5 font-mono text-sm tracking-widest text-foreground placeholder:text-muted-foreground/60 outline-none focus:ring-2 focus:ring-primary/20"
             />
             {recoverMsg && (
               <p role="alert" className="text-xs font-medium text-destructive">{recoverMsg}</p>
@@ -538,9 +539,9 @@ export default function IntentStatusPage() {
             <button
               type="submit"
               disabled={recoverBusy}
-              className="flex h-11 w-full items-center justify-center gap-2 rounded-none bg-primary text-xs font-bold uppercase tracking-widest text-primary-foreground disabled:opacity-60"
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-none bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold normal-case text-white disabled:opacity-60 shadow-none transition-all active:scale-[0.99]"
             >
-              {recoverBusy ? <Loader2 className="size-4 animate-spin" /> : <Wifi className="size-4" />}
+              {recoverBusy ? <Loader2 className="size-4 animate-spin" /> : <Wifi className="size-4 stroke-[2.25]" />}
               <span>Connect this phone</span>
             </button>
           </form>

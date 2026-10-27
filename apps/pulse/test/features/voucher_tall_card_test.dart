@@ -29,7 +29,11 @@ void main() {
 
   group('formatTicketMessage', () {
     test('contains pass emojis, plan name, price, code and portal link', () {
-      const voucher = IssuedVoucher(id: 'v1', code: 'B7K49MP2X5', priceKobo: 50000);
+      const voucher = IssuedVoucher(
+        id: 'v1',
+        code: 'B7K49MP2X5',
+        priceKobo: 50000,
+      );
       final msg = formatTicketMessage(
         planName: '1-Day Unlimited',
         voucher: voucher,
@@ -47,41 +51,51 @@ void main() {
   });
 
   group('VoucherTallCard Widget', () {
-    testWidgets('renders plan name, formatted price, grouped code, and QR painter', (tester) async {
-      const voucher = IssuedVoucher(id: 'v1', code: 'B7K49MP2X5', priceKobo: 50000);
-      var copied = false;
+    testWidgets(
+      'renders plan name, formatted price, grouped code, and QR painter',
+      (tester) async {
+        const voucher = IssuedVoucher(
+          id: 'v1',
+          code: 'B7K49MP2X5',
+          priceKobo: 50000,
+        );
+        var copied = false;
 
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: VoucherTallCard(
-                voucher: voucher,
-                planName: '1-Day Unlimited',
-                durationSec: 86400,
-                onCopy: () => copied = true,
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: VoucherTallCard(
+                  voucher: voucher,
+                  planName: '1-Day Unlimited',
+                  durationSec: 86400,
+                  onCopy: () => copied = true,
+                ),
               ),
             ),
           ),
-        ),
-      );
+        );
 
-      expect(find.text('SYNTROPY'), findsOneWidget);
-      expect(find.text('SECURE PASS'), findsOneWidget);
-      expect(find.text('1-DAY UNLIMITED'), findsOneWidget);
-      expect(find.text('₦500'), findsOneWidget);
-      expect(find.text('B7K49-MP2X5'), findsOneWidget);
-      expect(find.text('SCAN TO AUTO-CONNECT'), findsOneWidget);
-      expect(find.byType(CustomPaint), findsWidgets);
+        expect(find.text('SYNTROPY'), findsOneWidget);
+        expect(find.text('SECURE PASS'), findsNothing);
+        expect(find.text('1-DAY UNLIMITED'), findsOneWidget);
+        expect(find.text('₦500'), findsOneWidget);
+        expect(find.text('B7K49-MP2X5'), findsOneWidget);
+        expect(find.text('SCAN TO AUTO-CONNECT'), findsOneWidget);
+        expect(find.byType(CustomPaint), findsWidgets);
+        expect(find.byIcon(Icons.copy), findsNothing);
 
-      // Verify copy callback triggers
-      await tester.tap(find.byIcon(Icons.copy));
-      expect(copied, isTrue);
-    });
+        // Verify tapping centered voucher code box triggers copy callback
+        await tester.tap(find.text('B7K49-MP2X5'));
+        expect(copied, isTrue);
+      },
+    );
   });
 
   group('VoucherIssuedPage with Single Voucher', () {
-    testWidgets('displays VoucherTallCard and Send to Phone Number button', (tester) async {
+    testWidgets('displays VoucherTallCard and Send to Phone Number button', (
+      tester,
+    ) async {
       const issue = VoucherIssue(
         batchId: 'b1',
         planName: '1-Day Pass',
@@ -118,6 +132,9 @@ void main() {
 
       final shareBtn = find.text('Share Card Image');
       expect(shareBtn, findsOneWidget);
+      expect(find.text('WhatsApp'), findsOneWidget);
+      expect(find.text('Share or save'), findsOneWidget);
+      expect(find.text('Print'), findsNothing);
 
       // Tap Send to Phone Number to open bottom sheet
       await tester.tap(sendBtn);

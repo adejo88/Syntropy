@@ -11,9 +11,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/accounting"
 	"github.com/salanium/syntropy/services/api/internal/acctsync"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/comms"
 	"github.com/salanium/syntropy/services/api/internal/compensation"
+	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/grace"
 	"github.com/salanium/syntropy/services/api/internal/payments"
@@ -54,6 +57,11 @@ type Runner struct {
 	lastRemind     time.Time
 	renewEvery     time.Duration
 	lastRenew      time.Time
+	auditEvery     time.Duration
+	lastAudit      time.Time
+	archiveEvery   time.Duration
+	lastArchive    time.Time
+	lastFinance    time.Time
 	// drainPerTick bounds how many outbox events are drained back-to-back
 	// within one ticker interval so bursts (e.g. a 200-event CoA sweep) do not
 	// sit at 30 events/min behind head-of-line blocking.
@@ -74,6 +82,8 @@ func NewRunner(pool *pgxpool.Pool, prov *radiuswriter.Provisioner, hub *fleet.Hu
 		ghostEvery:     time.Hour,
 		remindEvery:    5 * time.Minute,
 		renewEvery:     5 * time.Minute,
+		auditEvery:     6 * time.Hour,
+		archiveEvery:   24 * time.Hour,
 		drainPerTick:   50,
 	}
 }
@@ -171,6 +181,9 @@ func (r *Runner) Run(ctx context.Context) {
 				} else if n > 0 {
 					slog.Info("ghost acct purge", "purged", n, "component", "worker")
 				}
+				if err := customeraccounts.Cleanup(ctx, r.pool); err != nil {
+					slog.Error("customer session cleanup", "error", err, "component", "worker")
+				}
 				r.lastGhost = time.Now()
 			}
 			// Retention loops (HP-21/23): expiry reminders + wallet auto-renew.
@@ -190,8 +203,24 @@ func (r *Runner) Run(ctx context.Context) {
 				}
 				r.lastRenew = time.Now()
 			}
-			// Allowance re-injection: heartbeat loss > 30 min extends active
-			// vouchers by outage duration + 15 min buffer (billing integrity).
+			if r.lastFinance.IsZero() || time.Since(r.lastFinance) >= time.Minute {
+				finance := accounting.NewService(r.pool)
+				if _, err := finance.Recognize(ctx); err != nil {
+					slog.Error("financial recognition failed", "error", err)
+				}
+				if r.pay != nil {
+					if _, err := r.pay.RecoverPending(ctx, 30); err != nil {
+						slog.Error("payment recovery failed", "error", err)
+					}
+					if _, err := r.pay.ProcessAdjustments(ctx, 30); err != nil {
+						slog.Error("financial adjustment processing failed", "error", err)
+					}
+				}
+				r.lastFinance = time.Now()
+			}
+
+			// Allowance re-injection: heartbeat loss credits each entitlement
+			// for the paid time that overlapped the outage.
 			if r.comp != nil && (r.lastComp.IsZero() || time.Since(r.lastComp) >= r.compEvery) {
 				if err := r.comp.Sweep(ctx); err != nil {
 					slog.Error("compensation sweep", "error", err, "component", "worker")
@@ -229,8 +258,75 @@ func (r *Runner) Run(ctx context.Context) {
 				}
 				r.lastPrivacy = time.Now()
 			}
+			// Audit integrity (000047): verify the hash chain on a schedule —
+			// the verification row doubles as proof the control operates —
+			// and keep the hot window to ~90 days.
+			if r.lastAudit.IsZero() || time.Since(r.lastAudit) >= r.auditEvery {
+				r.verifyAuditChain(ctx)
+				r.lastAudit = time.Now()
+			}
+			if r.lastArchive.IsZero() || time.Since(r.lastArchive) >= r.archiveEvery {
+				if n, err := auditlog.ArchiveCold(ctx, r.pool, 90); err != nil {
+					slog.Error("audit archive", "error", err, "component", "worker")
+				} else if n > 0 {
+					slog.Info("audit archive", "archived", n, "component", "worker")
+				}
+				r.lastArchive = time.Now()
+			}
 		}
 	}
+}
+
+// verifyAuditChain walks the full audit hash chain and records the outcome.
+// A broken chain is the loudest signal this system can produce: history was
+// altered after the fact (PCI DSS 10.3 / NIST AU-9).
+func (r *Runner) verifyAuditChain(ctx context.Context) {
+	rep, err := auditlog.VerifyChain(ctx, r.pool)
+	if err != nil {
+		slog.Error("audit chain verify failed to run", "error", err, "component", "worker")
+		return
+	}
+	outcome, reason := auditlog.OutcomeSuccess, ""
+	if rep.Broken > 0 {
+		outcome, reason = auditlog.OutcomeFailure, "AUDIT_CHAIN_BROKEN"
+		slog.Error("AUDIT CHAIN BROKEN — audit history tampered or corrupted",
+			"broken", rep.Broken, "total", rep.Total,
+			"first_broken_id", rep.FirstBrokenID, "component", "worker")
+	}
+	auditlog.RecordStandalone(ctx, r.pool, auditlog.Event{
+		ActorType:  auditlog.ActorSystem,
+		Action:     "audit.chain_verify",
+		EntityType: "audit",
+		Outcome:    outcome,
+		Reason:     reason,
+		Metadata: map[string]any{
+			"total":           rep.Total,
+			"broken":          rep.Broken,
+			"first_broken_id": rep.FirstBrokenID,
+		},
+	})
+}
+
+// auditDeadLetter records an outbox event that will never be retried. A dead
+// letter is an invisible operational failure — a refund not sent, a session
+// not revoked — so it belongs in the audit trail, not just the logs.
+func (r *Runner) auditDeadLetter(ctx context.Context, orgID, id uuid.UUID, eventType, lastError string) {
+	if len(lastError) > 300 {
+		lastError = lastError[:300]
+	}
+	auditlog.RecordStandalone(ctx, r.pool, auditlog.Event{
+		OrgID:      &orgID,
+		ActorType:  auditlog.ActorSystem,
+		Action:     "outbox.dead_letter",
+		EntityType: "outbox",
+		EntityID:   &id,
+		Outcome:    auditlog.OutcomeFailure,
+		Reason:     "OUTBOX_DEAD",
+		Metadata: map[string]any{
+			"event_type": eventType,
+			"last_error": lastError,
+		},
+	})
 }
 
 // claimOnce claims and processes at most one event. Returns claimed=false when
@@ -243,10 +339,22 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 		WHERE status = 'processing' AND COALESCE(updated_at, created_at) < NOW() - interval '2 minutes'
 		  AND attempts < 25
 	`)
-	_, _ = r.pool.Exec(ctx, `
+	deadRows, err := r.pool.Query(ctx, `
 		UPDATE outbox SET status = 'dead', last_error = 'max attempts exceeded', updated_at = NOW()
 		WHERE status IN ('pending', 'processing') AND attempts >= 25
+		RETURNING id, org_id, event_type
 	`)
+	if err == nil {
+		for deadRows.Next() {
+			var deadID, deadOrg uuid.UUID
+			var deadEvent string
+			if err := deadRows.Scan(&deadID, &deadOrg, &deadEvent); err != nil {
+				break
+			}
+			r.auditDeadLetter(ctx, deadOrg, deadID, deadEvent, "max attempts exceeded")
+		}
+		deadRows.Close()
+	}
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -364,11 +472,6 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 		processErr = r.pay.FulfillPaidHint(ctx, orgID, hint)
-		if errors.Is(processErr, payments.ErrNotPaid) {
-			// Provider says not paid — do not retry forever.
-			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'not_paid' WHERE id = $1`, id)
-			return true, nil
-		}
 		if errors.Is(processErr, payments.ErrConflict) {
 			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'terminal' WHERE id = $1`, id)
 			return true, nil
@@ -379,16 +482,17 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 	}
 
 	if processErr != nil {
-		if attempts >= 3 {
+		if attempts >= 24 {
 			_, _ = r.pool.Exec(ctx, `
 				UPDATE outbox SET status = 'dead', last_error = $2, processed_at = NOW()
 				WHERE id = $1 AND status = 'processing'
 			`, id, "max_retries_exceeded: "+processErr.Error())
+			r.auditDeadLetter(ctx, orgID, id, eventType, "max_retries_exceeded: "+processErr.Error())
 			slog.Warn("outbox event permanently failed after retries", "id", id, "type", eventType, "attempts", attempts, "error", processErr)
 			return true, nil
 		}
 		_, _ = r.pool.Exec(ctx, `
-			UPDATE outbox SET status = 'pending', last_error = $2, next_attempt_at = NOW() + interval '10 seconds'
+			UPDATE outbox SET status = 'pending', last_error = $2, next_attempt_at = NOW() + LEAST(3600,10 * power(2,LEAST(attempts,9))) * interval '1 second'
 			WHERE id = $1 AND status = 'processing'
 		`, id, processErr.Error())
 		return true, processErr
@@ -419,7 +523,7 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 		routerWG        *string
 	)
 	err = r.pool.QueryRow(ctx, `
-		SELECT COALESCE(sb.radius_username,''), COALESCE(sb.nas_identifier, r.nas_identifier, ''),
+		SELECT COALESCE(NULLIF(sb.radius_username, ''), NULLIF(e.radius_username, ''), ''), COALESCE(sb.nas_identifier, r.nas_identifier, ''),
 		       sb.acct_session_id, sb.wg_coa_target_ip::text, r.wg_allowed_ip::text
 		FROM entitlements e
 		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
@@ -454,6 +558,7 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 		sess = *acct
 	}
 	secret := r.packetSecret(ctx)
+	sessionOpen := false
 	if action != "upgrade" {
 		// Keep radcheck on time expiry so Expiration/Session-Timeout still
 		// reject reconnects without a "user vanished" race. Wipe only on
@@ -488,6 +593,14 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 				outboxID)
 			return nil
 		}
+		sessionOpen = true
+	} else if username != "" && !sessionStillOpen(ctx, r, username) {
+		// An upgrade for a session that already stopped has nothing to change.
+		// Retrying it used to sit on a silent NAS until the outbox lag tripped /readyz.
+		_, _ = r.pool.Exec(ctx,
+			`UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'session already closed' WHERE id = $1`,
+			outboxID)
+		return nil
 	}
 	if r.hub != nil && target != "" && username != "" {
 		attrs := map[string]string{}
@@ -507,13 +620,13 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 		// DISCONNECT gets no ACK and the fleet push plane is available, remove
 		// the hotspot session via the guarded ROS op instead — same outcome,
 		// proven channel.
-		if err != nil && action == "disconnect" && r.fleet != nil && target != "" && username != "" {
+		if err != nil && (action == "disconnect" || action == "upgrade") && r.fleet != nil && target != "" && username != "" {
 			fbOut, _ := r.fleet.HotspotDisconnectByBinding(ctx, entID)
 			if fbOut.Applied {
-				slog.Info("disconnect applied via ros fallback", "target", target, "user", username, "component", "worker")
+				slog.Info("session reset via ros fallback", "target", target, "user", username, "action", action, "component", "worker")
 				return nil
 			}
-			slog.Warn("disconnect ros fallback did not apply", "reason", fbOut.Reason, "component", "worker")
+			slog.Warn("session reset ros fallback did not apply", "reason", fbOut.Reason, "action", action, "component", "worker")
 		}
 		if err != nil {
 			if action == "upgrade" && upgradeNAKDone(resp.Code) {
@@ -531,7 +644,11 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 				WHERE username = $1 AND acctstoptime IS NULL
 				  AND ($2 = '' OR acctsessionid = $2)
 			`, username, sess)
+			sessionOpen = false
 		}
+	}
+	if sessionOpen {
+		return errors.New("hotspot session still open")
 	}
 	_ = outboxID
 	return nil
@@ -541,6 +658,14 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 // The extended Expiration is already in SQL; retrying cannot recreate the session.
 func upgradeNAKDone(code string) bool {
 	return code == "CoA-NAK"
+}
+
+func sessionStillOpen(ctx context.Context, r *Runner, username string) bool {
+	var open int
+	_ = r.pool.QueryRow(ctx,
+		`SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`,
+		username).Scan(&open)
+	return open > 0
 }
 
 func (r *Runner) packetSecret(ctx context.Context) string {
@@ -586,6 +711,14 @@ func (r *Runner) sweepExpiredEntitlements(ctx context.Context) (int, error) {
 		_, _ = r.pool.Exec(ctx, `
 			UPDATE entitlements SET status = 'expired', updated_at = NOW() WHERE id = $1
 		`, entID)
+		auditlog.RecordStandalone(ctx, r.pool, auditlog.Event{
+			OrgID:      &orgID,
+			ActorType:  auditlog.ActorSystem,
+			Action:     "sweep.entitlement_hard_stop",
+			EntityType: "entitlement",
+			EntityID:   &entID,
+			Metadata:   map[string]any{"reason": "time_expired"},
+		})
 		n++
 	}
 	return n, rows.Err()

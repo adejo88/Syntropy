@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/onboard"
 )
@@ -195,18 +196,16 @@ func CompleteSetup(ctx context.Context, pool *pgxpool.Pool, rawToken, password s
 		return err
 	}
 
-	// org_id is NOT NULL on audit_logs; the platform admin's own back-office
-	// org is the natural scope for platform actions.
-	var orgID uuid.UUID
-	_ = pool.QueryRow(ctx, `
-		SELECT org_id FROM org_members WHERE user_id = $1 AND status = 'active'
-		ORDER BY COALESCE(joined_at, created_at) DESC LIMIT 1
-	`, userID).Scan(&orgID)
-
-	_, _ = pool.Exec(ctx, `
-		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
-		VALUES ($1, $2, 'user', 'platform_admin.setup', 'user', $2, '{"via":"setup_token"}'::jsonb)
-	`, orgID, userID)
+	// org_id is nullable since 000046: platform actions are platform-scope
+	// (org NULL) rather than bucketed into whichever org the admin happens
+	// to belong to.
+	auditlog.RecordStandalone(ctx, pool, auditlog.Event{
+		ActorUserID: &userID,
+		Action:      "platform_admin.setup",
+		EntityType:  "user",
+		EntityID:    &userID,
+		Metadata:    map[string]any{"via": "setup_token"},
+	})
 	return nil
 }
 

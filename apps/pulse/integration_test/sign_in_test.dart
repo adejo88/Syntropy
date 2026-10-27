@@ -9,7 +9,7 @@ void main() {
     const origin = String.fromEnvironment('API_ORIGIN');
     if (origin.isEmpty) return;
     await bootstrap(flavor: 'staging');
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('Sign in'), findsOneWidget);
   });
 }

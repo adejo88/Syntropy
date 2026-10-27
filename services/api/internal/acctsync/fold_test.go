@@ -33,6 +33,9 @@ func TestShouldPushTimeout(t *testing.T) {
 	if _, ok := ShouldPushTimeout(60, 60); ok {
 		t.Fatal("already equal")
 	}
+	if _, ok := ShouldPushTimeout(120, 60); ok {
+		t.Fatal("one sync of drift must not enqueue another CoA")
+	}
 	if _, ok := ShouldPushTimeout(30, 60); ok {
 		t.Fatal("stored shorter than remaining")
 	}

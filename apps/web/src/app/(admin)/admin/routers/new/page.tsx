@@ -271,7 +271,6 @@ function WizardInner() {
     : 0;
   const online = Boolean(status?.online);
   const canFinish = online || Boolean(router?.allow_offline_config);
-  const applied = Boolean(router?.setup_completed_at) || (router?.last_apply_report?.length ?? 0) > 0;
 
   const goFinish = () => {
     if (!canFinish) {

@@ -265,7 +265,7 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 	fmt.Fprintf(&b, "/ip route add dst-address=$%s gateway=wg-syntropy distance=1 comment=syntropy-mgmt-route\n\n", seedVarSubnet)
 
 	// 4-8. Structural configure body — same emitters as the keyed bootstrap.
-	_, hsGWIP := splitCIDR(hsGW)
+	hsNet, hsGWIP := splitCIDR(hsGW)
 	writeStep(&b, "[5/9] Setting up Hotspot bridge ("+bridge+"), gateway IP ("+hsGW+"), and DHCP pool")
 	writeHotspotBridgeAndDHCP(&b, bridge, hsGW, hsPool)
 	capportHost := portalFQDN
@@ -279,14 +279,8 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 		fmt.Fprintf(&b, "/ip dns static add name=%s address=%s comment=syntropy-hotspot-dns\n\n", escapeRSC(dnsName), hsGWIP)
 	}
 	writeStep(&b, "[6/9] Attaching customer LAN & AP uplink ports")
-	b.WriteString(":do { /interface bridge port remove [find comment=syntropy-lan-port] } on-error={}\n")
-	b.WriteString(":do { /interface bridge port remove [find comment=syntropy-hs-port] } on-error={}\n")
-	for _, ifc := range safePorts {
-		fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=%s comment=syntropy-hs-port hw=yes } on-error={\n", bridge, ifc)
-		fmt.Fprintf(&b, "  :do { /interface bridge port add bridge=%s interface=%s comment=syntropy-hs-port } on-error={}\n", bridge, ifc)
-		b.WriteString("}\n")
-	}
-	b.WriteString("\n")
+	writeCustomerBridgePorts(&b, safePorts, p.APUplinks)
+	writeBridgeVLANTable(&b, safePorts, p.APUplinks)
 	writeStep(&b, "Configuring management OOB (192.168.88.0/24)")
 	writeMgmtOOB(&b, mgmtPort)
 
@@ -298,6 +292,8 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 	b.WriteString(":do { /radius remove [find comment~\"syntropy\"] } on-error={}\n")
 	fmt.Fprintf(&b, "/radius add service=hotspot,ppp address=$%s secret=$%s authentication-port=$%s accounting-port=$%s timeout=3s comment=syntropy-radius\n",
 		seedVarRadHost, seedVarRadSecret, seedVarRadAuth, seedVarRadAcct)
+	fmt.Fprintf(&b, "/radius add service=login address=$%s secret=$%s timeout=1s comment=syntropy-coa-source\n",
+		seedVarHubCoa, seedVarRadSecret)
 	b.WriteString("/radius incoming set accept=yes port=3799\n\n")
 
 	// Hotspot profile + server (mac-auth applied only when issued).
@@ -309,8 +305,8 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 	fmt.Fprintf(&b, "    http-cookie-lifetime=1d html-directory=hotspot hotspot-address=%s dns-name=%s\n", hsGWIP, escapeRSC(dnsName))
 	fmt.Fprintf(&b, ":if ([:len $%s] > 0) do={ :do { /ip hotspot profile set [find name=syntropy-profile] mac-auth-password=$%s } on-error={ :log warning \"SYNTROPY: mac-auth password apply failed\" } }\n", seedVarMacAuth, seedVarMacAuth)
 	b.WriteString(":do { /ip hotspot remove [find name=hs-syntropy] } on-error={}\n")
-	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m\n", bridge)
-	WriteSingleDeviceEnforcement(&b, bridge, p.AntiSharing)
+	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m\n", GuestVLANName)
+	WriteSingleDeviceEnforcement(&b, GuestVLANName, p.AntiSharing)
 	for n := 1; n <= 10; n++ {
 		fmt.Fprintf(&b, ":do { /ip hotspot user profile add name=syntropy-%ddev shared-users=%d transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}\n", n, n)
 	}
@@ -327,6 +323,10 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 	b.WriteString(":do { /ip hotspot walled-garden remove [find comment~\"monnify\"] } on-error={}\n")
 	b.WriteString(":do { /ip hotspot walled-garden remove [find comment~\"opay\"] } on-error={}\n")
 	b.WriteString(":do { /ip hotspot walled-garden ip remove [find comment~\"syntropy\"] } on-error={}\n")
+	b.WriteString(":do { /ip hotspot walled-garden ip remove [find comment~\"paystack\"] } on-error={}\n")
+	b.WriteString(":do { /ip hotspot walled-garden ip remove [find comment~\"monnify\"] } on-error={}\n")
+	b.WriteString(":do { /ip hotspot walled-garden ip remove [find comment~\"opay\"] } on-error={}\n")
+	b.WriteString(":do { /ip hotspot walled-garden ip remove [find comment~\"extra-allow\"] } on-error={}\n")
 	for _, entry := range CanonicalWalledGarden(p.PortalHost, p.APIHost) {
 		writeWalledGardenEntry(&b, entry.Host, entry.Comment)
 	}
@@ -334,7 +334,7 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 		writeWalledGardenEntry(&b, extra, "extra-allow")
 	}
 	b.WriteString("\n")
-	writeBaseFirewall(&b, firewallArgs{wan: wan, localMgmt: "192.168.88.0/24", bridge: bridge, wgPort: wgPort, hubAddr: "$" + seedVarHubCoa, hotspotLayout: true})
+	writeBaseFirewall(&b, firewallArgs{wan: wan, localMgmt: "192.168.88.0/24", bridge: GuestVLANName, guestNet: hsNet, wgPort: wgPort, hubAddr: "$" + seedVarHubCoa, hotspotLayout: true})
 	b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall nat add chain=srcnat action=masquerade out-interface=%s comment=syntropy-nat`, wan)))
 	b.WriteString(fwAdd(`/ip firewall nat add chain=srcnat action=masquerade out-interface=wg-syntropy comment=syntropy-nat-wg`))
 	b.WriteString("\n")
@@ -367,7 +367,9 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 		writeOnboardWifi(&b, bridge, wifiIface, guestSSID, wifiCountry)
 	}
 
-	// Identity + factory-admin posture (global-aware) + rollback disarm.
+	// VLAN filtering, then identity. The address-move rollback stays armed until
+	// filtering is actually on.
+	writeVLANFiltering(&b)
 	fmt.Fprintf(&b, "/system identity set name=\"%s\"\n", nasEsc)
 	seedAdminPosture(&b, mgmtPort)
 	b.WriteString(":do { /system scheduler remove [find name=syntropy-rollback] } on-error={}\n")

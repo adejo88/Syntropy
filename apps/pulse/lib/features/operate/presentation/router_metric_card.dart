@@ -79,7 +79,7 @@ class _RouterMetricCardState extends ConsumerState<RouterMetricCard> {
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
                   color: (online ? colors.mint : colors.danger).withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.zero,
                 ),
                 child: Icon(
                   Icons.router,
@@ -212,8 +212,8 @@ class _RouterMetricCardState extends ConsumerState<RouterMetricCard> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: colors.voidBlack.withValues(alpha: 0.35),
-                borderRadius: BorderRadius.circular(10),
+                color: colors.surfaceHighlight,
+                borderRadius: BorderRadius.zero,
                 border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.4)),
               ),
               child: Row(
@@ -304,7 +304,7 @@ class _RouterMetricCardState extends ConsumerState<RouterMetricCard> {
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
                 color: colors.danger.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.zero,
                 border: Border.all(color: colors.danger.withValues(alpha: 0.2)),
               ),
               child: Row(
@@ -368,7 +368,7 @@ class _StatusBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: badgeColor.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: badgeColor.withValues(alpha: 0.3)),
       ),
       child: Row(
@@ -447,7 +447,7 @@ class _CpuRing extends StatelessWidget {
                   fontFamily: 'monospace',
                   fontSize: 22,
                   fontWeight: FontWeight.w800,
-                  color: online ? Colors.white : colors.silver,
+                  color: online ? colors.foreground : colors.silver,
                 ),
               ),
               const SizedBox(height: 2),
@@ -537,7 +537,7 @@ class _MiniStatTile extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
       decoration: BoxDecoration(
         color: colors.surfaceHighlight.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.3)),
       ),
       child: Column(

@@ -32,15 +32,18 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
     super.dispose();
   }
 
-  void _confirmVoid(BuildContext context, ExpenseRecord expense) {
+  Future<void> _confirmVoid(BuildContext context, ExpenseRecord expense) async {
+    final reasonController = TextEditingController();
+    final reasonForm = GlobalKey<FormState>();
     final l10n = AppLocalizations.of(context)!;
     final colors = pulseColorsOf(context);
 
-    showModalBottomSheet<void>(
+    await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: colors.surfaceCard,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        borderRadius: BorderRadius.zero,
       ),
       builder: (sheetContext) {
         return SafeArea(
@@ -71,9 +74,17 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  'Are you sure you want to void "${expense.title}" (-${formatNaira(expense.amountKobo)})? This will exclude it from P&L financial calculations.',
+                  'Reverse "${expense.title}" (${formatNaira(expense.amountKobo)})? The original remains in the journal and a correction is posted today.',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.mutedForeground),
                 ),
+                const SizedBox(height: 12),
+                Form(key: reasonForm, child: TextFormField(
+                  key: const Key('expense_reversal_reason'),
+                  controller: reasonController,
+                  decoration: const InputDecoration(labelText: 'Reason for reversal'),
+                  maxLength: 1000,
+                  validator: (value) => value == null || value.trim().length < 5 ? 'Enter a reason (at least 5 characters)' : null,
+                )),
                 const SizedBox(height: 20),
                 Row(
                   children: [
@@ -88,18 +99,20 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                       child: ElevatedButton(
                         style: ElevatedButton.styleFrom(
                           backgroundColor: colors.danger,
-                          foregroundColor: Colors.white,
+                          foregroundColor: colors.voidBlack,
                         ),
                         onPressed: () async {
+                          if (!reasonForm.currentState!.validate()) return;
+                          final reason = reasonController.text.trim();
                           Navigator.of(sheetContext).pop();
                           await HapticFeedback.heavyImpact();
                           try {
-                            await ref.read(operateRepositoryProvider).voidExpense(expense.id);
+                            await ref.read(operateRepositoryProvider).voidExpense(expense.id, reason: reason);
                             ref.invalidate(expensesProvider);
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
-                                  content: const Text('Expense voided successfully'),
+                                  content: Text('Expense voided successfully', style: TextStyle(color: colors.voidBlack)),
                                   backgroundColor: colors.danger,
                                 ),
                               );
@@ -108,7 +121,10 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
-                                  content: Text(e is ApiFailure ? e.message : 'Could not void expense'),
+                                  content: Text(
+                                    e is ApiFailure ? e.message : 'Could not void expense',
+                                    style: TextStyle(color: colors.voidBlack),
+                                  ),
                                   backgroundColor: colors.danger,
                                 ),
                               );
@@ -126,6 +142,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
         );
       },
     );
+    reasonController.dispose();
   }
 
   void _showExpenseDetails(BuildContext context, ExpenseRecord expense, bool canOperate) {
@@ -137,7 +154,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
       isScrollControlled: true,
       backgroundColor: colors.surfaceCard,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        borderRadius: BorderRadius.zero,
       ),
       builder: (sheetContext) {
         return SafeArea(
@@ -153,7 +170,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                     height: 4,
                     decoration: BoxDecoration(
                       color: colors.borderSubtle,
-                      borderRadius: BorderRadius.circular(2),
+                      borderRadius: BorderRadius.zero,
                     ),
                   ),
                 ),
@@ -164,7 +181,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
                         color: category.accentColor.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.zero,
                       ),
                       child: Icon(category.icon, color: category.accentColor, size: 24),
                     ),
@@ -200,7 +217,19 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
 
                 _DetailRow(label: 'Amount', value: formatNaira(expense.amountKobo), valueColor: colors.danger, isBold: true),
                 const SizedBox(height: 10),
+                if (!expense.voided && expense.paidKobo > 0) ...[
+                  _DetailRow(label: 'Paid out', value: formatNaira(expense.paidKobo), valueColor: colors.mint),
+                  const SizedBox(height: 10),
+                ],
+                if (!expense.voided && expense.payableKobo > 0) ...[
+                  _DetailRow(label: 'Still payable', value: formatNaira(expense.payableKobo), valueColor: colors.warning),
+                  const SizedBox(height: 10),
+                ],
                 _DetailRow(label: 'Transaction Date', value: expense.expenseDate),
+                if (expense.evidenceReference.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  _DetailRow(label: 'Evidence', value: expense.evidenceReference),
+                ],
                 if (expense.notes != null && expense.notes!.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   _DetailRow(label: 'Notes / Reference', value: expense.notes!),
@@ -213,7 +242,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                   ),
                 ],
 
-                if (canOperate) ...[
+                if (canOperate && expense.voidedAt == null) ...[
                   const SizedBox(height: 24),
                   SizedBox(
                     width: double.infinity,
@@ -222,7 +251,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                         foregroundColor: colors.danger,
                         side: BorderSide(color: colors.danger.withValues(alpha: 0.5)),
                         padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
                       ),
                       onPressed: () {
                         Navigator.of(sheetContext).pop();
@@ -249,7 +278,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
     final canOperate = auth is AuthReady && auth.operate;
 
     final expensesAsync = ref.watch(filteredExpensesProvider);
-    final totalKobo = ref.watch(totalExpensesKoboProvider);
+    final totals = ref.watch(expenseTotalsProvider);
     final selectedCategory = ref.watch(expenseFilterCategoryProvider);
 
     return Scaffold(
@@ -283,7 +312,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
               key: const Key('log_expense_fab'),
               onPressed: () => context.push('/expenses/create'),
               backgroundColor: colors.danger,
-              foregroundColor: Colors.white,
+              foregroundColor: colors.voidBlack,
               icon: const Icon(Icons.add),
               label: Text(
                 l10n.logExpense.toUpperCase(),
@@ -309,7 +338,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                   filled: true,
                   fillColor: colors.surfaceCard,
                   border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.zero,
                     borderSide: BorderSide(color: colors.borderSubtle),
                   ),
                 ),
@@ -330,7 +359,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        'TOTAL RECORDED OPEX',
+                        'ACCRUED OPEX',
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                               letterSpacing: 1.2,
                               fontWeight: FontWeight.w700,
@@ -341,7 +370,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
                           color: colors.danger.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: BorderRadius.zero,
                           border: Border.all(color: colors.danger.withValues(alpha: 0.3)),
                         ),
                         child: Row(
@@ -363,7 +392,7 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    formatNaira(totalKobo),
+                    formatNaira(totals.accruedKobo),
                     key: const Key('total_expenses_text'),
                     style: Theme.of(context).textTheme.displaySmall?.copyWith(
                           color: colors.danger,
@@ -372,12 +401,51 @@ class _ExpensesPageState extends ConsumerState<ExpensesPage> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Operational costs deducted from gross revenue for net P&L.',
+                    'Expenses recognised when incurred, whether or not the cash has left the till.',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: colors.silver,
                           fontSize: 12,
                         ),
                   ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _OpexFigure(
+                          label: 'Paid out',
+                          value: formatNaira(totals.paidKobo),
+                          valueColor: colors.mint,
+                        ),
+                      ),
+                      Container(width: 1, height: 34, color: colors.borderSubtle),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: _OpexFigure(
+                          label: 'Still payable',
+                          value: formatNaira(totals.payableKobo),
+                          valueColor: colors.warning,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (totals.truncated) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Icon(Icons.info_outline, size: 13, color: colors.silver),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Totals cover the ${totals.count} most recent entries only. Use Finance for the period figure.',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                  color: colors.silver,
+                                  fontSize: 11,
+                                ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -490,7 +558,7 @@ class _ExpenseTile extends StatelessWidget {
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: cat.accentColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.zero,
               border: Border.all(color: cat.accentColor.withValues(alpha: 0.2)),
             ),
             child: Icon(cat.icon, size: 20, color: cat.accentColor),
@@ -547,12 +615,29 @@ class _ExpenseTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                '-${formatNaira(expense.amountKobo)}',
+                expense.voided ? formatNaira(expense.amountKobo) : '-${formatNaira(expense.amountKobo)}',
                 style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      color: colors.danger,
+                      color: expense.voided ? colors.silver : colors.danger,
                       fontWeight: FontWeight.bold,
                       fontSize: 14,
+                      decoration: expense.voided ? TextDecoration.lineThrough : null,
                     ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                _settlementLabel(expense),
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6,
+                  color: expense.voided
+                      ? colors.silver
+                      : expense.fullyPaid
+                          ? colors.mint
+                          : expense.paidKobo > 0
+                              ? colors.warning
+                              : colors.silver,
+                ),
               ),
               const SizedBox(height: 2),
               Icon(Icons.chevron_right, size: 16, color: colors.silver),
@@ -560,6 +645,46 @@ class _ExpenseTile extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+
+  static String _settlementLabel(ExpenseRecord expense) {
+    if (expense.voided) return 'VOIDED';
+    if (expense.fullyPaid) return 'PAID';
+    return expense.paidKobo > 0 ? 'PART-PAID' : 'UNPAID';
+  }
+}
+
+class _OpexFigure extends StatelessWidget {
+  const _OpexFigure({required this.label, required this.value, required this.valueColor});
+
+  final String label;
+  final String value;
+  final Color valueColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = pulseColorsOf(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label.toUpperCase(),
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                letterSpacing: 0.8,
+                fontWeight: FontWeight.w700,
+                color: colors.silver,
+              ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          value,
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: valueColor,
+              ),
+        ),
+      ],
     );
   }
 }

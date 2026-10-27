@@ -15,7 +15,7 @@ info:
     **Money (Ledger):** all amounts are integer **kobo** (int64). Never send naira decimals.
 
     **Auth:** Bearer JWT for members and agents. Gate/portal routes are public + rate-limited;
-    org is resolved from `router_slug` server-side. Webhooks use path tokens + signatures.
+    org is resolved from `router_slug` server-side. Customer-owned resources require the customer session cookie. Cookie-authenticated portal mutations require Origin and X-Customer-CSRF. Webhooks use path tokens + signatures.
 
     **Phases:** Phase 0–2 paths are fully specified. Phase 3–4 groups are stubbed with
     `x-syntropy-phase` tags for forward compatibility.
@@ -38,6 +38,7 @@ servers:
 tags:
   - name: System
   - name: Auth
+  - name: Customer accounts
   - name: Orgs
   - name: Members
   - name: Audit
@@ -712,6 +713,12 @@ paths:
           in: query
           schema:
             type: string
+          description: Exact action, or a LIKE pattern with % (e.g. voucher.%).
+        - name: outcome
+          in: query
+          schema:
+            type: string
+            enum: [success, failure, denied]
         - name: from
           in: query
           schema:
@@ -2083,7 +2090,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Agent"
 
-  /v1/agents/{agentId}/wallet/topups:
+  /v1/agents/{agentId}/wallet/topup:
     post:
       tags: [Agents]
       operationId: agentWalletTopup
@@ -2098,16 +2105,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [amount_kobo]
+              required: [amount_kobo, funding_method, evidence_reference]
               properties:
                 amount_kobo:
                   $ref: "#/components/schemas/MoneyKobo"
                   example: 500000
-                note:
-                  type: string
+                funding_method: {type: string, enum: [bank, cash]}
+                evidence_reference: {type: string, minLength: 3, maxLength: 1000}
             example:
               amount_kobo: 500000
-              note: Monday float
+              funding_method: bank
+              evidence_reference: bank-transfer-001
       responses:
         "200":
           content:
@@ -2284,6 +2292,8 @@ paths:
     post:
       tags: [Expenses]
       operationId: createExpense
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyRequired"
       x-syntropy-phase: 3
       requestBody:
         required: true
@@ -2312,36 +2322,20 @@ paths:
         schema:
           type: string
           format: uuid
-    get:
-      tags: [Expenses]
-      operationId: getExpense
-      x-syntropy-phase: 3
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Expense"
-    patch:
-      tags: [Expenses]
-      operationId: patchExpense
-      x-syntropy-phase: 3
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ExpenseWrite"
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Expense"
     delete:
       tags: [Expenses]
       operationId: voidExpense
       x-syntropy-phase: 3
-      summary: Soft-void expense
+      summary: Reverse expense with an immutable correction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, minLength: 5, maxLength: 1000}
       responses:
         "204":
           description: Voided
@@ -2401,7 +2395,7 @@ paths:
       tags: [Reports]
       operationId: reportPnl
       x-syntropy-phase: 3
-      summary: Gross revenue minus expenses
+      summary: Earned service revenue less returns, recorded expenses, and fees
       parameters:
         - $ref: "#/components/parameters/ReportFrom"
         - $ref: "#/components/parameters/ReportTo"
@@ -2419,8 +2413,815 @@ paths:
                 expenses_kobo: 45000000
                 pnl_kobo: 105000000
 
+  /v1/finance/summary:
+    get:
+      tags: [Reports]
+      operationId: financeSummary
+      summary: Earned income, cash controls, liabilities, and trial balance
+      description: NGN, Africa/Lagos dates (inclusive), excluding test transactions. Revenue is recognized cumulatively over service validity. Balances include postings before the end date; income and collections are period movements. Legacy evidence is explicitly reported for review.
+      parameters:
+        - $ref: '#/components/parameters/ReportFrom'
+        - $ref: '#/components/parameters/ReportTo'
+      responses:
+        '200':
+          description: Snapshot of posted accounting evidence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceSummary'
+  /v1/finance/journals:
+    get:
+      tags: [Reports]
+      operationId: financeJournals
+      summary: Inspect immutable journals and their source evidence
+      parameters:
+        - $ref: '#/components/parameters/ReportFrom'
+        - $ref: '#/components/parameters/ReportTo'
+        - {name: account, in: query, schema: {type: string}}
+        - {name: subject_id, in: query, schema: {type: string, format: uuid}}
+        - {name: cursor, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200':
+          description: Journals in descending recorded order, with an opaque next_cursor
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/FinanceJournal'}}
+                  next_cursor: {type: string}
+  /v1/finance/export:
+    get:
+      tags: [Reports]
+      operationId: financeExport
+      summary: Export a consistent journal snapshot as CSV with integer kobo
+      description: Maximum 20,000 journals; narrow dates above this limit. User-controlled cells are protected against spreadsheet formula execution.
+      parameters:
+        - $ref: '#/components/parameters/ReportFrom'
+        - $ref: '#/components/parameters/ReportTo'
+        - {name: account, in: query, schema: {type: string}}
+        - {name: subject_id, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Complete CSV export
+          content:
+            text/csv:
+              schema: {type: string}
+  /v1/finance/exceptions:
+    get:
+      tags: [Reports]
+      operationId: financeExceptions
+      summary: Reconciliation exceptions across all dates
+      responses:
+        '200':
+          description: Up to 1,000 oldest unresolved evidence gaps, with explicit truncation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  truncated: {type: boolean}
+                  generated_at: {type: string, format: date-time}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind: {type: string}
+                        subject_id: {type: string, format: uuid}
+                        amount_kobo: {type: integer, format: int64}
+                        since: {type: string, format: date-time}
+                        detail: {type: string}
+  /v1/finance/receipts:
+    get:
+      tags: [Reports]
+      operationId: financeReceipts
+      summary: Verified payment receipts and settlement state
+      parameters:
+        - $ref: '#/components/parameters/ReportFrom'
+        - $ref: '#/components/parameters/ReportTo'
+      responses:
+        '200':
+          description: Up to 500 receipts, excluding test payments
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  limit: {type: integer, example: 500}
+                  items: {type: array, items: {$ref: '#/components/schemas/FinanceReceipt'}}
+  /v1/finance/settlements:
+    get:
+      tags: [Reports]
+      operationId: financeSettlements
+      parameters:
+        - $ref: '#/components/parameters/ReportFrom'
+        - $ref: '#/components/parameters/ReportTo'
+      responses:
+        '200':
+          description: Up to 500 settlement records with bank_matched state and payment_ids
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  limit: {type: integer, example: 500}
+                  items:
+                    type: array
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/SettlementWrite'}
+                        - type: object
+                          properties:
+                            id: {type: string, format: uuid}
+                            bank_matched: {type: boolean}
+                            recorded_at: {type: string, format: date-time}
+    post:
+      tags: [Reports]
+      operationId: financeRecordSettlement
+      summary: Owner/admin records a provider settlement from statement evidence
+      description: Gross equals selected receipts less confirmed refunds; gross = fee + net. All receipts must belong to the same tenant and merchant account and must be unsettled. The provider/account/reference identifies retries; changed payloads conflict.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SettlementWrite'}
+      responses:
+        '201': {description: Recorded atomically with a balanced journal}
+        '409': {description: Evidence conflict or closed period}
+  /v1/finance/bank-matches:
+    post:
+      tags: [Reports]
+      operationId: financeMatchBank
+      summary: Owner/admin matches a settlement to evidenced bank receipt
+      description: The bank amount must equal settlement net. One match per settlement and unique bank reference per organization. Identical retries return the original record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [settlement_id, bank_reference, evidence_reference, amount_kobo, received_date]
+              properties:
+                settlement_id: {type: string, format: uuid}
+                bank_reference: {type: string, minLength: 1, maxLength: 150}
+                evidence_reference: {type: string, minLength: 3, maxLength: 1000}
+                amount_kobo: {type: integer, format: int64, minimum: 1}
+                received_date: {type: string, format: date}
+      responses:
+        '201': {description: Bank evidence and journal recorded}
+        '409': {description: Evidence conflict or closed period}
+  /v1/finance/expense-payments:
+    post:
+      tags: [Expenses]
+      operationId: financePayExpense
+      summary: Owner/admin records cash or bank payment of an expense
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expense_id, amount_kobo, funding_method, payment_date, evidence_reference]
+              properties:
+                expense_id: {type: string, format: uuid}
+                amount_kobo: {type: integer, format: int64, minimum: 1, maximum: 9000000000000}
+                funding_method: {type: string, enum: [bank, cash]}
+                payment_date: {type: string, format: date}
+                evidence_reference: {type: string, minLength: 3, maxLength: 1000}
+      responses:
+        '201': {description: Payment recorded; total payments cannot exceed the expense}
+        '409': {description: Duplicate payload conflict, overpayment, voided expense, or closed period}
+  /v1/finance/period-closes:
+    post:
+      tags: [Reports]
+      operationId: financeClosePeriod
+      summary: Owner/admin locks posting dates after reconciliation
+      description: Completed days only. Outstanding recognition before the cutoff blocks close. Closing is append-only and cannot be undone by this API.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [through_date, reason]
+              properties:
+                through_date: {type: string, format: date}
+                reason: {type: string, minLength: 5, maxLength: 1000}
+      responses:
+        '200': {description: Period locked}
+        '409': {description: Recognition must catch up before closing}
+
+  /v1/portal/account-session/logout:
+    post:
+      tags: [Customer accounts]
+      operationId: customerSessionLogout
+      summary: Explicitly end the customer session before switching organizations
+      description: Requires a valid session, the exact portal Origin, application/json and X-Customer-CSRF from account-session. Body is an empty JSON object. Does not require a matching router slug.
+      security: [{customerSession: []}]
+      responses:
+        '200': {description: Session revoked and cookie cleared}
+        '401': {description: No valid session}
+        '403': {description: CSRF check failed}
+  /v1/portal/account-session:
+    get:
+      tags: [Customer accounts]
+      operationId: customerSessionContext
+      summary: Get browser session CSRF context
+      description: Used by legacy checkout and voucher clients through the same-origin proxy.
+      security: []
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  authenticated: {type: boolean}
+                  csrf_token: {type: string}
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/auth-context:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [Customer accounts]
+      operationId: customerAuthContext
+      summary: Get account and signup availability
+      description: Issues a host-only pre-auth challenge cookie for login and registration. A supplied invalid session returns 401 and is cleared; it never becomes a guest request.
+      security: []
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  authenticated: {type: boolean}
+                  csrf_token: {type: string}
+                  registration_enabled: {type: boolean}
+                  purchases_enabled: {type: boolean}
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/register:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerRegister
+      summary: Create a customer account
+      description: Phone and password only. No email, SMS, OTP, internet grant, or historical phone matching. Establishes a Secure HttpOnly SameSite=Lax host-only cookie.
+      security: []
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [phone, password]
+              properties:
+                phone: {type: string, description: Unverified Nigerian phone; normalized per organization.}
+                password: {type: string, format: password, minLength: 15, maxLength: 128, description: NFC Unicode; spaces and paste allowed.}
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/login:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerLogin
+      summary: Sign in to a customer account
+      description: Generic invalid credentials response; per-account and per-IP database limits and bounded password hashing.
+      security: []
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [phone, password]
+              properties:
+                phone: {type: string, description: Unverified Nigerian phone; normalized per organization.}
+                password: {type: string, format: password, maxLength: 128, description: NFC Unicode; spaces and paste allowed.}
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/me:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [Customer accounts]
+      operationId: customerMe
+      summary: Read the current customer profile
+      description: Organization is resolved from the router slug and must match the session.
+      security: [{customerSession: []}]
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string, format: uuid}
+                  phone: {type: string}
+                  phone_verified: {type: boolean, const: false}
+                  created_at: {type: string, format: date-time}
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/entitlements:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+      - {name: cursor, in: query, required: false, schema: {type: string}}
+      - {name: limit, in: query, required: false, schema: {type: integer}}
+    get:
+      tags: [Customer accounts]
+      operationId: customerEntitlements
+      summary: List owned plans
+      description: Stable descending created_at/id cursor. Usage is the existing aggregate, never aggregate plus live counters. usage_updated_at reports the latest network observation.
+      security: [{customerSession: []}]
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {type: object}}
+                  next_cursor: {type: string}
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/orders:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+      - {name: cursor, in: query, required: false, schema: {type: string}}
+      - {name: limit, in: query, required: false, schema: {type: integer}}
+    get:
+      tags: [Customer accounts]
+      operationId: customerOrders
+      summary: List owned purchases
+      description: Only explicit order ownership; no phone/MAC or CRM association.
+      security: [{customerSession: []}]
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {type: object}}
+                  next_cursor: {type: string}
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/entitlements/{entitlementId}/connect:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+      - {name: entitlementId, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerConnect
+      summary: Reconnect an eligible account plan
+      description: Requires owner session, same router, active hotspot grant, remaining time and data. Only the bounded per-entitlement network password is returned. Never send the account password to the router.
+      security: [{customerSession: []}]
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                mac_address: {type: string}
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entitlement_id: {type: string, format: uuid}
+                  hotspot_login:
+                    type: object
+                    properties:
+                      username: {type: string}
+                      password: {type: string}
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/claims:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerClaim
+      summary: Claim a newly issued guest purchase
+      description: A new 256-bit checkout claim token is returned once and expires after 24 hours. Single owner; same-owner retries succeed. Old handoff/restore tokens, phone numbers and spent vouchers are not claim proof. Gift voucher purchases are excluded.
+      security: [{customerSession: []}]
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [claim_token]
+              properties:
+                claim_token: {type: string, minLength: 43, maxLength: 43}
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/sessions:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [Customer accounts]
+      operationId: customerSessions
+      summary: List active browser sessions
+      description: At most five active sessions. Seven-day idle and thirty-day absolute expiry.
+      security: [{customerSession: []}]
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {type: object}}
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/sessions/{sessionId}:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+      - {name: sessionId, in: path, required: true, schema: {type: string}}
+    delete:
+      tags: [Customer accounts]
+      operationId: customerSessionRevoke
+      summary: Revoke a browser session
+      description: Only sessions belonging to the signed-in account may be revoked.
+      security: [{customerSession: []}]
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/logout:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerLogout
+      summary: Sign out this browser
+      description: Revokes the current browser session and clears its cookie.
+      security: [{customerSession: []}]
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/logout-all:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerLogoutAll
+      summary: Sign out every browser
+      description: Revokes all customer browser sessions. Existing network sessions remain governed by their entitlement.
+      security: [{customerSession: []}]
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/closure:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerClose
+      summary: Close the account permanently
+      description: Requires password reauthentication in the last five minutes. Active plans and unresolved orders block closure. Revokes all sessions and removes the password hash; transaction and audit records are retained.
+      security: [{customerSession: []}]
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/reauth:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerReauth
+      summary: Confirm the current password
+      description: Allows sensitive actions for five minutes; independently rate limited.
+      security: [{customerSession: []}]
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current_password]
+              properties:
+                current_password: {type: string, format: password}
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/password:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerChangePassword
+      summary: Change the password
+      description: Requires the current password directly and revokes every session after the change.
+      security: [{customerSession: []}]
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current_password, new_password]
+              properties:
+                current_password: {type: string, format: password}
+                new_password: {type: string, format: password, minLength: 15, maxLength: 128}
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/recovery/complete:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerCompleteRecovery
+      summary: Complete support-assisted password recovery
+      description: Requires a short-lived single-use token issued after an independent ownership review. No email/SMS or phone-only reset. Revokes all sessions; sign in again after success.
+      security: []
+      parameters:
+        - {name: X-Customer-CSRF, in: header, required: true, schema: {type: string}, description: Token from auth-context; the exact configured portal Origin and application/json are also required.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, password]
+              properties:
+                token: {type: string, minLength: 43, maxLength: 43}
+                password: {type: string, format: password, minLength: 15, maxLength: 128}
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/portal/{routerSlug}/account/export:
+    parameters:
+      - {name: routerSlug, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [Customer accounts]
+      operationId: customerExport
+      summary: Download all account records
+      description: Requires recent password reauthentication. Streams application/x-ndjson without a row-count truncation and ends with export_complete true. An interrupted download lacking this marker is incomplete. Credentials and capability tokens are excluded.
+      security: [{customerSession: []}]
+      responses:
+        '200':
+          description: Success; response is private and must not be cached.
+        '400': {description: Invalid input}
+        '401': {description: Missing, expired or invalid customer session}
+        '403': {description: Wrong owner or tenant, invalid CSRF, or feature disabled}
+        '404': {description: Resource not found}
+        '409': {description: Duplicate account or action required}
+        '429': {description: Distributed rate limit exceeded}
+
+  /v1/orgs/me/customer-accounts:
+    get:
+      tags: [Customer accounts]
+      operationId: customerAccountSupportLookup
+      summary: Owner/admin finds an account in their organization
+      description: Lookup is audited; knowing an account ID or phone is not proof for recovery.
+      parameters:
+        - {name: phone, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {description: Account id, phone and status}
+        '403': {description: Owner/admin required}
+        '404': {description: No account in this organization}
+  /v1/orgs/me/customer-account-settings:
+    put:
+      tags: [Customer accounts]
+      operationId: customerAccountSettings
+      summary: Owner/admin configures customer rollout
+      description: Registration and new account purchases default off independently. Sign-in, ownership guards and payment fulfillment remain available.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [registration_enabled, purchases_enabled]
+              properties:
+                registration_enabled: {type: boolean}
+                purchases_enabled: {type: boolean}
+      responses:
+        '200': {description: Updated and audited}
+        '403': {description: Owner/admin required}
+  /v1/orgs/me/customer-accounts/{accountId}/support:
+    parameters:
+      - {name: accountId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      tags: [Customer accounts]
+      operationId: customerAccountSupport
+      summary: Owner/admin blocks an account or issues support recovery
+      description: Review independent ownership evidence; phone, MAC, public payment reference or spent voucher alone are insufficient. Recovery codes expire in fifteen minutes and are returned once for offline handover. Blocking revokes browser sessions; network revocation is a separate operator action.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, evidence_reference]
+              properties:
+                action: {type: string, enum: [block, unblock, recovery]}
+                evidence_reference: {type: string, minLength: 10, maxLength: 500}
+      responses:
+        '200':
+          description: Audited action completed; any recovery token is confidential and must not be logged or cached.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  recovery_token: {type: string}
+        '403': {description: Owner/admin required}
+        '404': {description: Account not found in operator organization}
+
 components:
   securitySchemes:
+    customerSession:
+      type: apiKey
+      in: cookie
+      name: __Host-syntropy_customer
+      description: Opaque server-side customer session. Independent of operator JWTs; never sent to NAS or exposed to JavaScript.
     bearerAuth:
       type: http
       scheme: bearer
@@ -2942,11 +3743,30 @@ components:
           format: uuid
         actor_type:
           type: string
-          enum: [user, agent, system]
+          enum: [user, agent, system, device]
         actor_user_id:
           type: string
           format: uuid
           nullable: true
+        actor_agent_id:
+          type: string
+          format: uuid
+          nullable: true
+        actor_device_id:
+          type: string
+          format: uuid
+          nullable: true
+        seq:
+          type: string
+          description: Decimal BIGINT sequence identifying the stored hash-chain order.
+        row_hash:
+          type: string
+          nullable: true
+          description: Stored SHA-256 row hash; presence alone does not prove chain verification.
+        prev_hash:
+          type: string
+          nullable: true
+          description: Stored preceding row hash, empty for the start of the chain.
         action:
           type: string
         entity_type:
@@ -2959,9 +3779,26 @@ components:
         metadata:
           type: object
           additionalProperties: true
+        ip:
+          type: string
+          nullable: true
         created_at:
           type: string
           format: date-time
+        outcome:
+          type: string
+          enum: [success, failure, denied]
+          description: Rows predating outcome tracking read as success.
+        reason:
+          type: string
+          nullable: true
+          description: Machine-readable failure cause (VOUCHER_NOT_FOUND, AUTH_INVALID_PIN, ...).
+        request_id:
+          type: string
+          nullable: true
+        user_agent:
+          type: string
+          nullable: true
 
     AuditLogPage:
       type: object
@@ -3356,38 +4193,33 @@ components:
 
     PortalIntentResponse:
       type: object
-      required:
-        - intent_id
-        - status
-        - amount_kobo
-        - currency
-        - paystack_reference
-        - payment_intent_expires_at
+      required: [id, status, amount_kobo, currency, paystack_reference, payment_intent_expires_at]
       properties:
-        intent_id:
-          type: string
-          format: uuid
-        status:
-          $ref: "#/components/schemas/PaymentIntentStatus"
-        amount_kobo:
-          $ref: "#/components/schemas/MoneyKobo"
-        currency:
-          type: string
-          example: NGN
-        paystack_reference:
-          type: string
-        channel:
-          type: string
-          nullable: true
-        paystack:
-          $ref: "#/components/schemas/PaystackCheckoutParams"
-        bank_transfer:
-          $ref: "#/components/schemas/BankTransferDetails"
-        payment_intent_expires_at:
-          type: string
-          format: date-time
-        grace:
-          $ref: "#/components/schemas/GraceEligibility"
+        id: {type: string, format: uuid}
+        status: {$ref: "#/components/schemas/PaymentIntentStatus"}
+        amount_kobo: {$ref: "#/components/schemas/MoneyKobo"}
+        currency: {type: string, example: NGN}
+        paystack_reference: {type: string}
+        provider: {type: string}
+        provider_reference: {type: string}
+        package_snapshot: {type: object}
+        authorization_url: {type: string}
+        checkout_url: {type: string}
+        access_code: {type: string}
+        public_key: {type: string}
+        payment_intent_expires_at: {type: string, format: date-time}
+        entitlement_id: {type: string, format: uuid}
+        fulfillment: {type: string, enum: [session, voucher]}
+        voucher_code: {type: string, description: Requires handoff proof for a guest order or its authenticated owner.}
+        voucher_hint: {type: string}
+        hotspot_login_revealed: {type: boolean}
+        hotspot_login:
+          type: object
+          properties:
+            username: {type: string}
+            password: {type: string}
+        handoff_token: {type: string, description: Returned once on a new checkout; never an account claim or password reset credential.}
+        claim_token: {type: string, description: Returned once only for newly issued guest direct-session checkouts. Expires after 24 hours; submit to the authenticated account claims endpoint.}
 
     PortalIntentStatus:
       type: object
@@ -3582,6 +4414,8 @@ components:
     Expense:
       type: object
       properties:
+        evidence_reference: {type: string, minLength: 3, maxLength: 1000}
+        paid_kobo: {type: integer, format: int64}
         id:
           type: string
           format: uuid
@@ -3607,7 +4441,9 @@ components:
 
     ExpenseWrite:
       type: object
+      required: [category, title, amount_kobo, expense_date, evidence_reference]
       properties:
+        evidence_reference: {type: string, minLength: 3, maxLength: 1000}
         category:
           $ref: "#/components/schemas/ExpenseCategory"
         title:
@@ -3690,4 +4526,98 @@ components:
         pnl_kobo:
           type: integer
           format: int64
-          description: revenue_kobo - expenses_kobo (may be negative)
+          description: Earned revenue less returns, expenses, and gateway fees (may be negative)
+
+    FinanceSummary:
+      type: object
+      properties:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        currency: {type: string, enum: [NGN]}
+        timezone: {type: string, enum: [Africa/Lagos]}
+        revenue_policy: {type: string, enum: [straight_line_over_service_validity_v1]}
+        balanced: {type: boolean}
+        generated_at: {type: string, format: date-time}
+        last_recognition_at: {type: string, format: date-time, nullable: true}
+        closed_through: {type: string, format: date, nullable: true}
+        legacy_entries: {type: integer, format: int64}
+        unscheduled_legacy_grants: {type: integer, format: int64}
+        trial_balance:
+          type: array
+          items:
+            type: object
+            properties:
+              code: {type: string}
+              name: {type: string}
+              kind: {type: string, enum: [asset, liability, equity, revenue, expense]}
+              opening_kobo: {type: integer, format: int64}
+              debit_kobo: {type: integer, format: int64}
+              credit_kobo: {type: integer, format: int64}
+              closing_kobo: {type: integer, format: int64, description: Debit-positive balance}
+        earned_revenue_kobo: {type: integer, format: int64}
+        sales_returns_kobo: {type: integer, format: int64}
+        revenue_kobo: {type: integer, format: int64}
+        expenses_kobo: {type: integer, format: int64}
+        fees_kobo: {type: integer, format: int64}
+        profit_kobo: {type: integer, format: int64}
+        collections_kobo: {type: integer, format: int64}
+        agent_topups_kobo: {type: integer, format: int64}
+        refunds_kobo: {type: integer, format: int64}
+        deferred_revenue_kobo: {type: integer, format: int64}
+        agent_credit_kobo: {type: integer, format: int64}
+        customer_credit_kobo: {type: integer, format: int64}
+        unallocated_kobo: {type: integer, format: int64}
+        unverified_funding_kobo: {type: integer, format: int64}
+        provider_clearing_kobo: {type: integer, format: int64}
+        settlement_transit_kobo: {type: integer, format: int64}
+        bank_kobo: {type: integer, format: int64}
+        expense_payable_kobo: {type: integer, format: int64}
+
+    FinanceJournal:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        source_key: {type: string}
+        event_type: {type: string}
+        environment: {type: string, enum: [live, legacy]}
+        effective_at: {type: string, format: date-time}
+        recorded_at: {type: string, format: date-time}
+        description: {type: string}
+        actor_id: {type: string, format: uuid, nullable: true}
+        metadata: {type: object, additionalProperties: true}
+        lines:
+          type: array
+          minItems: 2
+          items:
+            type: object
+            properties:
+              account: {type: string}
+              subject_id: {type: string, format: uuid, nullable: true}
+              debit_kobo: {type: integer, format: int64, minimum: 0}
+              credit_kobo: {type: integer, format: int64, minimum: 0}
+    FinanceReceipt:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        intent_id: {type: string, format: uuid}
+        provider: {type: string, enum: [paystack, monnify, opay]}
+        provider_account_id: {type: string, format: uuid, nullable: true}
+        environment: {type: string, enum: [live, legacy]}
+        reference: {type: string}
+        amount_kobo: {type: integer, format: int64}
+        refunded_kobo: {type: integer, format: int64}
+        paid_at: {type: string, format: date-time}
+        settled: {type: boolean}
+    SettlementWrite:
+      type: object
+      required: [provider, provider_account_id, reference, payment_ids, gross_kobo, fee_kobo, net_kobo, settlement_date, evidence_reference]
+      properties:
+        provider: {type: string, enum: [paystack, monnify, opay]}
+        provider_account_id: {type: string, format: uuid}
+        reference: {type: string, minLength: 1, maxLength: 150}
+        payment_ids: {type: array, minItems: 1, maxItems: 500, uniqueItems: true, items: {type: string, format: uuid}}
+        gross_kobo: {type: integer, format: int64, minimum: 1, maximum: 9000000000000}
+        fee_kobo: {type: integer, format: int64, minimum: 0}
+        net_kobo: {type: integer, format: int64, minimum: 1}
+        settlement_date: {type: string, format: date}
+        evidence_reference: {type: string, minLength: 3, maxLength: 1000}

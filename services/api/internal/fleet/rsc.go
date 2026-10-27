@@ -94,6 +94,9 @@ type BootstrapParams struct {
 	// Optional Phase-A complete-site-kit (attach known LAN ports at bootstrap)
 	HotspotDNSName string   // MikroTik hotspot profile dns-name
 	BridgePorts    []string // customer-facing ports (never WAN)
+	// APUplinks are Ethernet ports that already have a registered access point.
+	// They are hybrid trunks (guest untagged, management VLAN tagged).
+	APUplinks []string
 	// MgmtPort is the out-of-band management port attached to
 	// bridge-syntropy-mgmt (192.168.88.0/24). Empty = no port attached; the
 	// 2026-10-05 field incident showed a portless mgmt bridge strands the
@@ -452,14 +455,8 @@ func RenderRSC(p BootstrapParams) string {
 	// AP / customer LAN ports on bridge (never WAN)
 	writeStep(&b, "[4/10] Attaching customer LAN & AP uplink ports to Hotspot bridge")
 	b.WriteString("# --- 2b. Bridge ports: customer LAN + AP uplinks (Grandstream etc.) ---\n")
-	b.WriteString(":do { /interface bridge port remove [find comment=syntropy-lan-port] } on-error={}\n")
-	b.WriteString(":do { /interface bridge port remove [find comment=syntropy-hs-port] } on-error={}\n")
-	for _, ifc := range safePorts {
-		fmt.Fprintf(&b, ":do { /interface bridge port add bridge=%s interface=%s comment=syntropy-hs-port hw=yes } on-error={\n", bridge, ifc)
-		fmt.Fprintf(&b, "  :do { /interface bridge port add bridge=%s interface=%s comment=syntropy-hs-port } on-error={}\n", bridge, ifc)
-		b.WriteString("}\n")
-	}
-	b.WriteString("\n")
+	writeCustomerBridgePorts(&b, safePorts, p.APUplinks)
+	writeBridgeVLANTable(&b, safePorts, p.APUplinks)
 
 	// Management OOB (192.168.88.0/24)
 	writeStep(&b, "Configuring management OOB (192.168.88.0/24)")
@@ -483,6 +480,13 @@ func RenderRSC(p BootstrapParams) string {
 	}
 	fmt.Fprintf(&b, "/radius add service=hotspot,ppp address=\"%s\" secret=\"%s\" authentication-port=%d accounting-port=%d timeout=3s%s comment=syntropy-radius\n",
 		escapeRSC(p.RadiusHost), escapeRSC(p.RadiusSecret), authPort, acctPort, radSrc)
+	// RouterOS answers CoA only from an address listed in /radius. Auth stays on
+	// RadiusHost. service=login is not used by the hotspot, so this entry does
+	// not add a second authentication server.
+	if hubAddr != "" && strings.TrimSpace(p.RadiusSecret) != "" {
+		fmt.Fprintf(&b, "/radius add service=login address=\"%s\" secret=\"%s\" timeout=1s comment=syntropy-coa-source\n",
+			escapeRSC(strings.Split(hubAddr, "/")[0]), escapeRSC(p.RadiusSecret))
+	}
 	b.WriteString("/radius incoming set accept=yes port=3799\n\n")
 
 	// --- 4. Hotspot profile + server ---
@@ -512,8 +516,8 @@ func RenderRSC(p BootstrapParams) string {
 	fmt.Fprintf(&b, "    http-cookie-lifetime=1d html-directory=hotspot%s \\\n", macAuth)
 	fmt.Fprintf(&b, "    hotspot-address=%s dns-name=%s\n", hsGWIP, escapeRSC(dnsName))
 	b.WriteString(":do { /ip hotspot remove [find name=hs-syntropy] } on-error={}\n")
-	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m\n", bridge)
-	WriteSingleDeviceEnforcement(&b, bridge, p.AntiSharing)
+	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m\n", GuestVLANName)
+	WriteSingleDeviceEnforcement(&b, GuestVLANName, p.AntiSharing)
 
 	// HP-15: per-tier hotspot user profiles so the Mikrotik-Group reply always
 	// names an existing profile - router-side shared-users limit survives even
@@ -545,6 +549,10 @@ func RenderRSC(p BootstrapParams) string {
 	b.WriteString(":do { /ip hotspot walled-garden remove [find comment~\"monnify\"] } on-error={}\n")
 	b.WriteString(":do { /ip hotspot walled-garden remove [find comment~\"opay\"] } on-error={}\n")
 	b.WriteString(":do { /ip hotspot walled-garden ip remove [find comment~\"syntropy\"] } on-error={}\n")
+	b.WriteString(":do { /ip hotspot walled-garden ip remove [find comment~\"paystack\"] } on-error={}\n")
+	b.WriteString(":do { /ip hotspot walled-garden ip remove [find comment~\"monnify\"] } on-error={}\n")
+	b.WriteString(":do { /ip hotspot walled-garden ip remove [find comment~\"opay\"] } on-error={}\n")
+	b.WriteString(":do { /ip hotspot walled-garden ip remove [find comment~\"extra-allow\"] } on-error={}\n")
 	for _, entry := range CanonicalWalledGarden(p.PortalHost, p.APIHost) {
 		writeWalledGardenEntry(&b, entry.Host, entry.Comment)
 	}
@@ -555,7 +563,7 @@ func RenderRSC(p BootstrapParams) string {
 
 	// --- 7. Firewall filter rules & NAT ---
 	writeStep(&b, "[8/10] Applying firewall filter rules and NAT masquerade")
-	writeBaseFirewall(&b, firewallArgs{wan: wan, localMgmt: localMgmt, bridge: bridge, wgPort: wgPort, hubAddr: hubAddr, hotspotLayout: true})
+	writeBaseFirewall(&b, firewallArgs{wan: wan, localMgmt: localMgmt, bridge: GuestVLANName, guestNet: hsNet, wgPort: wgPort, hubAddr: hubAddr, hotspotLayout: true})
 	b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall nat add chain=srcnat action=masquerade out-interface=%s comment=syntropy-nat`, wan)))
 	b.WriteString(fwAdd(`/ip firewall nat add chain=srcnat action=masquerade out-interface=wg-syntropy comment=syntropy-nat-wg`))
 	b.WriteString("\n")
@@ -623,8 +631,9 @@ func RenderRSC(p BootstrapParams) string {
 	// --- 14. Factory admin posture (EN-06) ---
 	writeAdminPosture(&b, p, mgmtPort)
 
-	// --- 15. Disarm the rollback timer (EN-11): the import reached the end, so
-	// the emergency strip must never fire.
+	// --- 15. VLAN filtering, then disarm. Filtering is last so a half-import
+	// still has the rollback armed by the address move.
+	writeVLANFiltering(&b)
 	b.WriteString("# --- 15. Import complete - disarm the rollback timer ---\n")
 	b.WriteString(":do { /system scheduler remove [find name=syntropy-rollback] } on-error={}\n")
 	b.WriteString(":put \"SYNTROPY: rollback timer disarmed - import complete\"\n\n")
@@ -638,8 +647,9 @@ func RenderRSC(p BootstrapParams) string {
 	b.WriteString("# HOTSPOT CAPTIVE PORTAL READY\n")
 	b.WriteString("#\n")
 	b.WriteString("# 1) Access Points / customer LAN:\n")
-	b.WriteString("#    - AP mode: Access Point / Bridge (NOT router); AP-side DHCP and captive\n")
-	b.WriteString("#      portal DISABLED (this MikroTik handles both)\n")
+	b.WriteString("#    - AP mode: bridge. AP DHCP server and NAT off.\n")
+	b.WriteString("#    - AP management VLAN 88 (DHCP client). Guest SSID untagged (VLAN 100).\n")
+	fmt.Fprintf(&b, "#    - The router reserves 10.88.0.10-10.88.0.250 on %s for those APs.\n", APVLANName)
 	if len(safePorts) > 0 {
 		fmt.Fprintf(&b, "#    - AP/customer uplinks plug into: %s (members of hotspot bridge %s)\n",
 			strings.Join(safePorts, ", "), bridge)
@@ -756,13 +766,15 @@ func writeOnboardWifi(b *strings.Builder, bridge, requested, ssid, country strin
 	b.WriteString("  :if ([:len [/interface wifi find name=$synRadio]] > 0) do={\n")
 	b.WriteString("    :do { /interface wifi set [find name=$synRadio] disabled=yes } on-error={}\n")
 	b.WriteString("    :do { /interface wifi set [find name=$synRadio] configuration=syntropy-guest-cfg disabled=no comment=syntropy-guest-ap } on-error={ :log error \"SYNTROPY: wifi radio configure failed\" }\n")
-	fmt.Fprintf(b, "    :do { /interface bridge port add bridge=%s interface=$synRadio comment=syntropy-hs-port } on-error={ :log error \"SYNTROPY: wifi bridge port add failed\" }\n", bridge)
+	fmt.Fprintf(b, "    :do { /interface bridge port add bridge=%s interface=$synRadio pvid=%d frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={ :log error \"SYNTROPY: wifi bridge port add failed\" }\n", bridge, GuestVLANID)
+	b.WriteString("    :do { /interface bridge vlan set [find comment=syntropy-vlan-100] untagged=([/interface bridge vlan get [find comment=syntropy-vlan-100] untagged],$synRadio) } on-error={ :log error \"SYNTROPY: guest VLAN radio member failed\" }\n")
 	b.WriteString("  } else={\n")
 	b.WriteString("    :do { [:parse \"/interface wireless security-profiles remove [find name=syntropy-guest-open]\"] } on-error={}\n")
 	b.WriteString("    :do { [:parse \"/interface wireless security-profiles add name=syntropy-guest-open mode=none\"] } on-error={}\n")
 	b.WriteString("    :do { /interface wireless set [find default-name=$synRadio] mode=ap-bridge ssid=\"" + ssid + "\" security-profile=syntropy-guest-open country=\"" + country + "\" disabled=no band=2ghz-b/g/n } on-error={}\n")
 	b.WriteString("    :do { /interface wireless set [find name=$synRadio] mode=ap-bridge ssid=\"" + ssid + "\" security-profile=syntropy-guest-open disabled=no } on-error={}\n")
-	fmt.Fprintf(b, "    :do { /interface bridge port add bridge=%s interface=$synRadio comment=syntropy-hs-port } on-error={ :log error \"SYNTROPY: wifi bridge port add failed\" }\n", bridge)
+	fmt.Fprintf(b, "    :do { /interface bridge port add bridge=%s interface=$synRadio pvid=%d frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={ :log error \"SYNTROPY: wifi bridge port add failed\" }\n", bridge, GuestVLANID)
+	b.WriteString("    :do { /interface bridge vlan set [find comment=syntropy-vlan-100] untagged=([/interface bridge vlan get [find comment=syntropy-vlan-100] untagged],$synRadio) } on-error={ :log error \"SYNTROPY: guest VLAN radio member failed\" }\n")
 	b.WriteString("  }\n")
 	b.WriteString("  :put (\"SYNTROPY: Wi-Fi \" . $synRadio . \" is up on the hotspot\")\n")
 	b.WriteString("}\n\n")
@@ -784,20 +796,141 @@ func writeHotspotBridgeAndDHCP(b *strings.Builder, bridge, hsGW, hsPool string) 
 	b.WriteString(":do { /ip dhcp-server network remove [find comment=syntropy-lan] } on-error={}\n")
 	b.WriteString(":do { /ip dhcp-server network remove [find comment=syntropy-hs] } on-error={}\n")
 	b.WriteString(":do { /ip pool remove [find name=hs-pool] } on-error={}\n")
-	b.WriteString(":do { /ip address remove [find comment=syntropy-hs-gateway] } on-error={}\n")
 	// Do not delete the bridge. RouterOS stores address, DHCP, and firewall
 	// targets by interface id; removing the bridge leaves those rows on a
 	// dead id (invalid gateway, no DHCP, hotspot invalid) while a new bridge
 	// with the same name has no address. Create it once, then only retune it.
 	// proxy-arp is the MikroTik captive-portal gateway mode.
-	fmt.Fprintf(b, ":if ([:len [/interface bridge find name=%s]] = 0) do={ /interface bridge add name=%s arp=proxy-arp comment=syntropy-hotspot } else={ /interface bridge set [find name=%s] arp=proxy-arp comment=syntropy-hotspot disabled=no }\n", bridge, bridge, bridge)
-	fmt.Fprintf(b, ":do { /interface list member add list=LAN interface=%s comment=syntropy-lan } on-error={}\n", bridge)
-	fmt.Fprintf(b, "/ip address add address=%s interface=%s comment=syntropy-hs-gateway\n", hsGW, bridge)
+	// The bridge is only the switch. proxy-arp belongs on the guest VLAN, which
+	// is the hotspot interface. arp=enabled here avoids two proxy-arp gateways.
+	fmt.Fprintf(b, ":if ([:len [/interface bridge find name=%s]] = 0) do={ /interface bridge add name=%s arp=enabled comment=syntropy-hotspot } else={ /interface bridge set [find name=%s] arp=enabled comment=syntropy-hotspot disabled=no }\n", bridge, bridge, bridge)
+	fmt.Fprintf(b, ":do { /interface vlan add name=%s interface=%s vlan-id=%d arp=proxy-arp comment=syntropy-hs-vlan } on-error={}\n", GuestVLANName, bridge, GuestVLANID)
+	fmt.Fprintf(b, ":do { /interface vlan set [find name=%s] interface=%s vlan-id=%d arp=proxy-arp } on-error={}\n", GuestVLANName, bridge, GuestVLANID)
+	fmt.Fprintf(b, ":do { /interface vlan add name=%s interface=%s vlan-id=%d arp=reply-only comment=syntropy-ap-vlan } on-error={}\n", APVLANName, bridge, APVLANID)
+	fmt.Fprintf(b, ":do { /interface vlan set [find name=%s] interface=%s vlan-id=%d arp=reply-only } on-error={}\n", APVLANName, bridge, APVLANID)
+	b.WriteString(":do { /interface list member remove [find comment=syntropy-lan] } on-error={}\n")
+	fmt.Fprintf(b, ":do { /interface list member add list=LAN interface=%s comment=syntropy-lan } on-error={}\n", GuestVLANName)
+	fmt.Fprintf(b, ":do { /interface list member add list=LAN interface=%s comment=syntropy-lan } on-error={}\n", APVLANName)
+	// Armed before the address leaves the bridge. writeVLANFiltering disarms
+	// it after vlan-filtering=yes. A dead import restores the flat gateway.
+	armVLANRollback(b, hsGW)
+	b.WriteString(":do { /ip address remove [find comment=syntropy-hs-gateway] } on-error={}\n")
+	fmt.Fprintf(b, "/ip address add address=%s interface=%s comment=syntropy-hs-gateway\n", hsGW, GuestVLANName)
 	fmt.Fprintf(b, "/ip pool add name=hs-pool ranges=%s\n", hsPool)
-	fmt.Fprintf(b, "/ip dhcp-server add name=hs-dhcp interface=%s address-pool=hs-pool disabled=no lease-time=1h \\\n", bridge)
+	fmt.Fprintf(b, "/ip dhcp-server add name=hs-dhcp interface=%s address-pool=hs-pool disabled=no lease-time=1h \\\n", GuestVLANName)
 	b.WriteString("    authoritative=yes comment=syntropy-hs\n")
-	fmt.Fprintf(b, "/ip dhcp-server network add address=%s gateway=%s dns-server=%s comment=syntropy-hs\n\n",
+	fmt.Fprintf(b, "/ip dhcp-server network add address=%s gateway=%s dns-server=%s comment=syntropy-hs\n",
 		hsNet, hsGWIP, hsGWIP)
+	b.WriteString(":do { /ip address remove [find comment=syntropy-ap-gateway] } on-error={}\n")
+	fmt.Fprintf(b, "/ip address add address=%s interface=%s comment=syntropy-ap-gateway\n", APGatewayCIDR, APVLANName)
+	b.WriteString(":do { /ip dhcp-server remove [find name=" + APDHCPServer + "] } on-error={}\n")
+	b.WriteString(":do { /ip dhcp-server network remove [find comment=syntropy-ap] } on-error={}\n")
+	fmt.Fprintf(b, "/ip dhcp-server add name=%s interface=%s address-pool=static-only disabled=no lease-time=1d \\\n", APDHCPServer, APVLANName)
+	b.WriteString("    authoritative=yes add-arp=yes comment=syntropy-ap\n")
+	fmt.Fprintf(b, "/ip dhcp-server network add address=%s gateway=%s dns-server=%s comment=syntropy-ap\n\n",
+		APSubnet, APGatewayIP, APGatewayIP)
+}
+
+// vlanRollbackEvent restores the flat hotspot bridge when an import dies
+// before VLAN filtering is enabled. The scheduler removes itself at the end.
+func vlanRollbackEvent(hsGW string) string {
+	return fmt.Sprintf(
+		`:log error "SYNTROPY: VLAN rollback - restoring flat hotspot"; `+
+			`:do { /interface bridge set [find name=%s] vlan-filtering=no } on-error={}; `+
+			`:do { /ip address remove [find comment=syntropy-hs-gateway] } on-error={}; `+
+			`:do { /ip address add address=%s interface=%s comment=syntropy-hs-gateway } on-error={}; `+
+			`:do { /ip dhcp-server set [find name=hs-dhcp] interface=%s } on-error={}; `+
+			`:do { /ip hotspot set [find name=hs-syntropy] interface=%s } on-error={}; `+
+			`/system scheduler remove [find name=syntropy-vlan-rollback]`,
+		HotspotBridge, hsGW, HotspotBridge, HotspotBridge, HotspotBridge)
+}
+
+// armVLANRollback starts the 90s timer that puts the guest gateway back on
+// the flat bridge if the import dies before VLAN filtering is enabled.
+func armVLANRollback(b *strings.Builder, hsGW string) {
+	b.WriteString(":do { /system scheduler remove [find name=syntropy-vlan-rollback] } on-error={}\n")
+	fmt.Fprintf(b, "/system scheduler add name=syntropy-vlan-rollback interval=90s start-time=startup on-event=\"%s\" comment=syntropy-vlan-rollback\n", escapeRSC(vlanRollbackEvent(hsGW)))
+}
+
+func armVLANRollbackOps(hsGW string) []ConfigOp {
+	return []ConfigOp{
+		rmWhere("/system/scheduler", map[string]string{"name": "syntropy-vlan-rollback"}),
+		addOp("/system/scheduler", map[string]string{
+			"name": "syntropy-vlan-rollback", "interval": "90s", "start-time": "startup",
+			"on-event": vlanRollbackEvent(hsGW), "comment": "syntropy-vlan-rollback",
+		}),
+	}
+}
+
+func disarmVLANRollbackOps() []ConfigOp {
+	return []ConfigOp{
+		rmWhere("/system/scheduler", map[string]string{"name": "syntropy-vlan-rollback"}),
+	}
+}
+
+// lanMembershipOps puts the guest and management VLANs on the LAN list so
+// guest traffic is not treated as WAN. The bridge itself stays off that list.
+func lanMembershipOps() []ConfigOp {
+	return []ConfigOp{
+		optionalAdd("/interface/list", map[string]string{"name": "LAN", "comment": "syntropy-lan"}),
+		rmWhere("/interface/list/member", map[string]string{"comment": "syntropy-lan"}),
+		optionalAdd("/interface/list/member", map[string]string{
+			"list": "LAN", "interface": GuestVLANName, "comment": "syntropy-lan",
+		}),
+		optionalAdd("/interface/list/member", map[string]string{
+			"list": "LAN", "interface": APVLANName, "comment": "syntropy-lan",
+		}),
+	}
+}
+
+// writeCustomerBridgePorts attaches customer ports. An access-point uplink
+// admits tagged management frames. Every other port is an untagged guest access port.
+func writeCustomerBridgePorts(b *strings.Builder, ports, uplinks []string) {
+	up := map[string]bool{}
+	for _, p := range distinctPorts(uplinks) {
+		up[p] = true
+	}
+	b.WriteString(":do { /interface bridge port remove [find comment=syntropy-lan-port] } on-error={}\n")
+	b.WriteString(":do { /interface bridge port remove [find comment=syntropy-hs-port] } on-error={}\n")
+	b.WriteString(":do { /interface bridge port remove [find comment=syntropy-ap-port] } on-error={}\n")
+	for _, ifc := range ports {
+		frame := "admit-only-untagged-and-priority-tagged"
+		comment := "syntropy-hs-port"
+		if up[ifc] {
+			frame = "admit-all"
+			comment = "syntropy-ap-port"
+		}
+		fmt.Fprintf(b, ":do { /interface bridge port add bridge=%s interface=%s pvid=%d frame-types=%s ingress-filtering=yes comment=%s hw=yes } on-error={\n", HotspotBridge, ifc, GuestVLANID, frame, comment)
+		fmt.Fprintf(b, "  :do { /interface bridge port add bridge=%s interface=%s pvid=%d frame-types=%s ingress-filtering=yes comment=%s } on-error={}\n", HotspotBridge, ifc, GuestVLANID, frame, comment)
+		b.WriteString("}\n")
+	}
+	b.WriteString("\n")
+}
+
+// writeBridgeVLANTable installs the guest and management VLAN rows. Filtering
+// stays off until writeVLANFiltering, which runs after the onboard radio joins.
+func writeBridgeVLANTable(b *strings.Builder, ports, uplinks []string) {
+	untagged := strings.Join(distinctPorts(ports), ",")
+	tagged := append([]string{HotspotBridge}, distinctPorts(uplinks)...)
+	b.WriteString("# Guest VLAN 100 is untagged on customer ports. VLAN 88 is tagged on AP uplinks.\n")
+	b.WriteString(":do { /interface bridge vlan remove [find comment=syntropy-vlan-100] } on-error={}\n")
+	if untagged != "" {
+		fmt.Fprintf(b, "/interface bridge vlan add bridge=%s vlan-ids=%d tagged=%s untagged=%s comment=syntropy-vlan-100\n", HotspotBridge, GuestVLANID, HotspotBridge, untagged)
+	} else {
+		fmt.Fprintf(b, "/interface bridge vlan add bridge=%s vlan-ids=%d tagged=%s comment=syntropy-vlan-100\n", HotspotBridge, GuestVLANID, HotspotBridge)
+	}
+	b.WriteString(":do { /interface bridge vlan remove [find comment=syntropy-vlan-88] } on-error={}\n")
+	fmt.Fprintf(b, "/interface bridge vlan add bridge=%s vlan-ids=%d tagged=%s comment=syntropy-vlan-88\n\n", HotspotBridge, APVLANID, strings.Join(tagged, ","))
+}
+
+// writeVLANFiltering turns on bridge VLAN filtering and disarms the rollback
+// that would otherwise move the guest gateway back onto the flat bridge.
+func writeVLANFiltering(b *strings.Builder) {
+	b.WriteString("# Enable VLAN filtering last. The rollback armed with the address move\n")
+	b.WriteString("# restores the flat bridge if this import dies before the disarm.\n")
+	fmt.Fprintf(b, "/interface bridge set [find name=%s] vlan-filtering=yes\n", HotspotBridge)
+	b.WriteString(":do { /system scheduler remove [find name=syntropy-vlan-rollback] } on-error={}\n")
+	b.WriteString(":put \"SYNTROPY: VLAN filtering on - management VLAN 88, guest VLAN 100\"\n\n")
 }
 
 // writeMgmtOOB is the shared management-OOB section (RB-05). Attaching the
@@ -815,7 +948,10 @@ func writeMgmtOOB(b *strings.Builder, mgmtPort string) {
 	b.WriteString("/ip pool add name=mgmt-pool ranges=192.168.88.10-192.168.88.50\n")
 	b.WriteString(":do { /ip dhcp-server remove [find name=mgmt-dhcp] } on-error={}\n")
 	b.WriteString(":do { /ip dhcp-server network remove [find comment=syntropy-mgmt] } on-error={}\n")
-	b.WriteString("/ip dhcp-server add name=mgmt-dhcp interface=bridge-syntropy-mgmt address-pool=mgmt-pool disabled=no lease-time=1h comment=syntropy-mgmt\n")
+	// conflict-detection stays off. The guest gateway uses proxy-arp, so its
+	// bridge MAC answers ARP for this subnet and the server otherwise marks
+	// every pool address as a conflict until the pool is empty.
+	b.WriteString("/ip dhcp-server add name=mgmt-dhcp interface=bridge-syntropy-mgmt address-pool=mgmt-pool disabled=no lease-time=1h conflict-detection=no comment=syntropy-mgmt\n")
 	b.WriteString("/ip dhcp-server network add address=192.168.88.0/24 gateway=192.168.88.1 dns-server=192.168.88.1,1.1.1.1 comment=syntropy-mgmt\n")
 	if mgmtPort != "" {
 		// RB-05 follow-up (2026-10-05 field incident): a portless mgmt bridge
@@ -840,7 +976,8 @@ func writeMgmtOOB(b *strings.Builder, mgmtPort string) {
 type firewallArgs struct {
 	wan           string
 	localMgmt     string
-	bridge        string
+	bridge        string // guest L3 interface (vlan-syntropy-hs when hotspotLayout)
+	guestNet      string // guest subnet, used to keep the AP VLAN from routing into it
 	wgPort        string
 	hubAddr       string // hub tunnel IP; non-empty pins the CoA accept (RB-03)
 	hotspotLayout bool
@@ -916,6 +1053,10 @@ func writeBaseFirewall(b *strings.Builder, a firewallArgs) {
 		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=input action=accept protocol=tcp dst-port=53 in-interface=%s comment=syntropy-lan-dns-tcp`, a.bridge)))
 		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=input action=accept protocol=udp dst-port=67 in-interface=%s comment=syntropy-lan-dhcp`, a.bridge)))
 		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=input action=accept protocol=icmp in-interface=%s comment=syntropy-lan-icmp`, a.bridge)))
+		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=input action=accept protocol=udp dst-port=67 in-interface=%s src-address=%s comment=syntropy-ap-dhcp`, APVLANName, APSubnet)))
+		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=input action=accept protocol=udp dst-port=53 in-interface=%s src-address=%s comment=syntropy-ap-dns-udp`, APVLANName, APSubnet)))
+		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=input action=accept protocol=tcp dst-port=53 in-interface=%s src-address=%s comment=syntropy-ap-dns-tcp`, APVLANName, APSubnet)))
+		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=input action=accept protocol=icmp in-interface=%s src-address=%s comment=syntropy-ap-icmp`, APVLANName, APSubnet)))
 		b.WriteString("# OOB mgmt bridge keeps DHCP/DNS/ICMP so the 192.168.88.x fallback stays usable\n")
 		b.WriteString(fwAdd(`/ip firewall filter add chain=input action=accept protocol=udp dst-port=67 in-interface=bridge-syntropy-mgmt comment=syntropy-mgmt-dhcp`))
 		b.WriteString(fwAdd(`/ip firewall filter add chain=input action=accept protocol=udp dst-port=53 in-interface=bridge-syntropy-mgmt comment=syntropy-mgmt-dns-udp`))
@@ -944,6 +1085,13 @@ func writeBaseFirewall(b *strings.Builder, a firewallArgs) {
 			b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=forward action=drop protocol=tcp dst-port=443 in-interface=%s tls-host=%s comment=syntropy-block-doh`, a.bridge, doh)))
 		}
 		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=input action=drop protocol=udp src-port=67 in-interface=%s comment=syntropy-drop-rogue-dhcp`, a.bridge)))
+		guestNet := a.guestNet
+		if guestNet == "" {
+			guestNet = "10.10.0.0/24"
+		}
+		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=forward action=drop in-interface=%s dst-address=%s comment=syntropy-drop-guest-ap`, a.bridge, APSubnet)))
+		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=forward action=drop in-interface=%s dst-address=%s comment=syntropy-drop-ap-guest`, APVLANName, guestNet)))
+		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=forward action=accept in-interface=%s out-interface-list=WAN comment=syntropy-ap-wan`, APVLANName)))
 	}
 	b.WriteString(fwAdd(`/ip firewall filter add chain=input action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-new`))
 	b.WriteString(fwAdd(`/ip firewall filter add chain=forward action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-fwd-new`))
@@ -1215,7 +1363,12 @@ func writeCapportLease(b *strings.Builder, portalFQDN, portalSlug string) {
 	// Lease script: on bind, mint a lease-scoped option 114 with the client
 	// MAC and attach it to the lease; on release, detach and remove it. The
 	// MAC's colons become dashes for the option name.
-	leaseScript := `:local capURL "%%URL%%"; :if ($leaseBound = "1") do={ :local macName $leaseActMAC; :while ([:typeof [:find $macName ":"]] != "nil") do={ :local p [:find $macName ":"]; :set macName ([:pick $macName 0 $p] . "-" . [:pick $macName ($p + 1) [:len $macName]]) }; :local optName ("syn-cap-" . $macName); :do { /ip dhcp-server option remove [find name=$optName] } on-error={}; :do { /ip dhcp-server option add name=$optName code=114 value=("'" . $capURL . "?mac=" . $leaseActMAC . "'") } on-error={ :log warning "SYNTROPY: capport lease option add failed" }; :do { /ip dhcp-server lease set [find where address=$leaseActIP and server=$leaseServerName] dhcp-option=$optName } on-error={ :log warning "SYNTROPY: capport lease option attach failed" } } else={ :do { /ip dhcp-server lease set [find where address=$leaseActIP and server=$leaseServerName] dhcp-option="" } on-error={} }`
+	// RouterOS refuses dhcp-option on a dynamic lease ("can not change dynamic
+	// lease"), which is why every bind logged "capport lease option attach
+	// failed" and option 114 never reached the phone. make-static first.
+	// comment=syntropy-capport marks only the leases this script froze, so
+	// release can delete them without removing an operator static lease.
+	leaseScript := `:local capURL "%%URL%%"; :local macName $leaseActMAC; :while ([:typeof [:find $macName ":"]] != "nil") do={ :local p [:find $macName ":"]; :set macName ([:pick $macName 0 $p] . "-" . [:pick $macName ($p + 1) [:len $macName]]) }; :local optName ("syn-cap-" . $macName); :if ($leaseBound = "1") do={ :do { /ip dhcp-server option remove [find name=$optName] } on-error={}; :do { /ip dhcp-server option add name=$optName code=114 value=("'" . $capURL . "?mac=" . $leaseActMAC . "'") } on-error={ :log warning "SYNTROPY: capport lease option add failed" }; :do { /ip dhcp-server lease make-static [find where address=$leaseActIP and server=$leaseServerName] } on-error={}; :do { /ip dhcp-server lease set [find where address=$leaseActIP and server=$leaseServerName] dhcp-option=$optName comment=syntropy-capport } on-error={ :log warning "SYNTROPY: capport lease option attach failed" } } else={ :do { /ip dhcp-server option remove [find name=$optName] } on-error={}; :do { /ip dhcp-server lease remove [find where address=$leaseActIP and server=$leaseServerName and comment=syntropy-capport] } on-error={} }`
 	leaseScript = strings.ReplaceAll(leaseScript, "%%URL%%", capURL)
 	fmt.Fprintf(b, "/ip dhcp-server set [find name=hs-dhcp] lease-script=\"%s\"\n", rosScriptEscaper.Replace(leaseScript))
 	b.WriteString("\n")
@@ -1324,7 +1477,14 @@ func sanitizeMgmtPass(nas string) string {
 	return s
 }
 
-// writeWalledGardenEntry emits hostname (dst-host) or IP (walled-garden ip) allow rules.
+// writeWalledGardenEntry emits the pre-auth allow for one host.
+//
+// The HTTP walled garden matches a Host header and does not cover TLS.
+// Unauthenticated TCP 443 is redirected to the local hotspot proxy, which
+// has no certificate for the portal name. An exact hostname is also added
+// on the IP walled garden with dst-host, so RouterOS resolves it and
+// refreshes the bypass when the address changes. A wildcard has no single
+// address and stays on the HTTP list only.
 func writeWalledGardenEntry(b *strings.Builder, host, comment string) {
 	host = strings.TrimSpace(host)
 	if host == "" || host == "localhost" {
@@ -1336,6 +1496,10 @@ func writeWalledGardenEntry(b *strings.Builder, host, comment string) {
 		return
 	}
 	fmt.Fprintf(b, "/ip hotspot walled-garden add dst-host=\"%s\" comment=\"%s\"\n", escapeRSC(host), escapeRSC(comment))
+	if strings.Contains(host, "*") {
+		return
+	}
+	fmt.Fprintf(b, ":do { /ip hotspot walled-garden ip add dst-host=\"%s\" protocol=tcp dst-port=443 action=accept comment=\"%s\" } on-error={ :log warning \"SYNTROPY: https allow failed for %s\" }\n", escapeRSC(host), escapeRSC(comment), escapeRSC(host))
 }
 
 // hostOnlyNoPort strips scheme, path, and :port from a host/URL for walled-garden dst-host.

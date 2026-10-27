@@ -6,7 +6,7 @@
 
 /* Syntropy / shadcn theme tokens (base-sera) */
 :root {
-  --radius: 0rem;
+  --radius: 0.375rem;
 
   /* Light Theme (Clean off-white, sharp high contrast zinc typography) */
   --card: oklch(1 0 0);
@@ -82,54 +82,46 @@
   --sidebar-border: #1e293b;
 }
 
-/* ── Captive Portal Adaptive Theme (Light & Dark) ── */
+/* ── Captive Portal Wallpaper & Ambient Support (Inherits shadcn base-sera theme tokens) ── */
 .portal-theme {
-  --portal-wallpaper-gradient: linear-gradient(to bottom, rgba(248, 250, 252, 0.90), rgba(248, 250, 252, 0.98));
   --background: #f8fafc;
-  --foreground: oklch(0.145 0 0);
+  --foreground: #020617;
   --card: #ffffff;
-  --card-foreground: oklch(0.145 0 0);
+  --card-foreground: #020617;
   --popover: #ffffff;
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: #18181b;
+  --popover-foreground: #020617;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #020617;
+  --border: #e2e8f0;
+  --input: #e2e8f0;
+  --primary: #0069a8;
   --primary-foreground: #ffffff;
-  --secondary: #f4f4f5;
-  --secondary-foreground: oklch(0.145 0 0);
-  --muted: #f4f4f5;
-  --muted-foreground: #71717a;
-  --accent: #f4f4f5;
-  --accent-foreground: #18181b;
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: #ffffff;
-  --border: #e4e4e7;
-  --input: #d4d4d8;
-  --ring: #18181b;
-  --radius: 0rem;
+  --ring: #0069a8;
+  --portal-wallpaper-gradient: linear-gradient(to bottom, rgba(248, 250, 252, 0.92), rgba(248, 250, 252, 0.98));
 }
 
 .dark .portal-theme,
-html.dark .portal-theme {
-  --portal-wallpaper-gradient: linear-gradient(to bottom, rgba(9, 9, 11, 0.88), rgba(9, 9, 11, 0.98));
-  --background: #09090b;
-  --foreground: oklch(0.985 0 0);
-  --card: #121215;
-  --card-foreground: oklch(0.985 0 0);
-  --popover: #121215;
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.985 0 0);
-  --primary-foreground: #09090b;
-  --secondary: #18181b;
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: #18181b;
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: #1e1e24;
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.637 0.237 25.331);
-  --destructive-foreground: #ffffff;
-  --border: rgba(255, 255, 255, 0.12);
-  --input: rgba(255, 255, 255, 0.20);
-  --ring: rgba(255, 255, 255, 0.40);
-  --radius: 0rem;
+html.dark .portal-theme,
+.portal-theme.dark,
+.portal-theme:is(.dark *) {
+  --background: #070a0f;
+  --foreground: #f4f7fa;
+  --card: #0b1220;
+  --card-foreground: #f4f7fa;
+  --popover: #0b1220;
+  --popover-foreground: #f4f7fa;
+  --muted: #111a2e;
+  --muted-foreground: #94a3b8;
+  --secondary: #111a2e;
+  --secondary-foreground: #f4f7fa;
+  --border: #1e293b;
+  --input: #1e293b;
+  --primary: #0069a8;
+  --primary-foreground: #ffffff;
+  --ring: #0069a8;
+  --portal-wallpaper-gradient: linear-gradient(to bottom, rgba(7, 10, 15, 0.88), rgba(7, 10, 15, 0.98));
 }
 
 
@@ -332,4 +324,31 @@ html.dark .portal-theme {
 .animate-shimmer {
   background-size: 200% 100%;
   animation: shimmer 4s linear infinite;
+}
+/* Settings layout responds to the available width inside the app sidebar. */
+[data-slot="sidebar-inset"]:has(.settings-workspace) { min-width: 0; }
+.settings-workspace { container-type: inline-size; container-name: settings; }
+.settings-content { container-type: inline-size; container-name: settings-content; }
+.settings-rail { display: none; }
+.portal-hidden { display: none; }
+.settings-workspace :is(button, input:not([type="checkbox"]), select),
+.settings-editor :is(button, input:not([type="checkbox"]), select) { min-height: 44px; }
+.settings-workspace button:disabled, .settings-editor button:disabled { cursor: default; }
+.settings-workspace summary, .settings-editor summary { min-height: 44px; }
+/* The sample phone uses its own height, rather than the browser viewport. */
+.settings-portal-sample .min-h-dvh { min-height: 560px; }
+@container settings (min-width: 56rem) {
+  .settings-layout { grid-template-columns: 208px minmax(0, 1fr); }
+  .settings-navigation { position: sticky; top: 24px; align-self: start; }
+  .settings-rail { display: block; }
+  .settings-compact-nav { display: none; }
+}
+@container settings-content (min-width: 52rem) {
+  .portal-editor-layout { grid-template-columns: minmax(0, 1fr) 360px; }
+  .portal-view-toggle { display: none; }
+  .portal-hidden { display: block; }
+  .portal-preview-panel { position: sticky; top: 24px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-workspace *, .settings-editor * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }

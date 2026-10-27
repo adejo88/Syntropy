@@ -33,6 +33,7 @@ import { NavMain } from "@/components/admin/nav-main";
 import { getTokenClaims } from "@/components/admin/use-admin-session";
 import { NavSecondary } from "@/components/admin/nav-secondary";
 import { NavUser } from "@/components/admin/nav-user";
+import { SyntropyIcon } from "@/components/brand/syntropy-logo";
 
 const navGroups = [
   {
@@ -66,7 +67,7 @@ const navGroups = [
   },
   {
     label: "Finance",
-    items: [{ href: "/admin/pnl", label: "Financial P&L", icon: Receipt }],
+    items: [{ href: "/admin/pnl", label: "Finance & reporting", icon: Receipt }],
   },
 ];
 
@@ -111,10 +112,7 @@ export function AppSidebar({
               render={<Link href="/admin" />}
               className="data-[slot=sidebar-menu-button]:p-1.5!"
             >
-              <span
-                className="inline-flex size-2.5 rounded-full bg-primary shadow-[0_0_10px_var(--primary)]"
-                aria-hidden
-              />
+              <SyntropyIcon size={20} />
               <span className="text-base font-semibold">Syntropy</span>
               <Badge
                 variant="outline"

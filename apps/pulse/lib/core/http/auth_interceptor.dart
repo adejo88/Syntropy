@@ -20,7 +20,7 @@ class AuthInterceptor extends Interceptor {
   final TokenStore tokens;
   final AppClock clock;
   final void Function() onCleared;
-  Future<String?>? _flight;
+  Future<_Refresh>? _flight;
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
@@ -30,7 +30,8 @@ class AuthInterceptor extends Interceptor {
     }
     final exp = memory.expiresAt;
     if (memory.refreshToken != null && exp != null && exp.difference(clock.now()) < const Duration(seconds: 60)) {
-      await _singleFlight();
+      final refreshed = await _singleFlight();
+      if (refreshed.rejected) onCleared();
     }
     final token = memory.accessToken;
     if (token != null) {
@@ -48,9 +49,14 @@ class AuthInterceptor extends Interceptor {
       handler.next(err);
       return;
     }
-    final access = await _singleFlight();
-    if (access == null) {
+    final refreshed = await _singleFlight();
+    if (refreshed.rejected) {
       onCleared();
+      handler.next(err);
+      return;
+    }
+    final access = refreshed.access;
+    if (access == null) {
       handler.next(err);
       return;
     }
@@ -64,7 +70,7 @@ class AuthInterceptor extends Interceptor {
     }
   }
 
-  Future<String?> _singleFlight() {
+  Future<_Refresh> _singleFlight() {
     final existing = _flight;
     if (existing != null) return existing;
     final future = _refresh();
@@ -72,27 +78,45 @@ class AuthInterceptor extends Interceptor {
     return future.whenComplete(() => _flight = null);
   }
 
-  Future<String?> _refresh() async {
+  Future<_Refresh> _refresh() async {
     final refresh = memory.refreshToken;
-    if (refresh == null || refresh.isEmpty) return null;
+    if (refresh == null || refresh.isEmpty) return const _Refresh.unavailable();
     try {
       final response = await _refreshDio.post<Map<String, dynamic>>(
         '/v1/auth/refresh',
         data: {'refresh_token': refresh},
       );
       final body = response.data;
-      if (body == null) return null;
-      final access = body['access_token'] as String?;
-      final next = body['refresh_token'] as String?;
+      if (body == null) return const _Refresh.unavailable();
+      final access = body['access_token'];
+      final next = body['refresh_token'];
       final expires = body['expires_in'];
-      if (access == null || next == null || expires is! int) return null;
+      if (access is! String || access.isEmpty || next is! String || next.isEmpty || expires is! int) {
+        return const _Refresh.unavailable();
+      }
       memory.apply(access: access, refresh: next, expiresIn: expires, now: clock.now());
       await tokens.write(next);
-      return access;
-    } on DioException {
-      memory.clear();
-      await tokens.delete();
-      return null;
+      return _Refresh.ok(access);
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 401) {
+        memory.clear();
+        await tokens.delete();
+        return const _Refresh.rejected();
+      }
+      return const _Refresh.unavailable();
     }
   }
+}
+
+class _Refresh {
+  const _Refresh._({required this.rejected, this.access});
+
+  const _Refresh.ok(String access) : this._(access: access, rejected: false);
+
+  const _Refresh.rejected() : this._(rejected: true);
+
+  const _Refresh.unavailable() : this._(rejected: false);
+
+  final String? access;
+  final bool rejected;
 }

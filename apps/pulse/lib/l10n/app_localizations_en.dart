@@ -21,6 +21,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get password => 'Password';
 
   @override
+  String get showPassword => 'Show password';
+
+  @override
+  String get hidePassword => 'Hide password';
+
+  @override
   String get home => 'Home';
 
   @override
@@ -106,6 +112,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get unlock => 'Unlock';
+
+  @override
+  String get stillSignedIn => 'You\'re still signed in';
+
+  @override
+  String get sessionKept =>
+      'Syntropy didn\'t answer. This phone keeps your sign-in until you sign out.';
+
+  @override
+  String get tryAgain => 'Try again';
 
   @override
   String get extend => 'Extend';

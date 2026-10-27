@@ -108,7 +108,7 @@ func (h *Handler) CreateRouter(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "site_id required")
 		return
 	}
-	rt, err := h.svc.CreateRouter(r.Context(), c.OrgID, c.Role, CreateRouterRequest{
+	rt, err := h.svc.CreateRouter(r.Context(), c.OrgID, c.UserID, c.Role, CreateRouterRequest{
 		SiteID: siteID, Name: req.Name, PortalSlug: req.PortalSlug,
 		EnforcementMode: req.EnforcementMode, HotspotLoginBaseURL: req.HotspotLoginBaseURL,
 	})
@@ -304,7 +304,7 @@ func (h *Handler) PatchRouter(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid json")
 		return
 	}
-	rt, err := h.svc.PatchRouter(r.Context(), c.OrgID, id, c.Role, req)
+	rt, err := h.svc.PatchRouter(r.Context(), c.OrgID, id, c.UserID, c.Role, req)
 	if err != nil {
 		writeFleetErr(w, err)
 		return
@@ -689,7 +689,7 @@ func (h *Handler) RegisterDevice(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid JSON body")
 		return
 	}
-	out, err := h.svc.RegisterDevice(r.Context(), c.OrgID, id, c.Role, req)
+	out, err := h.svc.RegisterDevice(r.Context(), c.OrgID, id, c.UserID, c.Role, req)
 	if err != nil {
 		writeFleetErr(w, err)
 		return
@@ -767,8 +767,8 @@ func (h *Handler) AddAccessPoint(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// RetryAccessPointBypass handles POST /v1/routers/{routerId}/access-points/{apId}/bypass.
-func (h *Handler) RetryAccessPointBypass(w http.ResponseWriter, r *http.Request) {
+// InstallAccessPoint handles POST /v1/routers/{routerId}/access-points/{apId}/install.
+func (h *Handler) InstallAccessPoint(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
 		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
@@ -784,7 +784,37 @@ func (h *Handler) RetryAccessPointBypass(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid access point id")
 		return
 	}
-	ap, push, err := h.svc.RetryAccessPointBypass(r.Context(), c.OrgID, routerID, apID, c.Role)
+	ap, push, err := h.svc.InstallAccessPoint(r.Context(), c.OrgID, routerID, apID, c.Role)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"access_point": ap,
+		"applied":      push.Applied,
+		"attempted":    push.Attempted,
+		"reason":       push.Reason,
+	})
+}
+
+// ClearAccessPointBypass handles POST /v1/routers/{routerId}/access-points/{apId}/clear-bypass.
+func (h *Handler) ClearAccessPointBypass(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	routerID, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	apID, err := uuid.Parse(chi.URLParam(r, "apId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid access point id")
+		return
+	}
+	ap, push, err := h.svc.ClearAccessPointBypass(r.Context(), c.OrgID, routerID, apID, c.Role)
 	if err != nil {
 		writeFleetErr(w, err)
 		return
@@ -834,7 +864,7 @@ func (h *Handler) RevokeDevice(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid device id")
 		return
 	}
-	if err := h.svc.RevokeDevice(r.Context(), c.OrgID, id, c.Role); err != nil {
+	if err := h.svc.RevokeDevice(r.Context(), c.OrgID, id, c.UserID, c.Role); err != nil {
 		writeFleetErr(w, err)
 		return
 	}
@@ -870,7 +900,7 @@ func (h *Handler) DeleteRouter(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
 		return
 	}
-	if err := h.svc.DeleteRouter(r.Context(), c.OrgID, id, c.Role); err != nil {
+	if err := h.svc.DeleteRouter(r.Context(), c.OrgID, id, c.UserID, c.Role); err != nil {
 		writeFleetErr(w, err)
 		return
 	}

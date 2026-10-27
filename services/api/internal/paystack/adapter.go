@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 )
@@ -44,7 +46,8 @@ func (a *Adapter) Verify(ctx context.Context, creds gateway.Credentials, provide
 		return gateway.VerifyResult{}, err
 	}
 	return gateway.VerifyResult{
-		Paid:              out.Paid,
+		Paid:     out.Paid,
+		Currency: out.Currency, Environment: out.Environment, PaidAt: out.PaidAt, Status: out.Status,
 		AmountKobo:        out.Amount,
 		Channel:           out.Channel,
 		ProviderTxID:      fmt.Sprintf("%d", out.ID),
@@ -67,33 +70,48 @@ func (a *Adapter) ParseWebhook(ctx context.Context, creds gateway.Credentials, h
 	var evt struct {
 		Event string `json:"event"`
 		Data  struct {
-			ID        int64  `json:"id"`
-			Reference string `json:"reference"`
-			Amount    int64  `json:"amount"`
-			Channel   string `json:"channel"`
-			Status    string `json:"status"`
+			ID                   json.RawMessage `json:"id"`
+			Reference            string          `json:"reference"`
+			TransactionReference string          `json:"transaction_reference"`
+			Transaction          json.RawMessage `json:"transaction"`
+			Amount               int64           `json:"amount"`
+			Currency             string          `json:"currency"`
+			Channel              string          `json:"channel"`
+			Status               string          `json:"status"`
+			RefundedAt           *time.Time      `json:"refunded_at"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &evt); err != nil {
 		return gateway.WebhookEvent{}, err
 	}
+	ref := firstNonEmpty(evt.Data.TransactionReference, evt.Data.Reference)
+	var transaction struct {
+		Reference string `json:"reference"`
+	}
+	if json.Unmarshal(evt.Data.Transaction, &transaction) == nil && ref == "" {
+		ref = transaction.Reference
+	}
+	id := strings.Trim(string(evt.Data.ID), "\"")
+	if id == "null" {
+		id = ""
+	}
 	kind := "ignore"
-	switch evt.Event {
-	case "charge.success":
-		if evt.Data.Status == "success" || evt.Data.Status == "" {
+	status := evt.Data.Status
+	switch {
+	case evt.Event == "charge.success":
+		if status == "success" || status == "" {
 			kind = "paid"
 		}
-	case "charge.refunded", "refund.processed":
+	case strings.HasPrefix(evt.Event, "refund."):
 		kind = "refund"
-	case "charge.dispute.create", "charge.dispute.remind":
+		status = strings.TrimPrefix(evt.Event, "refund.")
+	case strings.HasPrefix(evt.Event, "charge.dispute."):
 		kind = "dispute"
+		status = strings.TrimPrefix(evt.Event, "charge.dispute.")
 	}
-	return gateway.WebhookEvent{
-		Kind:              kind,
-		ProviderReference: evt.Data.Reference,
-		ProviderTxID:      fmt.Sprintf("%d", evt.Data.ID),
-		AmountKobo:        evt.Data.Amount,
-		Channel:           evt.Data.Channel,
-		Raw:               body,
-	}, nil
+	var occurred time.Time
+	if evt.Data.RefundedAt != nil {
+		occurred = *evt.Data.RefundedAt
+	}
+	return gateway.WebhookEvent{AccountID: creds.AccountID, Environment: creds.Environment, Kind: kind, EventID: id, Status: status, Currency: evt.Data.Currency, OccurredAt: occurred, ProviderReference: ref, ProviderTxID: id, AmountKobo: evt.Data.Amount, Channel: evt.Data.Channel, Raw: body}, nil
 }

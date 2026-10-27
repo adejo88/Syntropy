@@ -7,7 +7,6 @@ import {
   ArrowLeft,
   Loader2,
   RefreshCw,
-  Wifi,
 } from "lucide-react";
 import {
   fetchPackages,
@@ -166,19 +165,18 @@ function SessionStatsContent() {
       bannerUrl={branding?.banner_url}
       backgroundUrl={branding?.background_url}
       accentColor={accent}
-      announcement={branding?.announcement_banner}
-      amenities={branding?.amenities}
-      locationNote={branding?.location_note}
-      title="Session & Data Usage"
-      subtitle="Live stats for your active Wi‑Fi connection."
+      themePreset={branding?.theme_preset}
+      title={null}
+      subtitle={null}
       showNdpaBadge={branding?.show_ndpa_badge !== false}
+      align="start"
     >
       <div className="space-y-4">
         {/* Navigation Breadcrumb / Return Link */}
         <div className="flex items-center justify-between px-1">
           <Link
             href={`/p/${slug}${typeof window !== "undefined" ? window.location.search : ""}`}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
+            className="inline-flex min-h-10 items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
           >
             <ArrowLeft className="size-3.5" />
             <span>Back to Wi‑Fi Portal</span>
@@ -188,7 +186,7 @@ function SessionStatsContent() {
             type="button"
             onClick={() => void loadStats(true)}
             disabled={refreshing}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
+            className="inline-flex min-h-10 items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
           >
             <RefreshCw
               className={`size-3 ${refreshing ? "animate-spin text-primary" : ""}`}
@@ -199,7 +197,7 @@ function SessionStatsContent() {
 
         {/* Error Banner */}
         {error && (
-          <div className="flex items-start gap-2.5 border border-destructive/30 bg-destructive/5 p-3.5 text-xs font-medium text-destructive">
+          <div className="flex items-start gap-2.5 rounded-none border border-destructive/20 bg-destructive/10 p-3.5 text-xs font-medium text-destructive">
             <span>{error}</span>
           </div>
         )}
@@ -207,7 +205,7 @@ function SessionStatsContent() {
         {/* Loading Skeleton */}
         {loading && (
           <div className="space-y-4">
-            <div className="flex items-center justify-center gap-3 border border-border bg-card p-8 shadow-xs">
+            <div className="flex items-center justify-center gap-3 rounded-none border border-border/70 bg-card/60 p-8">
               <Loader2 className="size-5 animate-spin text-primary" />
               <span className="text-sm font-semibold text-foreground">
                 Fetching live session details…

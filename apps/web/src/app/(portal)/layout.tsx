@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
  */
 export default function PortalLayout({ children }: { children: ReactNode }) {
   return (
-    <div className="min-h-dvh bg-background text-foreground portal-theme antialiased">
+    <div className="min-h-dvh bg-background text-foreground portal-theme antialiased w-full overflow-x-hidden selection:bg-primary/20 selection:text-primary">
       {children}
     </div>
   );

@@ -1,0 +1,79 @@
+{
+  "fps": 60,
+  "duration_seconds": 3.2,
+  "dimensions": [
+    3840,
+    2160
+  ],
+  "final_frame_checks": {
+    "logo-colour": {
+      "max_channel_difference": 0,
+      "mean_channel_difference": 0,
+      "differing_channels": 0,
+      "total_channels": 8294400
+    },
+    "logo-dark": {
+      "max_channel_difference": 0,
+      "mean_channel_difference": 0,
+      "differing_channels": 0,
+      "total_channels": 8294400
+    },
+    "logo-mono": {
+      "max_channel_difference": 0,
+      "mean_channel_difference": 0,
+      "differing_channels": 0,
+      "total_channels": 8294400
+    },
+    "logo-white": {
+      "max_channel_difference": 0,
+      "mean_channel_difference": 0,
+      "differing_channels": 0,
+      "total_channels": 8294400
+    },
+    "icon-colour": {
+      "max_channel_difference": 0,
+      "mean_channel_difference": 0,
+      "differing_channels": 0,
+      "total_channels": 8294400
+    },
+    "icon-dark": {
+      "max_channel_difference": 0,
+      "mean_channel_difference": 0,
+      "differing_channels": 0,
+      "total_channels": 8294400
+    },
+    "icon-mono": {
+      "max_channel_difference": 0,
+      "mean_channel_difference": 0,
+      "differing_channels": 0,
+      "total_channels": 8294400
+    },
+    "icon-white": {
+      "max_channel_difference": 0,
+      "mean_channel_difference": 0,
+      "differing_channels": 0,
+      "total_channels": 8294400
+    }
+  },
+  "mobile_no_overflow": true,
+  "reduced_motion": {
+    "state": {
+      "elapsed": 3200,
+      "playing": false,
+      "reduced": true,
+      "animationCount": 0
+    },
+    "opacities": [
+      "1",
+      "1",
+      "1",
+      "1",
+      "1",
+      "1"
+    ],
+    "replayDisabled": true
+  },
+  "pause_verified": true,
+  "white_variant": true,
+  "browser_errors": []
+}

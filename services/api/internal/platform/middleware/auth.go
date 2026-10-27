@@ -10,10 +10,6 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 )
 
-type principalKeyType struct{}
-
-var principalKey principalKeyType
-
 // Authenticate validates Bearer access JWT and stores Claims on the context.
 func Authenticate(tokens *auth.TokenService) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -29,7 +25,7 @@ func Authenticate(tokens *auth.TokenService) func(http.Handler) http.Handler {
 				httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Invalid or expired token")
 				return
 			}
-			ctx := context.WithValue(r.Context(), principalKey, claims)
+			ctx := auth.WithClaims(r.Context(), claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -101,8 +97,7 @@ func RequirePlatformAdmin() func(http.Handler) http.Handler {
 
 // Principal returns member claims if present.
 func Principal(ctx context.Context) (*auth.Claims, bool) {
-	c, ok := ctx.Value(principalKey).(*auth.Claims)
-	return c, ok
+	return auth.ClaimsFrom(ctx)
 }
 
 // OrgID is a convenience accessor.

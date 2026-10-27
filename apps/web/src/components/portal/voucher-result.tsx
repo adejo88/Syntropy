@@ -103,18 +103,18 @@ export function VoucherResult({
     : "";
 
   return (
-    <div className="overflow-hidden rounded-none border border-border bg-card p-5 sm:p-6 shadow-xs space-y-4">
+    <div className="rounded-none border border-border/80 bg-card/60 p-5 sm:p-6 space-y-4">
       {/* Top Banner */}
       <div className="flex items-start gap-3">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-none border border-border bg-muted/60 text-foreground shadow-2xs">
-          <Ticket className="size-5" />
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-none border border-border/60 bg-muted/40 text-foreground">
+          <Ticket className="size-5 text-emerald-500" />
         </span>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm sm:text-base font-bold uppercase tracking-wider text-foreground">
+            <h2 className="text-base font-semibold text-foreground">
               Digital Wi‑Fi Voucher
             </h2>
-            <span className="inline-flex items-center gap-1 rounded-none border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest text-emerald-400">
+            <span className="inline-flex items-center gap-1 rounded-none border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
               <Check className="size-2.5" />
               Ready
             </span>
@@ -126,9 +126,9 @@ export function VoucherResult({
         </div>
       </div>
 
-      {/* Ticket Pass Cutout Display (Sera Style) */}
-      <div className="relative overflow-hidden rounded-none border border-dashed border-border bg-muted/40 p-5 text-center space-y-1">
-        <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
+      {/* Ticket Pass Display */}
+      <div className="relative overflow-hidden rounded-none border border-border/70 bg-card/80 p-5 text-center space-y-1">
+        <p className="text-xs font-medium text-muted-foreground">
           Voucher Code
         </p>
         <p
@@ -147,7 +147,7 @@ export function VoucherResult({
           {slug && connectHref && (
             <a
               href={`${connectHref}${connectHref.includes("?") ? "&" : "?"}code=${encodeURIComponent(display)}`}
-              className="flex h-12 items-center justify-center gap-2 rounded-none bg-primary px-3 text-sm font-bold uppercase tracking-widest text-primary-foreground shadow-xs transition-colors hover:bg-primary/90"
+              className="flex h-12 items-center justify-center gap-2 rounded-none bg-emerald-600 hover:bg-emerald-500 px-4 text-sm font-semibold normal-case text-white shadow-none transition-colors"
             >
               <Ticket className="size-4" aria-hidden />
               <span>Use it now</span>
@@ -155,47 +155,47 @@ export function VoucherResult({
           )}
 
           <div className="grid grid-cols-3 gap-2">
-          <button
-            type="button"
-            onClick={() => void copy()}
-            className={cn(
-              "flex h-11 items-center justify-center gap-1.5 rounded-none border px-3 text-xs font-bold uppercase tracking-wider shadow-2xs transition-colors",
-              copied
-                ? "border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                : "border-border bg-card text-foreground hover:bg-muted/40",
-            )}
-          >
-            {copied ? (
-              <>
-                <Check className="size-3.5 text-emerald-700 dark:text-emerald-400" />
-                <span>Copied</span>
-              </>
-            ) : (
-              <>
-                <Copy className="size-3.5 text-muted-foreground" />
-                <span>Copy</span>
-              </>
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => void copy()}
+              className={cn(
+                "flex h-11 items-center justify-center gap-1.5 rounded-none border px-3 text-xs font-medium transition-colors",
+                copied
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                  : "border-border/40 bg-background/80 text-foreground hover:bg-muted/50",
+              )}
+            >
+              {copied ? (
+                <>
+                  <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3.5 text-muted-foreground" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => void share()}
-            className="flex h-11 items-center justify-center gap-1.5 rounded-none border border-border bg-card px-3 text-xs font-bold uppercase tracking-wider text-foreground shadow-2xs transition-colors hover:bg-muted/40"
-          >
-            <Share2 className="size-3.5 text-muted-foreground" />
-            <span>Share</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => void share()}
+              className="flex h-11 items-center justify-center gap-1.5 rounded-none border border-border/40 bg-background/80 px-3 text-xs font-medium text-foreground hover:bg-muted/50 transition-colors"
+            >
+              <Share2 className="size-3.5 text-muted-foreground" />
+              <span>Share</span>
+            </button>
 
-          <a
-            href={wa}
-            target="_blank"
-            rel="noreferrer"
-            className="flex h-11 items-center justify-center gap-1.5 rounded-none bg-[#25D366] px-3 text-xs font-bold uppercase tracking-wider text-white shadow-2xs transition-colors hover:bg-[#20bd5a]"
-          >
-            <MessageCircle className="size-3.5" />
-            <span>WhatsApp</span>
-          </a>
+            <a
+              href={wa}
+              target="_blank"
+              rel="noreferrer"
+              className="flex h-11 items-center justify-center gap-1.5 rounded-none bg-[#25D366] px-3 text-xs font-semibold normal-case text-white hover:bg-[#20bd5a] transition-colors"
+            >
+              <MessageCircle className="size-3.5" />
+              <span>WhatsApp</span>
+            </a>
           </div>
         </div>
       ) : (
@@ -205,8 +205,8 @@ export function VoucherResult({
       )}
 
       {/* Instructions */}
-      <div className="rounded-none bg-muted/40 border border-border p-3.5 text-[11px] leading-relaxed text-muted-foreground space-y-1">
-        <p className="font-bold uppercase tracking-wider text-foreground">How to connect on your phone or laptop:</p>
+      <div className="rounded-none bg-muted/20 border border-border/60 p-4 text-xs leading-relaxed text-muted-foreground space-y-1">
+        <p className="font-semibold text-foreground">How to connect on your phone or laptop:</p>
         <ol className="list-decimal pl-4 space-y-0.5">
           <li>Connect to this Wi‑Fi network.</li>
           <li>When the login page opens, enter the code above (or tap Use it now).</li>

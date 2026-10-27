@@ -72,6 +72,13 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | :--- | :--- |
 | **Brand identity (canonical)** | [`brand/syntropy-brand-identity.md`](./brand/syntropy-brand-identity.md) |
 | Domain research | [`research/2026-08-03-syntropy-domain-research.md`](./research/2026-08-03-syntropy-domain-research.md) |
+| Accounting implementation and rollout | [`implementation/2026-10-09-accounting-and-reporting.md`](./implementation/2026-10-09-accounting-and-reporting.md) |
+| Financial accounting and money integrity | [`research/2026-10-09-financial-accounting-controls.md`](./research/2026-10-09-financial-accounting-controls.md) |
+| Customer accounts implementation plan | [`implementation/2026-10-09-self-service-customer-accounts-plan.md`](./implementation/2026-10-09-self-service-customer-accounts-plan.md) |
+| Deferred account wallets and renewals (R2/R3) | [`implementation/2026-10-09-customer-accounts-deferred-wallet-renewals.md`](./implementation/2026-10-09-customer-accounts-deferred-wallet-renewals.md) |
+| Customer accounts research and scope | [`research/2026-10-08-self-service-customer-accounts-data-plans.md`](./research/2026-10-08-self-service-customer-accounts-data-plans.md) |
+| Customer accounts design audit | [`research/2026-10-09-self-service-customer-accounts-audit.md`](./research/2026-10-09-self-service-customer-accounts-audit.md) |
+| Multi-tenant external portal, FreeRADIUS, and WireGuard | [`research/2026-10-24-multitenant-external-portal-aaa.md`](./research/2026-10-24-multitenant-external-portal-aaa.md) |
 | Historical naming research (pre-Syntropy) | [`research/2026-08-03-brand-naming-jos-premium.md`](./research/2026-08-03-brand-naming-jos-premium.md) |
 
 ### 2. Requirements
@@ -94,6 +101,7 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | **VPS edge plane + org inventory** | [`design/2026-08-07-vps-edge-plane-org-provisioning.md`](./design/2026-08-07-vps-edge-plane-org-provisioning.md) | Single VPS; host WG; Docker core+edge via deploy script; org create = DB inventory only |
 | **Contabo / VPS install** | [`ops/2026-08-07-contabo-vps-install.md`](./ops/2026-08-07-contabo-vps-install.md) | `deploy/vps/deploy.sh` one-command deploy |
 | **OpenShip VPS** | [`ops/2026-10-03-openship-vps-self-deploy.md`](./ops/2026-10-03-openship-vps-self-deploy.md) | New project on the existing OpenShip server; edge serves `syntropy.com.ng` |
+| **Multi-tenant external portal and AAA** | [`design/2026-10-24-multitenant-external-portal-aaa.md`](./design/2026-10-24-multitenant-external-portal-aaa.md) | Site venue, RADIUS client tiers, verified company signup. Draft from the 2026-10-24 research. |
 
 ### 4. Domain language
 
@@ -228,3 +236,6 @@ First code PR: **PR-01** monorepo skeleton (see implementation plan).
 ---
 
 *Syntropy by Salanium Technologies — Order in the network. Documentation baseline 2026-08-03; rebrand 2026-08-04.*
+
+- [Customer accounts R1 release and rollout](implementation/2026-10-09-customer-accounts-release.md)
+- [ADR 0015: Customer account ownership](adr/0015-customer-account-ownership.md)

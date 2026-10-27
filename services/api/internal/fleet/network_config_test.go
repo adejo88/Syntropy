@@ -38,8 +38,13 @@ func TestRenderNetworkConfigRSC(t *testing.T) {
 			t.Errorf("network rsc missing %q", want)
 		}
 	}
-	if strings.Contains(rsc, "interface=ether1 comment=syntropy-hs-port") {
-		t.Fatal("WAN ether1 must not be added as bridge port")
+	for _, line := range strings.Split(rsc, "\n") {
+		if strings.Contains(line, "interface=ether1") && strings.Contains(line, "syntropy-hs-port") {
+			t.Fatal("WAN ether1 must not be added as bridge port")
+		}
+	}
+	if !strings.Contains(rsc, "address-pool=static-only") || !strings.Contains(rsc, "vlan-filtering=yes") {
+		t.Fatal("network apply must install static-only AP DHCP and enable VLAN filtering")
 	}
 	if !strings.Contains(rsc, "security-profiles add name=syntropy-hs-open") {
 		t.Fatal("captive SSID must use a dedicated open profile")
@@ -81,14 +86,128 @@ func TestRenderRSCCompleteSiteKitPorts(t *testing.T) {
 		WifiEnabled:    true,
 		WifiSSID:       "Shop Free",
 	})
-	if !strings.Contains(rsc, "interface=ether2 comment=syntropy-hs-port") {
+	if !strings.Contains(rsc, "interface=ether2 pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port") {
 		t.Fatal("complete kit should attach ether2 to Hotspot bridge")
 	}
-	if strings.Contains(rsc, "interface=ether1 comment=syntropy-hs-port") {
+	if strings.Contains(rsc, "interface=ether1 pvid=100") {
 		t.Fatal("must not bridge WAN")
 	}
 	if !strings.Contains(rsc, `Shop Free`) {
 		t.Fatal("wifi ssid missing")
+	}
+}
+
+func TestNetworkConfigVLANCutoverOrder(t *testing.T) {
+	req := NetworkConfigRequest{}
+	req.Services.Hotspot = true
+	req.Hotspot.GatewayCIDR = "10.10.0.1/24"
+	req.Bridge.Ports = []string{"ether2", "ether3"}
+	req.WANInterface = "ether1"
+	req.AccessPointUplinks = []string{"ether3"}
+	ops := NetworkConfigOps(req, "syn-test")
+	if len(ops) > 200 {
+		t.Fatalf("network apply is %d ops; hub rejects more than 200", len(ops))
+	}
+	rsc := opsToRSC(ops)
+	arm := strings.Index(rsc, "name=syntropy-vlan-rollback")
+	move := strings.Index(rsc, "comment=syntropy-hs-gateway interface=vlan-syntropy-hs")
+	filter := strings.Index(rsc, "vlan-filtering=yes")
+	if arm < 0 || move < 0 || filter < 0 || !(arm < move && move < filter) {
+		t.Fatalf("rollback must be armed before the gateway moves and disarmed after filtering: arm=%d move=%d filter=%d", arm, move, filter)
+	}
+	if strings.Count(rsc, "vlan-filtering=yes") != 1 {
+		t.Fatal("filtering is set once, last")
+	}
+	if !strings.Contains(rsc, "interface=vlan-syntropy-hs list=LAN") || !strings.Contains(rsc, "interface=vlan-syntropy-ap list=LAN") {
+		t.Fatal("LAN list must be the VLAN interfaces")
+	}
+	if strings.Contains(rsc, "type=bypassed") {
+		t.Fatal("network apply must not add a hotspot bypass")
+	}
+	for _, op := range ops {
+		if !allowedMenuKey(op.Menu) {
+			t.Fatalf("menu %s is not allow-listed", op.Menu)
+		}
+	}
+	last := ops[len(ops)-1]
+	if last.Menu != "/system/scheduler" || last.Action != OpActionRemoveWhere {
+		t.Fatalf("disarm must be the last op, got %+v", last)
+	}
+}
+
+func TestNetworkConfigEmptyPortsDoNotStrip(t *testing.T) {
+	var req NetworkConfigRequest
+	req.Services.Hotspot = true
+	req.WiFi.Enabled = true
+	req.WiFi.Interface = "wlan1"
+	ops, report := networkConfigPlan(req, "syn-test")
+	for _, op := range ops {
+		if op.Menu == "/interface/bridge/port" {
+			t.Fatalf("empty port list must not touch bridge ports: %+v", op)
+		}
+	}
+	var flagged bool
+	for _, item := range report {
+		if item.Code == "ports" && !item.OK {
+			flagged = true
+		}
+	}
+	if !flagged {
+		t.Fatal("empty port list must be reported as not ok")
+	}
+}
+
+func TestNetworkConfigDetachesPortBeforeAdd(t *testing.T) {
+	var req NetworkConfigRequest
+	req.Services.Hotspot = true
+	req.Bridge.Ports = []string{"ether2"}
+	req.WANInterface = "ether1"
+	ops := NetworkConfigOps(req, "syn-test")
+	detached, added := false, false
+	for _, op := range ops {
+		if op.Menu != "/interface/bridge/port" {
+			continue
+		}
+		switch op.Action {
+		case OpActionRemoveWhere:
+			if op.Match["interface"] == "ether2" {
+				if added {
+					t.Fatal("detach must run before the port add")
+				}
+				detached = true
+			}
+		case OpActionAdd:
+			if op.Params["interface"] != "ether2" {
+				continue
+			}
+			if op.Optional {
+				t.Fatal("a rejected port add must fail the apply")
+			}
+			if !detached {
+				t.Fatal("ether2 must be removed from its current bridge before it is added")
+			}
+			added = true
+		}
+	}
+	if !detached || !added {
+		t.Fatalf("detach=%v add=%v", detached, added)
+	}
+}
+
+func TestNetworkConfigUnselectedRadioStaysOffVLAN(t *testing.T) {
+	var req NetworkConfigRequest
+	req.Services.Hotspot = true
+	req.Bridge.Ports = []string{"ether2"}
+	req.WANInterface = "ether1"
+	req.WiFi.Enabled = true
+	req.WiFi.Interface = "wlan1"
+	for _, op := range NetworkConfigOps(req, "syn-test") {
+		if op.Menu == "/interface/bridge/vlan" && strings.Contains(op.Params["untagged"], "wlan1") {
+			t.Fatalf("unselected radio joined the VLAN table: %+v", op.Params)
+		}
+		if op.Menu == "/interface/bridge/port" && op.Params["interface"] == "wlan1" {
+			t.Fatalf("unselected radio was added as a bridge port: %+v", op.Params)
+		}
 	}
 }
 

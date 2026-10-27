@@ -1,0 +1,36 @@
+{
+  "svgPaints": {
+    "Logo-colour": [
+      "#0069a8",
+      "#082f49"
+    ],
+    "Icon-colour": [
+      "#0069a8",
+      "#082f49"
+    ],
+    "Logo-dark": [
+      "#0069a8",
+      "#082f49",
+      "#fafafa"
+    ],
+    "Icon-dark": [
+      "#0069a8",
+      "#082f49"
+    ],
+    "Logo-mono": [
+      "#082f49"
+    ],
+    "Icon-mono": [
+      "#082f49"
+    ],
+    "Logo-white": [
+      "#ffffff"
+    ],
+    "Icon-white": [
+      "#ffffff"
+    ]
+  },
+  "primaryOpaquePixels": 116122,
+  "navyOpaquePixels": 169696,
+  "foldColor": "#082F49"
+}

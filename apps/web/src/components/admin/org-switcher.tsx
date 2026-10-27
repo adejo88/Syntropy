@@ -3,10 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Building2, ChevronsUpDown, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import {
-  authFetch,
-  type OrgMembership,
-} from "@/lib/api";
+import { authFetch, type OrgMembership } from "@/lib/api";
 import { setAdminToken } from "@/lib/auth-storage";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,6 +15,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { Badge } from "@/components/ui/badge";
+import { useSettingsEdit } from "@/components/admin/settings/settings-change-guard";
 
 export function OrgSwitcher({
   token,
@@ -26,6 +24,7 @@ export function OrgSwitcher({
   token: string;
   onSwitched?: () => void;
 }) {
+  const request = useSettingsEdit(false);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<OrgMembership[]>([]);
   const [currentOrgId, setCurrentOrgId] = useState<string>("");
@@ -147,8 +146,8 @@ export function OrgSwitcher({
                 <li key={m.org_id}>
                   <button
                     type="button"
-                    disabled={switching === m.org_id}
-                    onClick={() => void switchTo(m.org_id)}
+                    disabled={!!switching}
+                    onClick={() => request(() => void switchTo(m.org_id))}
                     className="flex w-full items-center justify-between gap-2 rounded-none border border-border bg-card/40 px-3 py-3 text-left text-sm transition-colors hover:bg-sidebar-accent/60"
                   >
                     <div className="min-w-0">
@@ -158,7 +157,10 @@ export function OrgSwitcher({
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
-                      <Badge variant="outline" className="text-[10px] uppercase">
+                      <Badge
+                        variant="outline"
+                        className="text-[10px] uppercase"
+                      >
                         {m.role}
                       </Badge>
                       {active ? (

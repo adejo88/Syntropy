@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
@@ -131,7 +132,7 @@ func (h *Handler) EraseSubject(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "phone required")
 		return
 	}
-	n, err := privacy.EraseSubject(r.Context(), h.svc.Pool(), c.OrgID, req.Phone)
+	n, err := privacy.EraseSubject(r.Context(), h.svc.Pool(), c.OrgID, req.Phone, c.UserID)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "erasure failed")
 		return
@@ -243,12 +244,28 @@ func (h *Handler) SwitchOrg(w http.ResponseWriter, r *http.Request) {
 	pair, err := h.auth.SwitchOrg(r.Context(), c.UserID, orgID, c.Email)
 	if err != nil {
 		if errors.Is(err, auth.ErrMemberInactive) {
+			// A member probing an org they do not belong to is cross-tenant
+			// access evidence — denied, recorded against the target org.
+			h.auth.RecordAudit(r.Context(), auditlog.Event{
+				OrgID:       &orgID,
+				ActorUserID: &c.UserID,
+				Action:      "auth.org_switch",
+				Outcome:     auditlog.OutcomeDenied,
+				Reason:      "ORG_NOT_MEMBER",
+				Metadata:    map[string]any{"from_org_id": c.OrgID, "email": c.Email},
+			})
 			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Not a member of that organization")
 			return
 		}
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "switch org failed")
 		return
 	}
+	h.auth.RecordAudit(r.Context(), auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: &c.UserID,
+		Action:      "auth.org_switch",
+		Metadata:    map[string]any{"from_org_id": c.OrgID, "email": c.Email},
+	})
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"access_token":  pair.AccessToken,
 		"token_type":    "Bearer",

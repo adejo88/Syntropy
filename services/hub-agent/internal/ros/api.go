@@ -212,6 +212,9 @@ func parseUptime(s string) int64 {
 
 type apiConn struct {
 	conn net.Conn
+	// reopen dials a new API session and logs in again. RouterOS applies a
+	// group policy change only to sessions opened after the change. Nil in tests.
+	reopen func() error
 }
 
 func (a *apiConn) login(user, pass string) error {
@@ -286,7 +289,12 @@ func (a *apiConn) talk(words []string) ([][]string, error) {
 			continue
 		}
 		out = append(out, sent)
-		if sent[0] == "!done" || sent[0] == "!trap" || sent[0] == "!fatal" {
+		// A failed command is !trap followed by !done. Stopping on !trap
+		// leaves that !done in the socket, and the next command reads it
+		// (or the previous trap) as its own reply. Seen on MAIN ROUTER:
+		// /ip/address remove_where reported "device already added as bridge
+		// port", which was the bridge-port add before it.
+		if sent[0] == "!done" || sent[0] == "!fatal" {
 			break
 		}
 	}

@@ -36,6 +36,9 @@ type NetworkConfigRequest struct {
 		LocalAddress string `json:"local_address"`
 	} `json:"pppoe"`
 	WANInterface string `json:"wan_interface"`
+	// AccessPointUplinks is filled from router_access_points before apply.
+	// A client value is overwritten so the trunk list matches the database.
+	AccessPointUplinks []string `json:"access_point_uplinks,omitempty"`
 }
 
 // ApplyReportItem is one line in the success toast / job report.
@@ -118,46 +121,80 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 	// --- Bridge ---
 	// Set, don't remove. Deleting the bridge orphans the gateway address,
 	// DHCP server, and firewall rules on the old interface id. The add is
-	// optional so a bridge the bootstrap already created does not abort the
-	// batch. proxy-arp is the MikroTik hotspot gateway mode.
+	// not optional: a real create failure must stop the batch before the
+	// gateway is moved onto a missing interface. "already exists" is a
+	// success in the hub, and the script wrapper still tolerates a retry.
+	// proxy-arp lives on the guest VLAN interface, not the bridge.
 	ops = append(ops,
 		setOp("/interface/bridge", map[string]string{"name": bridge}, map[string]string{
-			"arp": "proxy-arp", "comment": "syntropy-hotspot", "disabled": "no",
+			"arp": "enabled", "comment": "syntropy-hotspot", "disabled": "no",
 		}),
-		ConfigOp{
-			Menu: "/interface/bridge", Action: OpActionAdd, Optional: true,
-			Params: map[string]string{"name": bridge, "arp": "proxy-arp", "comment": "syntropy-hotspot"},
-		},
+		addOp("/interface/bridge", map[string]string{
+			"name": bridge, "arp": "enabled", "comment": "syntropy-hotspot",
+		}),
+		addOp("/interface/vlan", map[string]string{
+			"name": GuestVLANName, "interface": bridge, "vlan-id": fmt.Sprint(GuestVLANID),
+			"arp": "proxy-arp", "comment": "syntropy-hs-vlan",
+		}),
+		setOp("/interface/vlan", map[string]string{"name": GuestVLANName}, map[string]string{
+			"interface": bridge, "vlan-id": fmt.Sprint(GuestVLANID), "arp": "proxy-arp",
+		}),
 	)
+	ops = append(ops, ensureManagementPlaneOps()...)
 	report = append(report, ApplyReportItem{Code: "bridge", Message: "Bridge ensured (not recreated): " + bridge, OK: true})
 
 	// --- Bridge ports (customer LAN/WLAN; never WAN) ---
-	ops = append(ops, rmWhere("/interface/bridge/port", map[string]string{"comment": "syntropy-hs-port"}))
+	uplinkSet := map[string]bool{}
+	for _, port := range distinctPorts(p.AccessPointUplinks) {
+		uplinkSet[port] = true
+	}
 	if len(ports) == 0 {
+		// Do not delete the ports the seed already installed. An empty
+		// form used to rmWhere every syntropy-hs-port and then fail the
+		// address add against a bridge the optional create had hidden.
 		report = append(report, ApplyReportItem{Code: "ports", Message: "No bridge ports selected", OK: false})
 	} else {
+		ops = append(ops,
+			rmWhere("/interface/bridge/port", map[string]string{"comment": "syntropy-hs-port"}),
+			rmWhere("/interface/bridge/port", map[string]string{"comment": "syntropy-ap-port"}),
+		)
 		for _, ifc := range ports {
-			op := addOp("/interface/bridge/port", map[string]string{
-				"bridge": bridge, "interface": ifc, "comment": "syntropy-hs-port",
-			})
-			op.Optional = true
-			ops = append(ops, op)
+			frame := "admit-only-untagged-and-priority-tagged"
+			comment := "syntropy-hs-port"
+			if uplinkSet[ifc] {
+				frame = "admit-all"
+				comment = "syntropy-ap-port"
+			}
+			// A customer port often still sits on the factory bridge.
+			// RouterOS refuses the add until that membership is gone.
+			ops = append(ops,
+				rmWhere("/interface/bridge/port", map[string]string{"interface": ifc}),
+				addOp("/interface/bridge/port", map[string]string{
+					"bridge": bridge, "interface": ifc, "pvid": fmt.Sprint(GuestVLANID),
+					"frame-types": frame, "ingress-filtering": "yes", "comment": comment,
+				}),
+			)
 		}
 		report = append(report, ApplyReportItem{
 			Code: "ports", Message: "Bridge ports added: " + strings.Join(ports, ", "), OK: true,
 		})
 	}
 
+	// Arm the flat-bridge restore before the gateway leaves the bridge.
+	// Disarm only after vlan-filtering=yes, which is the last successful op.
+	ops = append(ops, armVLANRollbackOps(hsGW)...)
+	ops = append(ops, lanMembershipOps()...)
+
 	// --- Gateway IP, pool, DHCP ---
 	ops = append(ops,
 		rmWhere("/ip/address", map[string]string{"comment": "syntropy-hs-gateway"}),
-		addOp("/ip/address", map[string]string{"address": hsGW, "interface": bridge, "comment": "syntropy-hs-gateway"}),
+		addOp("/ip/address", map[string]string{"address": hsGW, "interface": GuestVLANName, "comment": "syntropy-hs-gateway"}),
 		rmWhere("/ip/pool", map[string]string{"name": "hs-pool"}),
 		addOp("/ip/pool", map[string]string{"name": "hs-pool", "ranges": hsPool}),
 		rmWhere("/ip/dhcp-server", map[string]string{"name": "hs-dhcp"}),
 		rmWhere("/ip/dhcp-server/network", map[string]string{"comment": "syntropy-hs"}),
 		addOp("/ip/dhcp-server", map[string]string{
-			"name": "hs-dhcp", "interface": bridge, "address-pool": "hs-pool",
+			"name": "hs-dhcp", "interface": GuestVLANName, "address-pool": "hs-pool",
 			"disabled": "no", "lease-time": lease, "authoritative": "yes", "comment": "syntropy-hs",
 		}),
 		addOp("/ip/dhcp-server/network", map[string]string{
@@ -166,8 +203,8 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 	)
 	report = append(report,
 		ApplyReportItem{Code: "ip_pool", Message: "IP pool created: " + hsPool, OK: true},
-		ApplyReportItem{Code: "ip_address", Message: "IP address assigned to bridge: " + hsGW, OK: true},
-		ApplyReportItem{Code: "dhcp", Message: "DHCP server configured on " + bridge, OK: true},
+		ApplyReportItem{Code: "ip_address", Message: "IP address assigned to guest VLAN: " + hsGW, OK: true},
+		ApplyReportItem{Code: "dhcp", Message: "DHCP server configured on " + GuestVLANName, OK: true},
 	)
 
 	// --- Hotspot DNS + profile + server (aligned with bootstrap v8) ---
@@ -192,12 +229,12 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 				"session-timeout": "0s", "idle-timeout": "none", "shared-users": "unlimited",
 			}),
 			addOp("/ip/hotspot", map[string]string{
-				"name": "hs-syntropy", "interface": bridge, "profile": "syntropy-profile",
+				"name": "hs-syntropy", "interface": GuestVLANName, "profile": "syntropy-profile",
 				"disabled": "no", "address-pool": "hs-pool", "idle-timeout": "5m",
 			}),
 		)
 		if p.Hotspot.AntiSharing {
-			ops = append(ops, singleDeviceOps(bridge)...)
+			ops = append(ops, singleDeviceOps(GuestVLANName)...)
 		}
 		report = append(report,
 			ApplyReportItem{Code: "hotspot", Message: "Hotspot server configured (dns-name=" + profileDNS + ")", OK: true},
@@ -277,21 +314,10 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 			wifiOps[i] = opt(wifiOps[i])
 		}
 		ops = append(ops, wifiOps...)
-		// Bridge-port adds: skip interfaces already bridged by the ports loop
-		// (duplicate add traps on RouterOS); these are best-effort like the
-		// zero-touch `:do {...}` wrappers.
-		bridged := map[string]bool{}
-		for _, pr := range ports {
-			bridged[pr] = true
-		}
-		for _, ifc := range []string{wifiIface} {
-			if bridged[ifc] {
-				continue
-			}
-			op := addOp("/interface/bridge/port", map[string]string{"bridge": bridge, "interface": ifc, "comment": "syntropy-hs-port"})
-			op.Optional = true
-			ops = append(ops, op)
-		}
+		// The radio joins the bridge only when the operator selected it.
+		// Guessing wlan1 here put a missing interface into the VLAN table,
+		// and that add is not optional, so the whole apply failed. On the
+		// L009 the radio is wifi1.
 		report = append(report, ApplyReportItem{Code: "wifi", Message: "WiFi SSID configured: " + ssid, OK: true})
 	}
 
@@ -313,6 +339,20 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 
 	// WireGuard health is cloud-side; note in report
 	report = append(report, ApplyReportItem{Code: "wg_health", Message: "WireGuard health check scheduled (cloud)", OK: true})
+
+	vlanPorts := append([]string{}, ports...)
+	vlanPorts = append(vlanPorts, p.AccessPointUplinks...)
+	ops = append(ops, bridgeVLANOps(vlanPorts, p.AccessPointUplinks)...)
+	if enableHS {
+		ops = append(ops, guestPlaneFirewallOps(hsNet)...)
+	}
+	// Filtering is the last mutating op. A failure earlier leaves the bridge
+	// flat and the rollback scheduler armed. Disarm runs only after filtering
+	// is accepted, because the hub stops the batch on the first failure.
+	ops = append(ops, setOp("/interface/bridge", map[string]string{"name": bridge}, map[string]string{
+		"vlan-filtering": "yes",
+	}))
+	ops = append(ops, disarmVLANRollbackOps()...)
 
 	return ops, report
 }

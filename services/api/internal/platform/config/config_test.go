@@ -160,6 +160,10 @@ func TestAllowSignupDefaultFollowsProductionLock(t *testing.T) {
 		t.Setenv("SYNTROPY_HUB_AGENT_TOKEN", "a-long-random-hub-token-not-an-example")
 		t.Setenv("SYNTROPY_ENV", "")
 		t.Setenv("SYNTROPY_ALLOW_SIGNUP", "")
+		t.Setenv("SYNTROPY_PAYSTACK_MOCK", "0")
+		t.Setenv("SYNTROPY_COMMS_MOCK", "0")
+		t.Setenv("SYNTROPY_SEED_ADMIN_EMAIL", "")
+		t.Setenv("SYNTROPY_SEED_ADMIN_PASSWORD", "")
 		t.Setenv("SYNTROPY_PUBLIC_API_BASE", "http://localhost")
 		t.Setenv("SYNTROPY_PUBLIC_PORTAL_BASE", "http://localhost")
 		for k, v := range overrides {

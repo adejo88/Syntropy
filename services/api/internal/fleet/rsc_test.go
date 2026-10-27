@@ -82,7 +82,7 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		"/radius incoming set accept=yes port=3799",
 		"/ip hotspot profile add name=syntropy-profile use-radius=yes",
 		"login-by=http-pap,mac,cookie,mac-cookie",
-		"/ip hotspot add name=hs-syntropy interface=bridge-syntropy-hs profile=syntropy-profile",
+		"/ip hotspot add name=hs-syntropy interface=vlan-syntropy-hs profile=syntropy-profile",
 		`lease-script=":local capURL \"https://gate.syntropy.io/v1/captive/lab-gate\"`,
 		"comment=syntropy-capport",
 		"dst-host=\"gate.syntropy.io\"",
@@ -101,7 +101,9 @@ func TestRenderRSCFullZeroTouch(t *testing.T) {
 		"hotspot/connect.html",
 		"/ip dhcp-client",
 		"address=10.10.0.1/24",
-		"arp=proxy-arp comment=syntropy-hotspot",
+		"arp=enabled comment=syntropy-hotspot",
+		"arp=proxy-arp comment=syntropy-hs-vlan",
+		"address-pool=static-only",
 		"name=hs-pool",
 		"name=hs-dhcp",
 		"action=masquerade",
@@ -306,8 +308,8 @@ func TestRenderRSCHardeningBaseline(t *testing.T) {
 	if fwdBlock < 0 || fwdEst < 0 || fwdBlock < fwdEst {
 		t.Fatal("guest→WG forward block missing or misordered")
 	}
-	if !strings.Contains(rsc, "chain=forward action=drop in-interface=bridge-syntropy-hs out-interface=wg-syntropy comment=syntropy-fwd-block-guest-wg") {
-		t.Fatal("forward block must be scoped to the hotspot bridge and wg-syntropy")
+	if !strings.Contains(rsc, "chain=forward action=drop in-interface=vlan-syntropy-hs out-interface=wg-syntropy comment=syntropy-fwd-block-guest-wg") {
+		t.Fatal("forward block must be scoped to the guest VLAN and wg-syntropy")
 	}
 
 	// RB-07 (revised 2026-10-05): bogon drops come after the management/service
@@ -334,8 +336,8 @@ func TestRenderRSCHardeningBaseline(t *testing.T) {
 	}
 	// RB-09: guest hygiene rules present and scoped to the hotspot bridge.
 	for _, want := range []string{
-		"chain=forward action=drop protocol=tcp dst-port=25 in-interface=bridge-syntropy-hs out-interface-list=WAN comment=syntropy-block-smtp",
-		"chain=input action=drop protocol=udp src-port=67 in-interface=bridge-syntropy-hs comment=syntropy-drop-rogue-dhcp",
+		"chain=forward action=drop protocol=tcp dst-port=25 in-interface=vlan-syntropy-hs out-interface-list=WAN comment=syntropy-block-smtp",
+		"chain=input action=drop protocol=udp src-port=67 in-interface=vlan-syntropy-hs comment=syntropy-drop-rogue-dhcp",
 		"tls-host=cloudflare-dns.com comment=syntropy-block-doh",
 		"tls-host=use-application-dns.net comment=syntropy-block-doh",
 	} {
@@ -369,10 +371,16 @@ func TestRenderRSCPinsCoAWhenHubAddressGiven(t *testing.T) {
 	if !strings.Contains(rsc, "dst-port=3799 in-interface=wg-syntropy src-address=10.66.0.1 comment=syntropy-coa-in") {
 		t.Fatal("CoA accept must be pinned to the hub tunnel address when provided")
 	}
+	if !strings.Contains(rsc, `/radius add service=login address="10.66.0.1" secret="secret" timeout=1s comment=syntropy-coa-source`) {
+		t.Fatal("CoA source must be a login-only radius entry for the hub address")
+	}
 	p2 := fullModeParams()
 	rsc2 := RenderRSC(p2)
 	if strings.Contains(rsc2, "dst-port=3799 in-interface=wg-syntropy src-address=") {
 		t.Fatal("CoA accept must stay interface-only when no hub address is provided")
+	}
+	if strings.Contains(rsc2, "syntropy-coa-source") {
+		t.Fatal("CoA source entry must be omitted when the hub address is unknown")
 	}
 }
 
@@ -450,6 +458,25 @@ func TestRenderRSCCapportHostIsWalledGardened(t *testing.T) {
 		}
 		if !allowed[hostOnlyNoPort(p.APIHost)] {
 			t.Fatalf("case %d: API host %q is not walled-garden allowlisted (entries: %v)", i, hostOnlyNoPort(p.APIHost), allowed)
+		}
+		// The HTTP hostname list does not cover TLS. Exact portal and API
+		// names get an IP-menu dst-host rule, which RouterOS keeps resolved.
+		httpsRe := regexp.MustCompile(`/ip hotspot walled-garden ip add dst-host="([^"]+)" protocol=tcp dst-port=443 action=accept`)
+		httpsHosts := map[string]bool{}
+		for _, hit := range httpsRe.FindAllStringSubmatch(rsc, -1) {
+			httpsHosts[hit[1]] = true
+		}
+		if !httpsHosts[capURL.Hostname()] {
+			t.Fatalf("case %d: option-114 host %q has no tcp/443 dst-host allow", i, capURL.Hostname())
+		}
+		if !httpsHosts[hostOnlyNoPort(p.APIHost)] {
+			t.Fatalf("case %d: API host %q has no tcp/443 dst-host allow", i, hostOnlyNoPort(p.APIHost))
+		}
+		if strings.Contains(rsc, `dst-address=[:resolve`) {
+			t.Fatalf("case %d: HTTPS allow must use dst-host so RouterOS refreshes the address", i)
+		}
+		if strings.Contains(rsc, `/ip hotspot walled-garden ip add dst-host="*.`) {
+			t.Fatalf("case %d: wildcard host must not be added to the IP walled garden", i)
 		}
 	}
 }
@@ -665,7 +692,7 @@ func TestRenderRSCWifiEnabledEmitsRadioOnce(t *testing.T) {
 		{"/ip hotspot user profile add name=syntropy-5dev", 1},
 		{"name=\"wlan1\"", 1},
 		{"name=\"wifi1\"", 1},
-		{"interface=$synRadio comment=syntropy-hs-port", 2},
+		{"interface=$synRadio pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port", 2},
 	} {
 		if n := strings.Count(rsc, want.token); n != want.count {
 			t.Errorf("%q appears %d times, want %d", want.token, n, want.count)
@@ -1093,7 +1120,7 @@ func TestRenderRSCFooterPortTruth(t *testing.T) {
 	p2.MgmtPort = "ether2"
 	rsc2 := RenderRSC(p2)
 	for _, port := range []string{"ether3", "ether4", "ether5", "ether6", "ether7", "ether8", "sfp1"} {
-		if !strings.Contains(rsc2, "interface="+port+" comment=syntropy-hs-port") {
+		if !strings.Contains(rsc2, "interface="+port+" pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port") {
 			t.Errorf("portless render must attach %s to the hotspot", port)
 		}
 	}
@@ -1112,6 +1139,8 @@ func TestRenderRSCCapportLeaseScript(t *testing.T) {
 		`/ip dhcp-server set [find name=hs-dhcp] lease-script="`,
 		"code=114",
 		`on-error={ :log warning \"SYNTROPY: capport lease option add failed\" }`,
+		`lease make-static [find where address=\$leaseActIP and server=\$leaseServerName]`,
+		`comment=syntropy-capport`,
 		`on-error={ :log warning \"SYNTROPY: capport lease option attach failed\" }`,
 	} {
 		if !strings.Contains(rsc, want) {

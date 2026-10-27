@@ -188,7 +188,8 @@ func (c *Client) Verify(ctx context.Context, creds gateway.Credentials, provider
 	st := strings.ToUpper(out.Data.Status)
 	paid := st == "SUCCESS" || st == "SUCCESSFUL"
 	return gateway.VerifyResult{
-		Paid:              paid,
+		Paid:     paid,
+		Currency: out.Data.Amount.Currency, Environment: creds.Environment, Status: out.Data.Status,
 		AmountKobo:        out.Data.Amount.Total,
 		ProviderTxID:      out.Data.OrderNo,
 		ProviderReference: firstNonEmpty(out.Data.Reference, providerRef),
@@ -239,11 +240,13 @@ func (c *Client) ParseWebhook(ctx context.Context, creds gateway.Credentials, he
 		}
 	}
 	kind := "ignore"
-	if strings.EqualFold(evt.Payload.Status, "SUCCESS") || strings.EqualFold(evt.Payload.Status, "SUCCESSFUL") {
+	status := evt.Payload.Status
+	if strings.EqualFold(status, "SUCCESS") || strings.EqualFold(status, "SUCCESSFUL") {
 		kind = "paid"
 	}
 	if evt.Payload.Refunded {
 		kind = "refund"
+		status = "processed"
 	}
 	amt, err := parseAmountKobo(evt.Payload.Amount)
 	if err != nil {
@@ -252,6 +255,9 @@ func (c *Client) ParseWebhook(ctx context.Context, creds gateway.Credentials, he
 	ch := strings.ToLower(firstNonEmpty(evt.Payload.Instrument, evt.Payload.Channel))
 	return gateway.WebhookEvent{
 		Kind:              kind,
+		Status:            status,
+		Currency:          evt.Payload.Currency,
+		EventID:           evt.Payload.TransactionID,
 		ProviderReference: evt.Payload.Reference,
 		ProviderTxID:      evt.Payload.TransactionID,
 		AmountKobo:        amt,

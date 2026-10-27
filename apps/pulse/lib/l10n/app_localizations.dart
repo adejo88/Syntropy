@@ -118,6 +118,18 @@ abstract class AppLocalizations {
   /// **'Password'**
   String get password;
 
+  /// No description provided for @showPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Show password'**
+  String get showPassword;
+
+  /// No description provided for @hidePassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide password'**
+  String get hidePassword;
+
   /// No description provided for @home.
   ///
   /// In en, this message translates to:
@@ -285,6 +297,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unlock'**
   String get unlock;
+
+  /// No description provided for @stillSignedIn.
+  ///
+  /// In en, this message translates to:
+  /// **'You\'re still signed in'**
+  String get stillSignedIn;
+
+  /// No description provided for @sessionKept.
+  ///
+  /// In en, this message translates to:
+  /// **'Syntropy didn\'t answer. This phone keeps your sign-in until you sign out.'**
+  String get sessionKept;
+
+  /// No description provided for @tryAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get tryAgain;
 
   /// No description provided for @extend.
   ///

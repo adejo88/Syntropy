@@ -41,11 +41,11 @@ class HomeController extends Notifier<HomeUi> {
     final repo = ref.read(operateRepositoryProvider);
     final now = ref.read(clockProvider).now();
     final date = LagosDay.bounds(now).date;
-    final revenueFuture = repo.revenueKobo(date);
+    final financeFuture = repo.financeSummary(from: date, to: date);
     final sessionsFuture = repo.sessions();
     final sitesFuture = repo.sites();
     final routersFuture = repo.routers();
-    final revenue = await revenueFuture;
+    final finance = await financeFuture;
     final sessions = await sessionsFuture;
     final sites = await sitesFuture;
     final routers = await routersFuture;
@@ -62,7 +62,7 @@ class HomeController extends Notifier<HomeUi> {
     ];
     final up = sites.where((site) => siteIsUp(named, site.id, now)).length;
     return HomeSnapshot(
-      revenueKobo: revenue,
+      revenueKobo: finance.revenueKobo,
       onlineSessions: sessions.where((row) => row.online).length,
       sitesUp: up,
       sitesTotal: sites.length,
@@ -71,6 +71,9 @@ class HomeController extends Notifier<HomeUi> {
           DownRouter(siteName: router.siteName, routerName: router.name),
       ],
       fetchedAt: now,
+      collectionsKobo: finance.collectionsKobo,
+      deferredKobo: finance.deferredKobo,
+      policy: finance.policy,
     );
   }
 }

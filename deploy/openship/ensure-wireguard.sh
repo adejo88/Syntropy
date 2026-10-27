@@ -149,6 +149,18 @@ docker exec syntropy-os-wireguard sh -c \
   'ip -4 addr show dev wg0 | grep -q "inet 10.0.0.1/24 " || ip addr replace 10.0.0.1/24 dev wg0'
 docker exec syntropy-os-wireguard ip route replace 10.0.0.0/24 dev wg0
 
+# The two commands above are kernel state, so a container restart or host boot
+# silently returns to the /32-no-route blackhole (seen again 2026-10-18 after a
+# 15:45Z reboot: peers handshaked, every ros dial to 10.0.0.2:8728 timed out).
+# Write the same correction into the persisted wg-quick conf so boot fixes itself.
+docker exec syntropy-os-wireguard sh -c '
+  f=/config/wg_confs/wg0.conf
+  [ -s "$f" ] || exit 0
+  sed -i "s|^Address = 10.0.0.1\$|Address = 10.0.0.1/24|" "$f"
+  grep -q "ip route replace 10.0.0.0/24" "$f" ||
+    sed -i "s|^PostUp = .*\$|&; ip route replace 10.0.0.0/24 dev wg0|" "$f"
+'
+
 # OpenShip publishes the RADIUS container on 127.0.0.1 only, so a router on
 # the internet gets "connection refused" and the captive login falls back to
 # the portal. Deliver public UDP 1812/1813 to that localhost socket.
@@ -163,6 +175,41 @@ docker run --rm --privileged --pid=host alpine:3.21 \
     done
     echo radius-published
   "'
+
+# Both of those are volatile kernel state, so a host reboot silently removes
+# them and re-outages authentication for the whole fleet at once (2026-10-18
+# 15:45Z reboot: routers got "connection refused" for 15 hours and every
+# captive portal looped). Install the same correction as a boot unit.
+if ! systemctl is-active --quiet syntropy-radius-publish.service; then
+  echo "installing RADIUS publish boot unit"
+  cat >/usr/local/bin/syntropy-radius-publish.sh <<'EOS'
+#!/bin/sh
+# Deliver public UDP 1812/1813 to the RADIUS container's loopback socket.
+sysctl -w net.ipv4.conf.all.route_localnet=1 >/dev/null
+for port in 1812 1813; do
+  iptables -t nat -C PREROUTING -p udp --dport ${port} -j DNAT --to-destination 127.0.0.1:${port} 2>/dev/null ||
+    iptables -t nat -A PREROUTING -p udp --dport ${port} -j DNAT --to-destination 127.0.0.1:${port}
+done
+EOS
+  chmod 0755 /usr/local/bin/syntropy-radius-publish.sh
+  echo 'net.ipv4.conf.all.route_localnet = 1' >/etc/sysctl.d/90-syntropy-radius.conf
+  cat >/etc/systemd/system/syntropy-radius-publish.service <<'EOS'
+[Unit]
+Description=Syntropy: publish RADIUS UDP 1812/1813 on the public address
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/syntropy-radius-publish.sh
+
+[Install]
+WantedBy=multi-user.target
+EOS
+  systemctl daemon-reload
+  systemctl enable --now syntropy-radius-publish.service
+fi
 
 docker stop "$image_container" >/dev/null 2>&1 || true
 echo "wireguard and hub-agent are up on ${net}"

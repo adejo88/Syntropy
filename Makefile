@@ -1,10 +1,11 @@
 # Syntropy monorepo — Phase 0
-.PHONY: bootstrap up down migrate api web worker hub test test-api test-web test-radius lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke
+.PHONY: bootstrap up down migrate api web worker hub test test-api test-web test-radius lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke compose-local-up compose-local-down compose-local-logs compose-local-ps
 
 ROOT := $(abspath .)
 API  := $(ROOT)/services/api
 WEB  := $(ROOT)/apps/web
 COMPOSE := docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env
+COMPOSE_LOCAL := docker compose -f deploy/compose/docker-compose.local.yml --env-file deploy/compose/.env
 
 export SYNTROPY_DATABASE_URL ?= postgres://syntropy_app:syntropy_app_dev@localhost:5433/syntropy?sslmode=disable
 export SYNTROPY_DATABASE_MIGRATE_URL ?= postgres://syntropy_migrate:syntropy_migrate_dev@localhost:5433/syntropy?sslmode=disable
@@ -85,6 +86,25 @@ compose-logs:
 
 compose-ps:
 	$(COMPOSE) ps
+
+## Local dev stack with live UI reload and debug logging
+compose-local-up:
+	@test -f deploy/compose/.env || cp deploy/compose/.env.example deploy/compose/.env
+	$(COMPOSE_LOCAL) up -d --build
+	@echo "Stack starting…"; sleep 3; $(COMPOSE_LOCAL) ps
+	@echo "App     http://localhost:3000/          (Next.js dev with hot reload)"
+	@echo "API     http://localhost:8088/healthz   (Syntropy API in debug)"
+	@echo "Hub     http://127.0.0.1:8090/healthz"
+	@echo "Radius  UDP :1812 / :1813"
+
+compose-local-down:
+	$(COMPOSE_LOCAL) down
+
+compose-local-logs:
+	$(COMPOSE_LOCAL) logs -f --tail=100
+
+compose-local-ps:
+	$(COMPOSE_LOCAL) ps
 
 api:
 	cd $(API) && go run ./cmd/api

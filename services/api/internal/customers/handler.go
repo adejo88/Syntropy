@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
@@ -121,6 +122,14 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// A PII export is itself a privacy-relevant event: record who pulled it.
+	auditlog.RecordStandalone(r.Context(), h.svc.pool, auditlog.Event{
+		OrgID:       &c.OrgID,
+		ActorUserID: &c.UserID,
+		Action:      "customer.export",
+		EntityType:  "customer",
+		EntityID:    &id,
+	})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
@@ -141,6 +150,14 @@ func (h *Handler) Erase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	auditlog.RecordStandalone(r.Context(), h.svc.pool, auditlog.Event{
+		OrgID:       &c.OrgID,
+		ActorUserID: &c.UserID,
+		Action:      "customer.erase",
+		EntityType:  "customer",
+		EntityID:    &id,
+		Metadata:    map[string]any{"regulation": "NDPR"},
+	})
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"erased": true})
 }
 

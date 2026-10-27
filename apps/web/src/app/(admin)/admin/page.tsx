@@ -126,12 +126,11 @@ export default function AdminHome() {
     if (!silent) setLoading(true);
     setError(null);
     try {
-      const [orgRes, pnlRes, routersRes, agentsRes, aaaRes, payRes] =
+      const [orgRes, pnlRes, routersRes, aaaRes, payRes] =
         await Promise.all([
           authFetch("/v1/orgs/me", token),
           authFetch("/v1/reports/pnl", token),
           authFetch("/v1/routers", token),
-          authFetch("/v1/agents", token),
           authFetch("/v1/aaa/overview", token),
           paymentsLoaded.current
             ? Promise.resolve(null)
@@ -144,9 +143,11 @@ export default function AdminHome() {
       }
 
       let revKobo = 0;
+      let salesKobo = 0;
       if (pnlRes.ok) {
         const pnl = await pnlRes.json();
         revKobo = pnl.revenue_kobo ?? 0;
+        salesKobo = pnl.voucher_sales_kobo ?? 0;
       }
 
       let rTotal = 0;
@@ -162,17 +163,6 @@ export default function AdminHome() {
           );
           rOnline = [...statuses.values()].filter((s) => s.online).length;
         }
-      }
-
-      let floatKobo = 0;
-      if (agentsRes.ok) {
-        const aData = await agentsRes.json();
-        const agentsList = aData.items ?? aData ?? [];
-        floatKobo = agentsList.reduce(
-          (acc: number, ag: { wallet_balance_kobo?: number }) =>
-            acc + (ag.wallet_balance_kobo ?? 0),
-          0,
-        );
       }
 
       let activeEnts = 0;
@@ -197,10 +187,10 @@ export default function AdminHome() {
 
       setTelemetry({
         revenueKobo: revKobo,
+        voucherSalesKobo: salesKobo,
         activeEntitlementsCount: activeEnts,
         routersTotal: rTotal,
         routersOnline: rOnline,
-        agentFloatKobo: floatKobo,
         provisionedUsers: provisioned,
         accepts24h,
         rejects24h,

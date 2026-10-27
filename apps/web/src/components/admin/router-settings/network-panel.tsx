@@ -36,7 +36,7 @@ type Desired = {
     lease_time?: string;
   };
   bridge?: { name?: string; ports?: string[] };
-  wifi?: { enabled?: boolean; ssid?: string };
+  wifi?: { enabled?: boolean; ssid?: string; interface?: string };
   pppoe?: { enabled?: boolean };
   wan_interface?: string;
 };
@@ -80,7 +80,11 @@ export function RouterNetworkPanel({
   const [wifiSsid, setWifiSsid] = useState(
     desired.wifi?.ssid || "Syntropy WiFi",
   );
-  const [ports, setPorts] = useState<string[]>(desired.bridge?.ports ?? []);
+  const [wifiIface, setWifiIface] = useState(desired.wifi?.interface || "");
+  const [ports, setPorts] = useState<string[]>(() => {
+    const wanName = router.wan_interface || desired.wan_interface || "ether1";
+    return (desired.bridge?.ports ?? []).filter((name) => isCustomerPort(name, wanName));
+  });
   const [ifaces, setIfaces] = useState<RouterInterface[]>([]);
   const [detecting, setDetecting] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -89,7 +93,7 @@ export function RouterNetworkPanel({
   const wan = router.wan_interface || desired.wan_interface || "ether1";
 
   const selectable = useMemo(
-    () => ifaces.filter((i) => i.name !== wan && !i.is_wan_candidate),
+    () => ifaces.filter((i) => isCustomerPort(i.name, wan) && !i.is_wan_candidate),
     [ifaces, wan],
   );
 
@@ -105,10 +109,12 @@ export function RouterNetworkPanel({
       const body = await res.json();
       const items = (body.items ?? []) as RouterInterface[];
       setIfaces(items);
+      const radio = firstRadio(items);
+      if (radio) setWifiIface(radio);
       if (ports.length === 0) {
         setPorts(
           items
-            .filter((i) => !i.is_wan_candidate && !i.disabled && i.name !== wan)
+            .filter((i) => !i.disabled && !i.is_wan_candidate && isCustomerPort(i.name, wan))
             .map((i) => i.name),
         );
       }
@@ -125,6 +131,10 @@ export function RouterNetworkPanel({
       toast.message("Router is offline", {
         description: "Wait until the tunnel is online, or use Setup to copy a script.",
       });
+      return;
+    }
+    if (ports.length === 0) {
+      setError("Select at least one LAN port. Detect lists the live ether, SFP, and radio ports.");
       return;
     }
     setApplying(true);
@@ -148,7 +158,7 @@ export function RouterNetworkPanel({
             bridge: { name: "bridge-syntropy-hs", ports },
             wifi: {
               enabled: wifiEnabled,
-              interface: "wlan1",
+              interface: wifiIface,
               ssid: wifiSsid.trim(),
             },
             pppoe: {
@@ -350,8 +360,9 @@ export function RouterNetworkPanel({
             </div>
             {selectable.length === 0 && ports.length === 0 ? (
               <p className="text-xs text-muted-foreground">
-                Detect ports from the live router, or apply with the last saved
-                set.
+                Detect ports from the live router. Apply stays off until a LAN
+                port is selected. The WAN, loopback, bridges, and the tunnel
+                are left off the list.
               </p>
             ) : (
               <div className="flex flex-wrap gap-2">
@@ -377,7 +388,7 @@ export function RouterNetworkPanel({
           <Button
             type="button"
             onClick={() => void apply()}
-            disabled={applying}
+            disabled={applying || ports.length === 0}
           >
             {applying ? (
               <Loader2 className="size-4 animate-spin" />
@@ -394,6 +405,20 @@ export function RouterNetworkPanel({
 
 // JobFallbackBlock renders the per-op failure report and the zero-touch
 // command only when the live push failed or was not attempted.
+function isCustomerPort(name: string, wan: string): boolean {
+  const n = name.trim();
+  if (n === "" || n === wan) return false;
+  return /^(ether|sfp|qsfp|combo|wifi|wlan)\d+$/i.test(n);
+}
+
+function firstRadio(items: RouterInterface[]): string {
+  const names = new Set(items.map((i) => i.name));
+  for (const candidate of ["wifi1", "wlan1", "wifi2", "wlan2"]) {
+    if (names.has(candidate)) return candidate;
+  }
+  return "";
+}
+
 function JobFallbackBlock({
   job,
   failures,

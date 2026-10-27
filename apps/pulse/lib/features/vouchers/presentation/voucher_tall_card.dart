@@ -4,6 +4,7 @@ import 'package:barcode/barcode.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:syntropy_pulse/app/brand_logo.dart';
 import 'package:syntropy_pulse/domain/money.dart';
 import 'package:syntropy_pulse/features/operate/domain/operate_models.dart';
 import 'package:syntropy_pulse/features/vouchers/domain/voucher_message.dart';
@@ -54,7 +55,7 @@ class QrBarcodePainter extends CustomPainter {
         ..color = color
         ..style = PaintingStyle.fill;
       for (final element in barcode.make(data, width: size.width, height: size.height)) {
-        if (element is BarcodeBar) {
+        if (element is BarcodeBar && element.black) {
           canvas.drawRect(
             Rect.fromLTWH(element.left, element.top, element.width, element.height),
             paint,
@@ -165,425 +166,301 @@ class VoucherTallCard extends StatelessWidget {
     return Container(
       constraints: const BoxConstraints(maxWidth: 320),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF0F172A), // Deep slate blue
-            Color(0xFF020617), // Near black
-          ],
-        ),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0x4000F0FF), width: 1.2),
+        color: Colors.white, // Crisp white card background
+        borderRadius: BorderRadius.zero,
+        border: Border.all(color: const Color(0xFFE2E8F0), width: 1.5),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x3300F0FF),
-            blurRadius: 18,
-            offset: Offset(0, 6),
-          ),
-          BoxShadow(
-            color: Color(0x66000000),
-            blurRadius: 24,
-            offset: Offset(0, 10),
+            color: Color(0x12000000),
+            blurRadius: 14,
+            offset: Offset(0, 4),
           ),
         ],
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(22),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Top Accent Bar
-            Container(
-              height: 4,
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Color(0xFF00F0FF), // Neon cyan
-                    Color(0xFF10B981), // Emerald mint
-                  ],
-                ),
-              ),
-            ),
-
-            // Top Header: Brand + Badge
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-              child: Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(
-                          color: const Color(0x2000F0FF),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Icon(
-                          Icons.wifi_tethering,
-                          size: 14,
-                          color: Color(0xFF00F0FF),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      const Text(
-                        'SYNTROPY',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.2,
-                          color: Color(0xFF00F0FF),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                    decoration: BoxDecoration(
-                      color: const Color(0x1A10B981),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: const Color(0x4D10B981)),
-                    ),
-                    child: const Text(
-                      'SECURE PASS',
-                      style: TextStyle(
-                        fontSize: 8,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.6,
-                        color: Color(0xFF10B981),
-                      ),
-                    ),
-                  ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Top Accent Bar: Syntropy Cobalt to Teal gradient
+          Container(
+            height: 3.5,
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  Color(0xFF0069A8), // Syntropy Cobalt
+                  Color(0xFF00B8A9), // Syntropy Teal
                 ],
               ),
             ),
+          ),
 
-            // Plan Hero & Price
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    planName.isEmpty ? 'WI-FI ACCESS' : planName.toUpperCase(),
-                    style: const TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.5,
-                      color: Colors.white,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      Text(
-                        formatNaira(voucher.priceKobo),
-                        style: const TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w900,
-                          color: Color(0xFF10B981),
-                        ),
-                      ),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: const Color(0x1FFFFFFF),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.timer_outlined, size: 11, color: Color(0xFF94A3B8)),
-                                const SizedBox(width: 3),
-                                Text(
-                                  durationLabel,
-                                  style: const TextStyle(
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Color(0xFFE2E8F0),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: const Color(0x1FFFFFFF),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: const Text(
-                              '1 Device',
-                              style: TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xFFE2E8F0),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 10),
-
-            // Ticket Notch & Dashed Tear Divider
-            SizedBox(
-              height: 18,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  const CustomPaint(
-                    size: Size(double.infinity, 1),
-                    painter: DashedLinePainter(
-                      color: Color(0x4064748B),
-                      dashWidth: 6,
-                      dashSpace: 5,
-                    ),
-                  ),
-                  Positioned(
-                    left: -10,
-                    child: Container(
-                      width: 20,
-                      height: 20,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFF090D16),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    right: -10,
-                    child: Container(
-                      width: 20,
-                      height: 20,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFF090D16),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 8),
-
-            // Centerpiece: QR Code Box
-            Center(
-              child: Container(
-                width: 156,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x1A000000),
-                      blurRadius: 10,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Column(
+          // Top Header: Brand (Left) & Price (Right)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CustomPaint(
-                      size: const Size(136, 136),
-                      painter: QrBarcodePainter(data: _portalUrl),
+                    Container(
+                      padding: const EdgeInsets.all(4.5),
+                      decoration: const BoxDecoration(
+                        color: Color(0x140069A8),
+                        borderRadius: BorderRadius.zero,
+                      ),
+                      child: const SyntropyPulseIcon(size: 16),
                     ),
-                    const SizedBox(height: 5),
+                    const SizedBox(width: 8),
                     const Text(
-                      'SCAN TO AUTO-CONNECT',
+                      'SYNTROPY',
                       style: TextStyle(
-                        fontSize: 8,
+                        fontSize: 12,
                         fontWeight: FontWeight.w800,
-                        letterSpacing: 1.1,
-                        color: Color(0xFF475569),
+                        letterSpacing: 1.4,
+                        color: Color(0xFF0069A8),
                       ),
                     ),
                   ],
                 ),
-              ),
-            ),
-
-            const SizedBox(height: 10),
-
-            // Voucher Code Box
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF050914),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0x4D00F0FF)),
+                Text(
+                  formatNaira(voucher.priceKobo),
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w900,
+                    color: Color(0xFF16A34A),
+                  ),
                 ),
-                child: Row(
+              ],
+            ),
+          ),
+
+          // Plan Hero Title & Metadata Chips
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  planName.isEmpty ? 'WI-FI ACCESS' : planName.toUpperCase(),
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.3,
+                    color: Color(0xFF0F172A),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.zero,
+                        border: Border.all(color: const Color(0xFFE2E8F0), width: 0.8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Text(
-                            'VOUCHER CODE',
-                            style: TextStyle(
-                              fontSize: 8.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 1,
-                              color: Color(0xFF00F0FF),
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: SelectableText(
-                              formattedCode,
-                              style: const TextStyle(
-                                fontSize: 21,
-                                fontWeight: FontWeight.w900,
-                                fontFamily: 'monospace',
-                                letterSpacing: 1.8,
-                                color: Colors.white,
-                              ),
+                          const Icon(Icons.timer_outlined, size: 11.5, color: Color(0xFF64748B)),
+                          const SizedBox(width: 3.5),
+                          Text(
+                            durationLabel,
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF334155),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.copy, size: 18, color: Color(0xFF00F0FF)),
-                      tooltip: 'Copy voucher code',
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: cleanCode));
-                        onCopy?.call();
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 10),
-
-            // How to Connect Guide
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0x0FFFFFFF),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Column(
-                  children: [
-                    _StepRow(number: '1', text: 'Connect device to Wi-Fi SSID'),
-                    SizedBox(height: 3),
-                    _StepRow(number: '2', text: 'Scan QR or enter code at portal'),
-                    SizedBox(height: 3),
-                    _StepRow(number: '3', text: 'Instant high-speed internet'),
-                  ],
-                ),
-              ),
-            ),
-
-            // Footer / Serial
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Flexible(
-                    child: Text(
-                      serialHint,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 9,
-                        fontWeight: FontWeight.w600,
-                        fontFamily: 'monospace',
-                        color: Color(0xFF64748B),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.zero,
+                        border: Border.all(color: const Color(0xFFE2E8F0), width: 0.8),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.devices_outlined, size: 11.5, color: Color(0xFF64748B)),
+                          SizedBox(width: 3.5),
+                          Text(
+                            '1 Device',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF334155),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Dashed Tear Separation Line (Clean, 0-radius)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            child: CustomPaint(
+              size: Size(double.infinity, 1),
+              painter: DashedLinePainter(
+                color: Color(0xFFCBD5E1),
+                dashWidth: 5,
+                dashSpace: 4,
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Centerpiece: QR Code Container (Crisp White High-Contrast Box)
+          Center(
+            child: Container(
+              width: 156,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.zero,
+                border: Border.all(color: const Color(0xFFE2E8F0), width: 1.2),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x0A000000),
+                    blurRadius: 6,
+                    offset: Offset(0, 2),
                   ),
-                  const SizedBox(width: 8),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CustomPaint(
+                    size: const Size(136, 136),
+                    painter: QrBarcodePainter(data: _portalUrl, color: Colors.black),
+                  ),
+                  const SizedBox(height: 6),
                   const Text(
-                    'EXP 90D',
+                    'SCAN TO AUTO-CONNECT',
                     style: TextStyle(
-                      fontSize: 8.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.6,
+                      fontSize: 8,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.1,
                       color: Color(0xFF64748B),
                     ),
                   ),
                 ],
               ),
             ),
-          ],
-        ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Voucher Code Box (Soft brand sky tint, centered, crisp contrast)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.zero,
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: cleanCode));
+                  onCopy?.call();
+                },
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0F9FF), // Syntropy sky tint
+                    borderRadius: BorderRadius.zero,
+                    border: Border.all(color: const Color(0xFFBAE6FD), width: 1.2),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      const Text(
+                        'VOUCHER CODE',
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.4,
+                          color: Color(0xFF0069A8),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.center,
+                        child: SelectableText(
+                          formattedCode,
+                          textAlign: TextAlign.center,
+                          onTap: () {
+                            Clipboard.setData(ClipboardData(text: cleanCode));
+                            onCopy?.call();
+                          },
+                          style: const TextStyle(
+                            fontSize: 23,
+                            fontWeight: FontWeight.w900,
+                            fontFamily: 'monospace',
+                            letterSpacing: 2,
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 4),
+
+          // Footer / Serial
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 6, 18, 14),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                  child: Text(
+                    serialHint,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: 'monospace',
+                      color: Color(0xFF64748B),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Text(
+                  'EXP 90D',
+                  style: TextStyle(
+                    fontSize: 8.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                    color: Color(0xFF64748B),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
-    );
-  }
-}
-
-class _StepRow extends StatelessWidget {
-  const _StepRow({required this.number, required this.text});
-
-  final String number;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Container(
-          width: 14,
-          height: 14,
-          alignment: Alignment.center,
-          decoration: const BoxDecoration(
-            color: Color(0x3300F0FF),
-            shape: BoxShape.circle,
-          ),
-          child: Text(
-            number,
-            style: const TextStyle(
-              fontSize: 8.5,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF00F0FF),
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            text,
-            style: const TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w500,
-              color: Color(0xFFCBD5E1),
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

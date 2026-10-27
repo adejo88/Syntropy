@@ -208,8 +208,7 @@ export function RouterSetupDialog({
   // eslint-disable-next-line react-hooks/purity -- display-only token age
   const nowMs = Date.now() + tick * 0;
   const online = Boolean(status?.online);
-  const applied =
-    Boolean(router?.setup_completed_at) || (router?.last_apply_report?.length ?? 0) > 0;
+  const applied = Boolean(router?.setup_completed_at);
 
   const finishClose = () => {
     setConfirmClose(false);

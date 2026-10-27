@@ -29,7 +29,7 @@ x-api-env: &api-env
   SYNTROPY_PUBLIC_PORTAL_BASE: http://192.168.88.2:3000
   SYNTROPY_PUBLIC_API_BASE: http://192.168.88.2:8088
   SYNTROPY_PUBLIC_HOST: 192.168.88.2
-  SYNTROPY_CORS_ORIGINS: http://localhost:3000,http://localhost:8080,http://localhost:8088
+  SYNTROPY_CORS_ORIGINS: http://localhost:3000,http://localhost:8080,http://localhost:8088,http://127.0.0.1:3000,http://192.168.88.2:3000,http://192.168.88.2:8088
   SYNTROPY_JWT_ACCESS_SECRET: ${SYNTROPY_JWT_ACCESS_SECRET:-dev_jwt_access_secret_must_be_32_chars_long!}
   SYNTROPY_JWT_REFRESH_SECRET: ${SYNTROPY_JWT_REFRESH_SECRET:-dev_jwt_refresh_secret_must_be_32_chars_long!}
   SYNTROPY_JWT_ACCESS_TTL: 15m
@@ -174,18 +174,32 @@ services:
   web:
     build:
       context: ../../apps/web
-      dockerfile: Dockerfile
-      args:
-        NEXT_PUBLIC_SYNTROPY_API_BASE: same-origin
-        SYNTROPY_API_PROXY_TARGET: http://api:8080
+      dockerfile: Dockerfile.dev
     container_name: syntropy-dev-web
     restart: unless-stopped
     ports:
       - "3000:3000"
     environment:
-      NODE_ENV: production
+      NODE_ENV: development
       NEXT_PUBLIC_SYNTROPY_API_BASE: same-origin
       SYNTROPY_API_PROXY_TARGET: http://api:8080
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      WATCHPACK_POLLING: "true"
+    volumes:
+      - ../../apps/web:/app
+      - /app/node_modules
+      - /app/.next
+    develop:
+      watch:
+        - action: sync
+          path: ../../apps/web
+          target: /app
+          ignore:
+            - node_modules/
+            - .next/
+        - action: rebuild
+          path: ../../apps/web/package.json
     depends_on:
       api:
         condition: service_healthy

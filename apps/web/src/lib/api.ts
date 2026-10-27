@@ -1,3 +1,4 @@
+import { portalFetch, storeGuestClaim } from "./customer-account";
 import {
   getRefreshToken,
   isTokenExpired,
@@ -57,7 +58,6 @@ export type PortalBranding = {
   welcome_message?: string | null;
   tagline?: string | null;
   announcement_banner?: string | null;
-  amenities?: string[] | null;
   default_tab?: "plans" | "voucher" | string | null;
   support_phone?: string | null;
   support_whatsapp?: string | null;
@@ -288,6 +288,7 @@ export type GracePolicy = {
 };
 
 export type CommsCredentialsPublic = {
+  whatsapp_api_url?: string | null;
   termii_sender_id?: string | null;
   termii_configured?: boolean;
   whatsapp_configured?: boolean;
@@ -388,6 +389,8 @@ export type BootstrapArtifactRow = {
 };
 
 export type Expense = {
+  evidence_reference?: string;
+  paid_kobo?: number;
   id: string;
   category: string;
   title: string;
@@ -467,7 +470,7 @@ export type PortalPaymentMethod = {
 export type OrgMember = {
   user_id: string;
   org_id: string;
-  role: "owner" | "manager" | "cashier" | "viewer";
+  role: "owner" | "admin" | "manager" | "cashier" | "viewer";
   email: string;
   status: "active" | "invited" | "disabled";
 };
@@ -480,6 +483,11 @@ export type AuditLog = {
   actor_name?: string | null;
   actor_agent_id?: string | null;
   actor_agent_name?: string | null;
+  actor_device_id?: string | null;
+  /** Decimal string preserves the full database BIGINT sequence. */
+  seq?: string;
+  row_hash?: string | null;
+  prev_hash?: string | null;
   action: string;
   /** API field */
   entity_type?: string | null;
@@ -487,6 +495,12 @@ export type AuditLog = {
   metadata?: Record<string, unknown> | null;
   ip?: string | null;
   created_at: string;
+  /** success | failure | denied; rows predating outcome tracking read as success */
+  outcome?: string;
+  /** machine-readable failure cause (VOUCHER_NOT_FOUND, AUTH_INVALID_PIN, …) */
+  reason?: string | null;
+  request_id?: string | null;
+  user_agent?: string | null;
   /** @deprecated aliases kept for older UI */
   target_type?: string;
   target_id?: string;
@@ -574,7 +588,7 @@ export async function fetchPackages(slug: string): Promise<{
   hotspot_login_hosts?: string[];
   items: PortalPackage[];
 }> {
-  const res = await fetch(`${apiBase()}/v1/portal/${slug}/packages`, {
+  const res = await portalFetch(`${apiBase()}/v1/portal/${slug}/packages`, {
     cache: "no-store",
   });
   if (!res.ok) {
@@ -586,7 +600,7 @@ export async function fetchPackages(slug: string): Promise<{
 export async function fetchPaymentMethods(
   slug: string,
 ): Promise<{ items: PortalPaymentMethod[] }> {
-  const res = await fetch(
+  const res = await portalFetch(
     `${apiBase()}/v1/portal/${slug}/payment-methods`,
     { cache: "no-store" },
   );
@@ -808,7 +822,7 @@ export async function fetchSessionStats(
   if (opts?.ip) q.set("ip", opts.ip);
   if (opts?.code) q.set("code", opts.code);
   const qs = q.toString() ? `?${q.toString()}` : "";
-  const res = await fetch(`${apiBase()}/v1/portal/${encodeURIComponent(cleanSlug)}/session/stats${qs}`, {
+  const res = await portalFetch(`${apiBase()}/v1/portal/${encodeURIComponent(cleanSlug)}/session/stats${qs}`, {
     cache: "no-store",
   });
   if (!res.ok) {
@@ -833,7 +847,7 @@ export async function createIntent(body: {
   fulfillment?: "session" | "voucher";
   promo_code?: string;
 }) {
-  const res = await fetch(`${apiBase()}/v1/portal/intents`, {
+  const res = await portalFetch(`${apiBase()}/v1/portal/intents`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -849,6 +863,7 @@ export async function createIntent(body: {
     throw new Error(msg);
   }
   const data = await res.json();
+  if (data?.id && data?.claim_token) { storeGuestClaim(String(data.id), String(data.claim_token)); }
   if (data?.id && data?.handoff_token) {
     storeHandoff(String(data.id), String(data.handoff_token));
   }
@@ -861,7 +876,7 @@ function handoffHeaders(id: string): HeadersInit {
 }
 
 export async function confirmIntent(id: string) {
-  const res = await fetch(`${apiBase()}/v1/portal/intents/${id}/confirm`, {
+  const res = await portalFetch(`${apiBase()}/v1/portal/intents/${id}/confirm`, {
     method: "POST",
     headers: handoffHeaders(id),
   });
@@ -886,7 +901,7 @@ export async function redeemVoucher(body: {
   restored?: boolean;
   restore_token?: string;
 }> {
-  const res = await fetch(`${apiBase()}/v1/portal/redeem`, {
+  const res = await portalFetch(`${apiBase()}/v1/portal/redeem`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -920,7 +935,7 @@ export async function redeemRestoreToken(body: {
   token: string;
   mac_address?: string;
 }): Promise<RestoreSessionResult> {
-  const res = await fetch(`${apiBase()}/v1/portal/restore`, {
+  const res = await portalFetch(`${apiBase()}/v1/portal/restore`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -951,7 +966,7 @@ export async function fetchHotspotLogin(
   restore_token?: string | null;
   hotspot_login?: { username: string; password: string };
 }> {
-  const res = await fetch(
+  const res = await portalFetch(
     `${apiBase()}/v1/portal/entitlements/${entitlementId}/hotspot_login`,
     {
       cache: "no-store",
@@ -977,7 +992,7 @@ export type PhoneRecoverResult = {
 };
 
 async function postPhoneRecover(url: string, phone: string): Promise<PhoneRecoverResult> {
-  const res = await fetch(url, {
+  const res = await portalFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ phone }),
@@ -1010,7 +1025,7 @@ export function recoverRouterLogin(slug: string, phone: string) {
 }
 
 export async function getIntent(id: string) {
-  const res = await fetch(`${apiBase()}/v1/portal/intents/${id}`, {
+  const res = await portalFetch(`${apiBase()}/v1/portal/intents/${id}`, {
     cache: "no-store",
     headers: handoffHeaders(id),
   });

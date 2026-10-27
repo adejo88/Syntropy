@@ -23,10 +23,16 @@ String formatBytes(int? bytes) {
   if (bytes == null || bytes <= 0) return '—';
   final gb = bytes / (1024 * 1024 * 1024);
   if (gb >= 1) {
+    if (gb == gb.roundToDouble()) {
+      return '${gb.toInt()} GB';
+    }
     return '${gb.toStringAsFixed(gb >= 10 ? 0 : 1)} GB';
   }
   final mb = bytes / (1024 * 1024);
   if (mb >= 1) {
+    if (mb == mb.roundToDouble()) {
+      return '${mb.toInt()} MB';
+    }
     return '${mb.toStringAsFixed(mb >= 10 ? 0 : 1)} MB';
   }
   return '${(bytes / 1024).round()} KB';

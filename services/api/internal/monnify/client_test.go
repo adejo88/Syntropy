@@ -2,8 +2,12 @@ package monnify
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 )
@@ -71,5 +75,59 @@ func TestParseWebhookRequiresSig(t *testing.T) {
 	}
 	if evt.Kind != "paid" || evt.ProviderReference != "syn_1" {
 		t.Fatalf("%+v", evt)
+	}
+}
+
+func TestSuccessfulRefundWebhookIsProcessed(t *testing.T) {
+	c := NewClient(true)
+	body := []byte(`{"eventType":"SUCCESSFUL_REFUND","eventData":{"paymentStatus":"REVERSED","currency":"NGN","amountPaid":"100.00","transactionReference":"MNFY|1","paymentReference":"syn_1"}}`)
+	evt, err := c.ParseWebhook(context.Background(), gateway.Credentials{}, nil, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evt.Kind != "refund" || evt.Status != "processed" || evt.Currency != "NGN" || evt.EventID != "MNFY|1" || evt.ProviderReference != "syn_1" || evt.AmountKobo != 10000 {
+		t.Fatalf("%+v", evt)
+	}
+	failed := []byte(`{"eventType":"FAILED_REFUND","eventData":{"currency":"NGN","amountPaid":"100.00","transactionReference":"MNFY|2","paymentReference":"syn_2"}}`)
+	evt, err = c.ParseWebhook(context.Background(), gateway.Credentials{}, nil, failed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evt.Kind != "refund" || evt.Status != "failed" {
+		t.Fatalf("failed refund must not cut access: %+v", evt)
+	}
+}
+
+type financeTransport func(*http.Request) (*http.Response, error)
+
+func (f financeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestVerifiedCurrencyAndIncompleteCollections(t *testing.T) {
+	for _, tc := range []struct {
+		currencyField, status string
+		paid                  bool
+	}{
+		{"currency", "PAID", true}, {"currencyCode", "OVERPAID", true}, {"currencyCode", "PARTIALLY_PAID", false},
+	} {
+		t.Run(tc.currencyField+tc.status, func(t *testing.T) {
+			c := NewClient(false)
+			c.http.Transport = financeTransport(func(r *http.Request) (*http.Response, error) {
+				body := `{"responseBody":{"accessToken":"local-test-token"}}`
+				if r.Method == http.MethodGet {
+					body = fmt.Sprintf(`{"responseBody":{"paymentStatus":%q,%q:"NGN","amountPaid":"1200.29","paymentReference":"syn_1","transactionReference":"MNFY|1","paidOn":"2026-10-09T10:20:30.000+0000"}}`, tc.status, tc.currencyField)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			got, err := c.Verify(context.Background(), gateway.Credentials{APIKey: "test", SecretKey: "test", Environment: "live"}, "syn_1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Paid != tc.paid || got.Currency != "NGN" || got.AmountKobo != 120029 || got.Environment != "live" || !got.PaidAt.Equal(time.Date(2026, 10, 9, 10, 20, 30, 0, time.UTC)) {
+				t.Fatalf("unexpected verified evidence: %+v", got)
+			}
+		})
+	}
+	if got := NairaString(9223372036854775807); got != "92233720368547758.07" {
+		t.Fatalf("precision lost: %s", got)
 	}
 }
