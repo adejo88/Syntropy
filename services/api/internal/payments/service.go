@@ -21,6 +21,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
 
 var (
@@ -37,6 +38,7 @@ var (
 	ErrProvisionPending = errors.New("provision pending")
 	ErrSessionExpired   = errors.New("session expired")
 	ErrPromo            = errors.New("promo code is not valid")
+	ErrRateLimited      = errors.New("rate limited")
 )
 
 // PaidLogin is a checkout-phone recovery of an already-paid session or voucher.
@@ -185,6 +187,11 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	rt, _, err := s.fleet.ResolveRouterBySlug(ctx, req.RouterSlug)
 	if err != nil {
 		return IntentView{}, err
+	}
+	// Org id comes from the slug lookup, not the request body. Counted before
+	// the provider call so a capped venue does not open another checkout.
+	if !ratelimit.AllowIntentOrg(rt.OrgID) {
+		return IntentView{}, ErrRateLimited
 	}
 	owner, err := customeraccounts.PurchaseOwner(ctx, s.pool, rt.OrgID)
 	if err != nil {

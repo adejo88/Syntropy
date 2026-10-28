@@ -32,6 +32,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/grace"
 	"github.com/salanium/syntropy/services/api/internal/health"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/metrics"
 	"github.com/salanium/syntropy/services/api/internal/monnify"
 	"github.com/salanium/syntropy/services/api/internal/onboard"
 	"github.com/salanium/syntropy/services/api/internal/opay"
@@ -419,10 +420,14 @@ func main() {
 		r.Get("/edge/telemetry/{token}", fleetH.EdgeTelemetry)
 		r.Post("/edge/telemetry/{token}", fleetH.EdgeTelemetry)
 		// Enrollment (EN-14): seed script exchanges a single-use token for its
-		// per-router config. Rate-limited per source; every rejection is generic.
+		// per-router config. 30/minute per source IP here. 30/hour per org is
+		// applied in EnrollEdge after the token resolves an organization.
+		// Both limiters are process-local. A second API replica would need a
+		// shared store; do not add one on this single-process VPS.
 		enrollRL := ratelimit.New(30, time.Minute)
 		r.Post("/edge/enroll", func(w http.ResponseWriter, req *http.Request) {
 			if !enrollRL.Allow("enroll:" + req.RemoteAddr) {
+				metrics.NoteRateLimitDenied("edge/enroll", "ip")
 				httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
 				return
 			}

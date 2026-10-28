@@ -21,6 +21,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"github.com/salanium/syntropy/services/api/internal/restore"
 )
 
@@ -209,6 +210,12 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
 		return
 	}
+	// 30 per hour per observed client IP. The per-org cap is applied inside
+	// CreateIntent after the slug resolves the organization.
+	if !ratelimit.AllowIntentIP(httpx.ClientIP(r)) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+		return
+	}
 	var req struct {
 		PackageID         string `json:"package_id"`
 		RouterSlug        string `json:"router_slug"`
@@ -262,6 +269,8 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "PROMO_INVALID", "That promo code is not valid for this plan")
 		case errors.Is(err, payments.ErrInvalidInput) && strings.Contains(err.Error(), "minimum"):
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "PROMO_INVALID", "That promo code drops the price below the minimum")
+		case errors.Is(err, payments.ErrRateLimited):
+			httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
 		case errors.Is(err, payments.ErrInvalidInput), errors.Is(err, fleet.ErrNotFound), errors.Is(err, packages.ErrNotFound):
 			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid package, router, or provider")
 		default:

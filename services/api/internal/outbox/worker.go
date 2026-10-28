@@ -19,6 +19,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/grace"
+	"github.com/salanium/syntropy/services/api/internal/metrics"
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/privacy"
 	"github.com/salanium/syntropy/services/api/internal/push"
@@ -47,6 +48,8 @@ type Runner struct {
 	lastReconcile  time.Time
 	lastPrivacy    time.Time
 	privacyEvery   time.Duration
+	zeroSince      time.Time
+	acctBase       float64
 	comp           *compensation.Service
 	compEvery      time.Duration
 	lastComp       time.Time
@@ -256,6 +259,13 @@ func (r *Runner) Run(ctx context.Context) {
 				} else if n > 0 {
 					slog.Info("privacy retention", "cleared", n, "component", "worker")
 				}
+				// Same sweep as the MAC scrub. Deletes stopped rows only.
+				if n, err := privacy.DeleteStoppedRadacct(ctx, r.pool); err != nil {
+					slog.Error("radacct retention", "error", err, "component", "worker")
+				} else {
+					metrics.AddRadacctRowsDeleted(n)
+					r.noteRadacctRetention(ctx, n)
+				}
 				r.lastPrivacy = time.Now()
 			}
 			// Audit integrity (000047): verify the hash chain on a schedule —
@@ -274,6 +284,53 @@ func (r *Runner) Run(ctx context.Context) {
 				r.lastArchive = time.Now()
 			}
 		}
+	}
+}
+
+// radacctAlertWindow is how long a zero-delete streak may climb before the
+// retention job logs an alert. A worker restart clears the streak.
+const radacctAlertWindow = 7 * 24 * time.Hour
+
+// noteRadacctRetention logs radacct_rows_deleted for this run and the
+// planner's row estimate. If that estimate climbs for seven days while
+// every run deletes nothing, log an alert. Do not raise the SQL pool.
+func (r *Runner) noteRadacctRetention(ctx context.Context, deleted int64) {
+	var estimate float64
+	err := r.pool.QueryRow(ctx, `
+		SELECT COALESCE(c.reltuples, -1)::float8
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname = 'radacct' AND n.nspname = 'public'
+	`).Scan(&estimate)
+	if err != nil {
+		slog.Error("radacct retention estimate", "error", err, "component", "worker")
+		estimate = -1
+	}
+	slog.Info("radacct_rows_deleted",
+		"count", deleted,
+		"total", metrics.RadacctRowsDeleted.Load(),
+		"estimate", estimate,
+		"component", "worker",
+	)
+	// A delete, or no estimate, ends the streak. Zero deletes remember the
+	// estimate at the start of the streak. Flat samples do not reset it.
+	if deleted > 0 || estimate < 0 {
+		r.zeroSince = time.Time{}
+		return
+	}
+	now := time.Now()
+	if r.zeroSince.IsZero() {
+		r.zeroSince = now
+		r.acctBase = estimate
+		return
+	}
+	if estimate > r.acctBase && now.Sub(r.zeroSince) >= radacctAlertWindow {
+		slog.Error("radacct retention alert",
+			"alert", "radacct_rows_deleted zero for seven days while row estimate climbed",
+			"radacct_rows_deleted", deleted,
+			"radacct_rows_estimate", estimate,
+			"component", "worker",
+		)
 	}
 }
 

@@ -477,6 +477,8 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch {
+		case errors.Is(err, ErrRateLimited):
+			httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
 		case errors.Is(err, ErrNotFound):
 			redeemFailed(r, codeKey)
 			httpx.WriteError(w, http.StatusNotFound, "VOUCHER_NOT_FOUND", "Invalid code")

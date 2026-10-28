@@ -20,6 +20,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"github.com/salanium/syntropy/services/api/internal/voucherhash"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -35,6 +36,7 @@ var (
 	ErrAuth              = errors.New("invalid agent credentials")
 	ErrPackageNotFound   = errors.New("package not found")
 	ErrPackageInactive   = errors.New("package unpublished")
+	ErrRateLimited       = errors.New("rate limited")
 )
 
 // restoreIssuer issues a one-time restore token for an active entitlement.
@@ -624,6 +626,11 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 			return out, ErrNotFound
 		}
 		return out, err
+	}
+	// 600 per 10 minutes per org, on top of the code backoff and IP failure
+	// limiter checked in the handler. The org is the router's, not a body field.
+	if !ratelimit.AllowRedeemOrg(orgID) {
+		return out, ErrRateLimited
 	}
 
 	owner, err := customeraccess.Owner(ctx, orgID)

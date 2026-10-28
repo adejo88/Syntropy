@@ -19,6 +19,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
 
 // Enrollment onboarding (EN-13/14): a seed script carries a single-use,
@@ -308,6 +309,12 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 		}
 		return "", s.reject("organization status unavailable", routerID, orgID)
 	}
+	// 30 per hour per org, only after the token row resolved an organization.
+	// The per-IP 30/minute limiter already ran in the route. A denial does
+	// not consume the token.
+	if !ratelimit.AllowEnrollOrg(orgID) {
+		return "", s.reject("org rate limit", routerID, orgID)
+	}
 	now := time.Now()
 	switch {
 	case revokedAt != nil:
@@ -569,6 +576,8 @@ func (s *Service) reject(reason string, routerID, orgID uuid.UUID) error {
 		code = "ROUTER_MISMATCH"
 	case strings.Contains(reason, "pubkey"):
 		code = "PUBKEY_INVALID"
+	case strings.Contains(reason, "rate limit"):
+		code = "RATE_LIMITED"
 	}
 	if routerID != uuid.Nil && orgID != uuid.Nil {
 		auditlog.RecordStandalone(context.Background(), s.pool, auditlog.Event{
