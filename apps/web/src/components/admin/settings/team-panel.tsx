@@ -32,17 +32,20 @@ const ROLES = [
   {
     id: "viewer",
     label: "Viewer",
-    description: "Read-only access to permitted organization views.",
+    description:
+      "Read-only access to organization views. Cannot change the organization.",
   },
   {
     id: "cashier",
     label: "Cashier",
-    description: "Access to permitted voucher and sales workflows.",
+    description:
+      "Read-only access to organization views. Same as a viewer. Cannot change the organization.",
   },
   {
     id: "admin",
     label: "Admin",
-    description: "Manage organization settings, credentials and team members.",
+    description:
+      "Manage organization settings, credentials, and team members. Cannot create another owner.",
   },
 ] as const;
 async function loadMembers(token: string, signal: AbortSignal) {
