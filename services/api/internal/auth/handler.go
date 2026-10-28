@@ -159,14 +159,20 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 }
 
 // Logout handles POST /v1/auth/logout. Bearer is optional. The cookie is
-// cleared even when no access token is presented.
+// cleared on an allowed call even when no access token is presented.
+// Revoking the cookie requires the admin origin or X-Syntropy-Client.
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	var req logoutRequest
 	_ = decodeOptionalJSON(r, &req) // body optional
 	raw := strings.TrimSpace(req.RefreshToken)
-	if raw == "" {
+	fromBody := raw != ""
+	if !fromBody {
 		if c, err := r.Cookie(RefreshCookieName); err == nil {
 			raw = strings.TrimSpace(c.Value)
+		}
+		if raw != "" && !PlatformClientRequest(r) {
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Platform client header required")
+			return
 		}
 	}
 	if err := h.svc.Logout(r.Context(), raw); err != nil {
@@ -189,8 +195,8 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// writeTokens sets syntropy_refresh only for the platform origin or
-// X-Syntropy-Client, and drops refresh_token from the body when omitRefresh.
+// writeTokens sets syntropy_refresh for the admin origin, or when Origin is
+// absent and X-Syntropy-Client is set. It drops refresh_token when omitRefresh.
 func (h *Handler) writeTokens(w http.ResponseWriter, r *http.Request, pair TokenPair, omitRefresh bool) {
 	if WantsRefreshCookie(r) {
 		SetRefreshCookie(w, pair.RefreshToken, h.svc.Tokens().RefreshTTL())

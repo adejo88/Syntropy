@@ -24,9 +24,19 @@ func AdminOriginRequest(r *http.Request) bool {
 	return r.Header.Get("Origin") == AdminOrigin
 }
 
-// WantsRefreshCookie is true only for the platform origin or a request that
-// already carries X-Syntropy-Client. syntropy.com.ng logins do not.
+// WantsRefreshCookie reports whether the response may set syntropy_refresh.
+// A present Origin that is not the admin origin never sets it, even when
+// X-Syntropy-Client is set. A missing Origin may set it when that header is present.
 func WantsRefreshCookie(r *http.Request) bool {
+	if origin := r.Header.Get("Origin"); origin != "" {
+		return origin == AdminOrigin
+	}
+	return strings.TrimSpace(r.Header.Get(ClientHeader)) != ""
+}
+
+// PlatformClientRequest is true for the admin origin or X-Syntropy-Client.
+// Cookie logout requires one of them. A cross-site form has neither.
+func PlatformClientRequest(r *http.Request) bool {
 	if AdminOriginRequest(r) {
 		return true
 	}

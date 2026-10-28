@@ -77,6 +77,23 @@ func TestPlatformRefreshCookie(t *testing.T) {
 		t.Fatal("syntropy.com.ng login minted plat")
 	}
 
+	planted := postLoginHeader(t, router, email, "https://syntropy.com.ng", "admin")
+	if planted.Code != http.StatusOK {
+		t.Fatalf("org login with client header status %d", planted.Code)
+	}
+	if setCookieLineOrEmpty(planted.Result()) != "" {
+		t.Fatal("syntropy.com.ng login with X-Syntropy-Client set a cookie")
+	}
+	plantedBody := decodeBody(t, planted)
+	plantedRefresh, _ := plantedBody["refresh_token"].(string)
+	if plantedRefresh == "" {
+		t.Fatal("syntropy.com.ng login with X-Syntropy-Client omitted refresh_token")
+	}
+	plantedAccess, _ := plantedBody["access_token"].(string)
+	if plantedAccess == "" || tokenPlat(t, tokens, plantedAccess) {
+		t.Fatal("syntropy.com.ng login with X-Syntropy-Client minted plat")
+	}
+
 	adminLogin := postLogin(t, router, email, auth.AdminOrigin)
 	if adminLogin.Code != http.StatusOK {
 		t.Fatalf("admin login status %d", adminLogin.Code)
@@ -160,6 +177,7 @@ func TestPlatformRefreshCookie(t *testing.T) {
 	assertCookieFlags(t, setCookieLine(t, cookieRec.Result()))
 
 	logoutReq := httptest.NewRequest(http.MethodPost, "/v1/auth/logout", strings.NewReader(""))
+	logoutReq.Header.Set(auth.ClientHeader, "admin")
 	logoutReq.AddCookie(rotated)
 	logoutRec := httptest.NewRecorder()
 	router.ServeHTTP(logoutRec, logoutReq)
@@ -232,10 +250,18 @@ func cookieTestRouter(svc *auth.Service) http.Handler {
 
 func postLogin(t *testing.T, h http.Handler, email, origin string) *httptest.ResponseRecorder {
 	t.Helper()
+	return postLoginHeader(t, h, email, origin, "")
+}
+
+func postLoginHeader(t *testing.T, h http.Handler, email, origin, client string) *httptest.ResponseRecorder {
+	t.Helper()
 	body := `{"email":"` + email + `","password":"correct-horse-battery"}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/auth/login", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", origin)
+	if client != "" {
+		req.Header.Set(auth.ClientHeader, client)
+	}
 	req.RemoteAddr = "203.0.113.10:1"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

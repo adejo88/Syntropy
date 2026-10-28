@@ -32,6 +32,12 @@ func TestWantsRefreshCookieOnlyForPlatform(t *testing.T) {
 	if WantsRefreshCookie(org) {
 		t.Fatal("syntropy.com.ng must not set the cookie")
 	}
+	orgHeader := httptest.NewRequest(http.MethodPost, "/v1/auth/login", nil)
+	orgHeader.Header.Set("Origin", "https://syntropy.com.ng")
+	orgHeader.Header.Set(ClientHeader, "admin")
+	if WantsRefreshCookie(orgHeader) {
+		t.Fatal("syntropy.com.ng with X-Syntropy-Client must not set the cookie")
+	}
 	admin := httptest.NewRequest(http.MethodPost, "/v1/auth/login", nil)
 	admin.Header.Set("Origin", AdminOrigin)
 	if !WantsRefreshCookie(admin) {
@@ -40,7 +46,7 @@ func TestWantsRefreshCookieOnlyForPlatform(t *testing.T) {
 	header := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", nil)
 	header.Header.Set(ClientHeader, "admin")
 	if !WantsRefreshCookie(header) {
-		t.Fatal("client header must set the cookie")
+		t.Fatal("missing Origin with client header must set the cookie")
 	}
 }
 
@@ -62,6 +68,7 @@ func TestLogoutWithoutBearerClearsCookie(t *testing.T) {
 	secret := []byte("0123456789abcdef0123456789abcdef")
 	h := NewHandler(NewService(nil, NewTokenService(secret, secret, time.Minute, time.Hour)))
 	req := httptest.NewRequest(http.MethodPost, "/v1/auth/logout", strings.NewReader(""))
+	req.Header.Set(ClientHeader, "admin")
 	rec := httptest.NewRecorder()
 	h.Logout(rec, req)
 	if rec.Code != http.StatusNoContent {
@@ -75,6 +82,31 @@ func TestLogoutWithoutBearerClearsCookie(t *testing.T) {
 	if !strings.Contains(raw, "Max-Age=0") {
 		t.Fatal("cookie was not cleared")
 	}
+}
+
+func TestLogoutCookieWithoutClientDoesNotRevoke(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	h := NewHandler(NewService(nil, NewTokenService(secret, secret, time.Minute, time.Hour)))
+	req := httptest.NewRequest(http.MethodPost, "/v1/auth/logout", strings.NewReader(""))
+	req.Header.Set("Origin", "https://syntropy.com.ng")
+	req.AddCookie(&http.Cookie{Name: RefreshCookieName, Value: "present"})
+	rec := httptest.NewRecorder()
+	h.Logout(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", rec.Code)
+	}
+	if setCookieLineOrEmpty(rec.Result()) != "" {
+		t.Fatal("cross-site logout cleared the cookie")
+	}
+}
+
+func setCookieLineOrEmpty(res *http.Response) string {
+	for _, line := range res.Header.Values("Set-Cookie") {
+		if strings.HasPrefix(line, RefreshCookieName+"=") {
+			return line
+		}
+	}
+	return ""
 }
 
 func setCookieLine(t *testing.T, res *http.Response) string {

@@ -342,8 +342,9 @@ paths:
         syntropy.com.ng receives JSON access_token and refresh_token with plat=false,
         even when users.is_platform_admin is true. Origin https://admin.syntropy.com.ng
         mints plat from that flag, sets the syntropy_refresh cookie, and omits
-        refresh_token from the body. The cookie is also set when X-Syntropy-Client
-        is already present. It is not set for https://syntropy.com.ng.
+        refresh_token from the body. A missing Origin may also set the cookie when
+        X-Syntropy-Client is present. A present Origin other than the admin origin
+        does not set the cookie, even when that header is set, and still mints plat=false.
       security: []
       parameters:
         - in: header
@@ -356,7 +357,7 @@ paths:
           required: false
           schema:
             type: string
-          description: When present, the response may set syntropy_refresh.
+          description: When Origin is absent, a non-empty value may set syntropy_refresh. A different Origin does not.
       requestBody:
         required: true
         content:
@@ -372,8 +373,8 @@ paths:
           headers:
             Set-Cookie:
               description: |
-                syntropy_refresh when the request is the admin origin or already
-                has X-Syntropy-Client. HttpOnly; Secure; SameSite=None; Path=/v1/auth.
+                syntropy_refresh for the admin origin, or when Origin is absent and
+                X-Syntropy-Client is set. HttpOnly; Secure; SameSite=None; Path=/v1/auth.
                 No Domain attribute.
               schema:
                 type: string
@@ -453,10 +454,18 @@ paths:
       operationId: authLogout
       summary: Invalidate session / refresh token
       description: |
-        Does not require a Bearer token. Revokes a refresh token from the JSON
-        body or from the syntropy_refresh cookie, clears that cookie, and returns 204.
+        Does not require a Bearer token. A JSON refresh_token is revoked with no
+        custom header. Revoking the syntropy_refresh cookie requires
+        X-Syntropy-Client or Origin https://admin.syntropy.com.ng. That call
+        clears the cookie and returns 204. A request with neither does not revoke it.
       security: []
       parameters:
+        - in: header
+          name: X-Syntropy-Client
+          required: false
+          schema:
+            type: string
+          description: Required, unless Origin is the admin origin, before the cookie is revoked.
         - in: cookie
           name: syntropy_refresh
           required: false
@@ -479,6 +488,8 @@ paths:
               description: Clears syntropy_refresh with the same flags used to set it.
               schema:
                 type: string
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/auth/agent/login:
     post:

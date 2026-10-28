@@ -3081,7 +3081,10 @@ export interface operations {
     authLogout: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** Required, unless Origin is the admin origin, before the cookie is revoked. */
+                "X-Syntropy-Client"?: string;
+            };
             path?: never;
             cookie?: {
                 syntropy_refresh?: string;
@@ -3102,6 +3105,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            403: components["responses"]["Forbidden"];
         };
     };
     authAgentLogin: {
