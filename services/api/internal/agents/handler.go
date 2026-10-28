@@ -113,11 +113,16 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// List GET /v1/agents
+// List GET /v1/agents. Wallet balances are owner/admin only. An agent's own
+// login response still includes that agent's balance.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
 		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	if !auth.CanWriteOrg(c.Role) {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
 		return
 	}
 	items, err := h.svc.ListAgents(r.Context(), c.OrgID)

@@ -18,6 +18,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/orgs"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/voucherhash"
 	"golang.org/x/crypto/bcrypt"
@@ -615,6 +616,13 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 		return out, ErrNotFound
 	}
 	if err != nil {
+		return out, err
+	}
+	if err := orgs.NewService(s.pool, nil).RequireActive(ctx, orgID); err != nil {
+		if errors.Is(err, orgs.ErrNotActive) || errors.Is(err, orgs.ErrNotFound) {
+			s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "ORG_NOT_ACTIVE", code, routerSlug, mac, nil)
+			return out, ErrNotFound
+		}
 		return out, err
 	}
 

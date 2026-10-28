@@ -21,6 +21,9 @@ var (
 	ErrForbidden    = errors.New("forbidden")
 	ErrInvalidInput = errors.New("invalid input")
 	ErrLastOwner    = errors.New("cannot remove last owner")
+	// ErrNotActive is organizations.status other than active. It is an audit
+	// reason at the auth boundary, not an HTTP code.
+	ErrNotActive = errors.New("organization not active")
 )
 
 // Organization is the API org profile.
@@ -55,6 +58,25 @@ func NewService(pool *pgxpool.Pool, provider kms.Provider) *Service {
 
 // Pool returns the backing pool (privacy erasure).
 func (s *Service) Pool() *pgxpool.Pool { return s.pool }
+
+// RequireActive fails closed unless organizations.status is active.
+// suspended and deleted both fail. A missing row is ErrNotFound.
+func (s *Service) RequireActive(ctx context.Context, orgID uuid.UUID) error {
+	var status string
+	err := s.pool.QueryRow(ctx, `
+		SELECT status FROM organizations WHERE id = $1
+	`, orgID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status != "active" {
+		return ErrNotActive
+	}
+	return nil
+}
 
 // CreateOrgRequest is onboarding payload.
 type CreateOrgRequest struct {

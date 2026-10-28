@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
@@ -20,9 +21,8 @@ type Handler struct{ svc *Service }
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
 func (h *Handler) ListExpenses(w http.ResponseWriter, r *http.Request) {
-	c, ok := middleware.Principal(r.Context())
+	c, ok := financeReader(w, r)
 	if !ok {
-		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
 		return
 	}
 	period, err := accounting.DateRange(r.URL.Query().Get("from"), r.URL.Query().Get("to"), time.Now())
@@ -104,9 +104,8 @@ func (h *Handler) VoidExpense(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) PnL(w http.ResponseWriter, r *http.Request) {
-	c, ok := middleware.Principal(r.Context())
+	c, ok := financeReader(w, r)
 	if !ok {
-		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
 		return
 	}
 	from := r.URL.Query().Get("from")
@@ -120,9 +119,8 @@ func (h *Handler) PnL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Revenue(w http.ResponseWriter, r *http.Request) {
-	c, ok := middleware.Principal(r.Context())
+	c, ok := financeReader(w, r)
 	if !ok {
-		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
 		return
 	}
 	from := r.URL.Query().Get("from")
@@ -146,6 +144,19 @@ func (h *Handler) Revenue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, rep)
+}
+
+func financeReader(w http.ResponseWriter, r *http.Request) (*auth.Claims, bool) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return nil, false
+	}
+	if !auth.CanWriteOrg(c.Role) {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+		return nil, false
+	}
+	return c, true
 }
 
 func writeFinanceError(w http.ResponseWriter, err error) {

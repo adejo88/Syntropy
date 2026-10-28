@@ -22,7 +22,12 @@ type Handler struct{ store Store }
 func NewHandler(store Store) *Handler { return &Handler{store: store} }
 
 func allowed(role auth.Role) bool {
-	return role == auth.RoleOwner || role == auth.RoleAdmin || role == auth.RoleViewer
+	switch role {
+	case auth.RoleOwner, auth.RoleAdmin, auth.RoleCashier, auth.RoleViewer:
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +61,10 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
 		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	if !allowed(c.Role) {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
 		return
 	}
 	id, err := uuid.Parse(chi.URLParam(r, "id"))

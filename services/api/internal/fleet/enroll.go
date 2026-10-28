@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/orgs"
 )
 
 // Enrollment onboarding (EN-13/14): a seed script carries a single-use,
@@ -116,6 +117,9 @@ func validateEnrollPubkey(s string) error {
 // that embeds it is always the latest artifact, which already revokes its
 // predecessors).
 func (s *Service) IssueEnrollToken(ctx context.Context, orgID, routerID uuid.UUID) (EnrollIssue, error) {
+	if err := s.requireOrgActive(ctx, orgID); err != nil {
+		return EnrollIssue{}, err
+	}
 	var one bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM routers WHERE id = $1 AND org_id = $2)`,
 		routerID, orgID).Scan(&one); err != nil {
@@ -297,6 +301,12 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	`, hashEnrollToken(raw)).Scan(&tokenID, &routerID, &orgID, &nasID, &expiresAt, &consumedAt, &revokedAt)
 	if err != nil {
 		return "", s.reject("unknown token", uuid.Nil, uuid.Nil)
+	}
+	if err := orgs.NewService(s.pool, nil).RequireActive(ctx, orgID); err != nil {
+		if errors.Is(err, orgs.ErrNotActive) || errors.Is(err, orgs.ErrNotFound) {
+			return "", s.reject("organization not active", routerID, orgID)
+		}
+		return "", s.reject("organization status unavailable", routerID, orgID)
 	}
 	now := time.Now()
 	switch {

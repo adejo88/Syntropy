@@ -18,6 +18,9 @@ var (
 	ErrUserDisabled       = errors.New("user disabled")
 	ErrMemberInactive     = errors.New("member inactive")
 	ErrInvalidRefresh     = errors.New("invalid refresh token")
+	// ErrOrgNotActive is organizations.status other than active. Callers keep
+	// today's client response; ORG_NOT_ACTIVE is the audit reason only.
+	ErrOrgNotActive = errors.New("organization not active")
 )
 
 // Service handles member authentication against Postgres.
@@ -99,17 +102,25 @@ func (s *Service) IssueForMember(ctx context.Context, userID, orgID uuid.UUID, r
 }
 
 // SwitchOrg re-issues tokens scoped to another org the user belongs to.
+// The target organization must be active. A non-active org is ErrOrgNotActive,
+// not a new client code.
 func (s *Service) SwitchOrg(ctx context.Context, userID, targetOrgID uuid.UUID, email string) (TokenPair, error) {
 	var role Role
+	var orgStatus string
 	err := s.pool.QueryRow(ctx, `
-		SELECT role FROM org_members
-		WHERE user_id = $1 AND org_id = $2 AND status = 'active'
-	`, userID, targetOrgID).Scan(&role)
+		SELECT om.role, o.status
+		FROM org_members om
+		JOIN organizations o ON o.id = om.org_id
+		WHERE om.user_id = $1 AND om.org_id = $2 AND om.status = 'active'
+	`, userID, targetOrgID).Scan(&role, &orgStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TokenPair{}, ErrMemberInactive
 	}
 	if err != nil {
 		return TokenPair{}, err
+	}
+	if orgStatus != "active" {
+		return TokenPair{}, ErrOrgNotActive
 	}
 	return s.issuePair(ctx, userID, targetOrgID, role, email)
 }
@@ -143,13 +154,27 @@ func (s *Service) Login(ctx context.Context, email, password string) (TokenPair,
 		role  Role
 	)
 	err = s.pool.QueryRow(ctx, `
-		SELECT org_id, role FROM org_members
-		WHERE user_id = $1 AND status = 'active'
-		ORDER BY COALESCE(joined_at, created_at) DESC
+		SELECT om.org_id, om.role
+		FROM org_members om
+		JOIN organizations o ON o.id = om.org_id
+		WHERE om.user_id = $1 AND om.status = 'active' AND o.status = 'active'
+		ORDER BY COALESCE(om.joined_at, om.created_at) DESC
 		LIMIT 1
 	`, userID).Scan(&orgID, &role)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			var inactive int
+			if err := s.pool.QueryRow(ctx, `
+				SELECT count(*)
+				FROM org_members om
+				JOIN organizations o ON o.id = om.org_id
+				WHERE om.user_id = $1 AND om.status = 'active' AND o.status <> 'active'
+			`, userID).Scan(&inactive); err != nil {
+				return TokenPair{}, err
+			}
+			if inactive > 0 {
+				return TokenPair{}, ErrOrgNotActive
+			}
 			return TokenPair{}, ErrMemberInactive
 		}
 		return TokenPair{}, err
@@ -225,23 +250,28 @@ func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, er
 	}
 
 	var (
-		email  string
-		role   Role
-		status string
-		uStat  string
-		plat   bool
+		email     string
+		role      Role
+		status    string
+		uStat     string
+		plat      bool
+		orgStatus string
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT u.email, u.status, u.is_platform_admin, m.role, m.status
+		SELECT u.email, u.status, u.is_platform_admin, m.role, m.status, o.status
 		FROM users u
 		JOIN org_members m ON m.user_id = u.id AND m.org_id = $2
+		JOIN organizations o ON o.id = m.org_id
 		WHERE u.id = $1
-	`, userID, orgID).Scan(&email, &uStat, &plat, &role, &status)
+	`, userID, orgID).Scan(&email, &uStat, &plat, &role, &status, &orgStatus)
 	if err != nil {
 		return TokenPair{}, ErrInvalidRefresh
 	}
 	if uStat != "active" || status != "active" {
 		return TokenPair{}, ErrInvalidRefresh
+	}
+	if orgStatus != "active" {
+		return TokenPair{}, ErrOrgNotActive
 	}
 
 	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, id); err != nil {

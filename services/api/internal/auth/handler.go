@@ -55,11 +55,12 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	pair, err := h.svc.Login(r.Context(), req.Email, req.Password)
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrUserDisabled), errors.Is(err, ErrMemberInactive):
+		case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrUserDisabled), errors.Is(err, ErrMemberInactive), errors.Is(err, ErrOrgNotActive):
 			// Failed logins are written outside any transaction and before
 			// the response, so the evidence survives even though nothing
 			// else happened (PCI DSS 10.2.1.4). No org is attributable on
-			// a failed login — the row is platform-scope.
+			// a failed login — the row is platform-scope. ORG_NOT_ACTIVE
+			// stays in the audit reason and is not the client code.
 			h.svc.RecordAudit(r.Context(), auditlog.Event{
 				Action:   "auth.login",
 				Outcome:  auditlog.OutcomeFailure,
@@ -96,6 +97,8 @@ func loginFailReason(err error) string {
 		return "AUTH_USER_DISABLED"
 	case errors.Is(err, ErrMemberInactive):
 		return "AUTH_MEMBER_INACTIVE"
+	case errors.Is(err, ErrOrgNotActive):
+		return "ORG_NOT_ACTIVE"
 	default:
 		return "AUTH_INVALID_CREDENTIALS"
 	}
@@ -114,13 +117,19 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	pair, err := h.svc.Refresh(r.Context(), req.RefreshToken)
 	if err != nil {
-		if errors.Is(err, ErrInvalidRefresh) {
+		if errors.Is(err, ErrInvalidRefresh) || errors.Is(err, ErrOrgNotActive) {
 			// A rejected refresh token is replay or theft evidence; never
-			// log the token itself, only the rejection.
+			// log the token itself, only the rejection. A non-active org
+			// uses the same client response. ORG_NOT_ACTIVE is the audit
+			// reason only.
+			reason := "AUTH_INVALID_REFRESH"
+			if errors.Is(err, ErrOrgNotActive) {
+				reason = "ORG_NOT_ACTIVE"
+			}
 			h.svc.RecordAudit(r.Context(), auditlog.Event{
 				Action:   "auth.refresh",
 				Outcome:  auditlog.OutcomeFailure,
-				Reason:   "AUTH_INVALID_REFRESH",
+				Reason:   reason,
 				Metadata: map[string]any{},
 			})
 			httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Invalid refresh token")

@@ -21,6 +21,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/orgs"
 	"golang.org/x/crypto/curve25519"
 )
 
@@ -1732,6 +1733,9 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	if !auth.CanWriteOrg(role) {
 		return BootstrapResult{}, ErrForbidden
 	}
+	if err := s.requireOrgActive(ctx, orgID); err != nil {
+		return BootstrapResult{}, err
+	}
 	if opts.Mode == "" {
 		opts.Mode = BootstrapModeFull
 	}
@@ -2752,7 +2756,29 @@ func (s *Service) ResolveRouterBySlug(ctx context.Context, slug string) (Router,
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Router{}, "", ErrNotFound
 	}
-	return r, siteName, err
+	if err != nil {
+		return Router{}, "", err
+	}
+	if err := orgs.NewService(s.pool, nil).RequireActive(ctx, r.OrgID); err != nil {
+		if errors.Is(err, orgs.ErrNotActive) || errors.Is(err, orgs.ErrNotFound) {
+			return Router{}, "", ErrNotFound
+		}
+		return Router{}, "", err
+	}
+	return r, siteName, nil
+}
+
+// requireOrgActive maps a non-active org to ErrForbidden for operator paths.
+// Portal resolve maps the same helper to not-found so the guest response stays generic.
+func (s *Service) requireOrgActive(ctx context.Context, orgID uuid.UUID) error {
+	err := orgs.NewService(s.pool, nil).RequireActive(ctx, orgID)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, orgs.ErrNotActive) || errors.Is(err, orgs.ErrNotFound) {
+		return ErrForbidden
+	}
+	return err
 }
 
 func hostFromURL(u string) string {
