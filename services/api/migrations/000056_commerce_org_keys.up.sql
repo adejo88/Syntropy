@@ -165,9 +165,6 @@ ALTER TABLE wg_peers
     FOREIGN KEY (org_id, router_id) REFERENCES routers (org_id, id)
     MATCH SIMPLE ON DELETE CASCADE NOT VALID;
 
--- Release the access-exclusive lock from the catalog changes before validation.
-COMMIT;
-
 ALTER TABLE routers VALIDATE CONSTRAINT routers_org_site_fkey;
 ALTER TABLE payment_intents VALIDATE CONSTRAINT payment_intents_org_package_fkey;
 ALTER TABLE payment_intents VALIDATE CONSTRAINT payment_intents_org_router_fkey;
