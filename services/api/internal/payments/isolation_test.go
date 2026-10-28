@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
@@ -74,23 +75,17 @@ func TestCrossTenantPackageAndIntent(t *testing.T) {
 		t.Fatalf("CreateIntent for org A slug and org B package: %v", err)
 	}
 
-	// The service rejects a cross-org package, but a raw insert of B's package_id
-	// onto A's payment intent still satisfies the single-column foreign key
-	// (payment_intents.package_id REFERENCES packages(id)). Not fixed in this PR.
+	// 000056's composite foreign key rejects a raw insert of B's package_id onto
+	// A's payment intent. The single-column reference did not.
 	hole := uuid.New()
-	if _, err = pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 		INSERT INTO payment_intents(
 			id, org_id, router_id, package_id, amount_kobo, package_snapshot,
 			paystack_reference, status, payment_intent_expires_at
 		) VALUES ($1,$2,$3,$4,10000,'{}',$5,'awaiting_customer_payment', now()+interval '1 hour')
-	`, hole, orgA, routerA, pkgB, "hole-"+hole.String()); err != nil {
-		t.Fatalf("cross-org package_id was rejected; the single-column FK still allows it: %v", err)
-	}
-	var storedOrg, storedPkg uuid.UUID
-	if err = pool.QueryRow(ctx, `SELECT org_id, package_id FROM payment_intents WHERE id=$1`, hole).Scan(&storedOrg, &storedPkg); err != nil {
-		t.Fatal(err)
-	}
-	if storedOrg != orgA || storedPkg != pkgB {
-		t.Fatalf("cross-org intent stored org=%s package=%s", storedOrg, storedPkg)
+	`, hole, orgA, routerA, pkgB, "hole-"+hole.String())
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23503" {
+		t.Fatalf("cross-org package_id: %v", err)
 	}
 }
