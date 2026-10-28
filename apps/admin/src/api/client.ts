@@ -1,11 +1,13 @@
 import type { components } from "./schema";
 import { apiOrigin } from "./origin";
 import { hasPlatClaim } from "./plat";
-import { clearSession, getAccessToken, getRefreshToken, setSession } from "./session";
+import { clearSession, getAccessToken, setSession } from "./session";
 
 type LoginRequest = components["schemas"]["LoginRequest"];
 type TokenResponse = components["schemas"]["TokenResponse"];
 type ErrorEnvelope = components["schemas"]["ErrorEnvelope"];
+
+const clientHeader = "X-Syntropy-Client";
 
 export type LoginResult =
   | { ok: true }
@@ -24,16 +26,24 @@ async function errorMessage(res: Response): Promise<string> {
   return "Sign-in failed.";
 }
 
+function platformHeaders(access?: string | null): Headers {
+  const headers = new Headers({
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    [clientHeader]: "admin",
+  });
+  if (access) headers.set("Authorization", `Bearer ${access}`);
+  return headers;
+}
+
 export async function login(email: string, password: string): Promise<LoginResult> {
   const body: LoginRequest = { email, password };
   let res: Response;
   try {
     res = await fetch(`${apiOrigin()}/v1/auth/login`, {
       method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
+      credentials: "include",
+      headers: platformHeaders(),
       body: JSON.stringify(body),
     });
   } catch {
@@ -53,30 +63,61 @@ export async function login(email: string, password: string): Promise<LoginResul
   }
   const access = data.access_token;
   if (!access || !hasPlatClaim(access)) {
-    clearSession();
+    if (access) setSession(access);
+    await logout();
+    if (!access) return { ok: false, kind: "error", message: "Sign-in failed." };
     return { ok: false, kind: "refused" };
   }
-  setSession(access, data.refresh_token ?? null);
+  setSession(access);
   return { ok: true };
+}
+
+// restoreSession refreshes the HttpOnly cookie. The access token stays in memory.
+export async function restoreSession(): Promise<boolean> {
+  let res: Response;
+  try {
+    res = await fetch(`${apiOrigin()}/v1/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+      headers: platformHeaders(),
+      body: "{}",
+    });
+  } catch {
+    clearSession();
+    return false;
+  }
+  if (!res.ok) {
+    clearSession();
+    return false;
+  }
+  let data: TokenResponse;
+  try {
+    data = (await res.json()) as TokenResponse;
+  } catch {
+    clearSession();
+    return false;
+  }
+  const access = data.access_token;
+  if (!access || !hasPlatClaim(access)) {
+    if (access) setSession(access);
+    await logout();
+    return false;
+  }
+  setSession(access);
+  return true;
 }
 
 export async function logout(): Promise<void> {
   const access = getAccessToken();
-  const refresh = getRefreshToken();
   clearSession();
-  if (!access) return;
-  const body: { refresh_token?: string } = {};
-  if (refresh) body.refresh_token = refresh;
   try {
     await fetch(`${apiOrigin()}/v1/auth/logout`, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${access}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
+      credentials: "include",
+      headers: platformHeaders(access),
+      body: "{}",
     });
   } catch {
-    // The memory token is already gone.
+    // The memory token is already gone. The cookie clear is best-effort.
   }
 }

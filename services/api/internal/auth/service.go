@@ -51,8 +51,9 @@ type MemberInfo struct {
 	OrgID  uuid.UUID `json:"org_id"`
 	Role   Role      `json:"role"`
 	Email  string    `json:"email"`
-	// IsPlatformAdmin mirrors users.is_platform_admin so the web UI can show
-	// platform-only surfaces; the access JWT carries the same flag.
+	// IsPlatformAdmin matches the plat claim on this access token. It is true
+	// only when the token was minted for the admin origin. The users column
+	// can still be true on a syntropy.com.ng login; that login stays plat=false.
 	IsPlatformAdmin bool `json:"is_platform_admin"`
 }
 
@@ -97,8 +98,9 @@ func (s *Service) ListMemberships(ctx context.Context, userID uuid.UUID) ([]OrgM
 }
 
 // IssueForMember issues access+refresh for a known membership (post-onboarding).
+// Onboarding is not the admin origin, so plat stays false.
 func (s *Service) IssueForMember(ctx context.Context, userID, orgID uuid.UUID, role Role, email string) (TokenPair, error) {
-	return s.issuePair(ctx, userID, orgID, role, email)
+	return s.issuePair(ctx, userID, orgID, role, email, false)
 }
 
 // SwitchOrg re-issues tokens scoped to another org the user belongs to.
@@ -122,12 +124,14 @@ func (s *Service) SwitchOrg(ctx context.Context, userID, targetOrgID uuid.UUID, 
 	if orgStatus != "active" {
 		return TokenPair{}, ErrOrgNotActive
 	}
-	return s.issuePair(ctx, userID, targetOrgID, role, email)
+	return s.issuePair(ctx, userID, targetOrgID, role, email, false)
 }
 
 // Login authenticates email/password and returns tokens for the user's primary active membership.
 // If multiple orgs, prefers the most recently joined; Phase 0 assumes single-org onboarding.
-func (s *Service) Login(ctx context.Context, email, password string) (TokenPair, error) {
+// allowPlat mints plat from users.is_platform_admin. Callers pass true only for
+// the admin origin. A syntropy.com.ng login passes false.
+func (s *Service) Login(ctx context.Context, email, password string, allowPlat bool) (TokenPair, error) {
 	var (
 		userID       uuid.UUID
 		passwordHash string
@@ -180,14 +184,15 @@ func (s *Service) Login(ctx context.Context, email, password string) (TokenPair,
 		return TokenPair{}, err
 	}
 
-	return s.issuePair(ctx, userID, orgID, role, email)
+	return s.issuePair(ctx, userID, orgID, role, email, allowPlat)
 }
 
-func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role Role, email string) (TokenPair, error) {
-	var plat bool
-	if err := s.pool.QueryRow(ctx, `SELECT is_platform_admin FROM users WHERE id = $1`, userID).Scan(&plat); err != nil {
+func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role Role, email string, allowPlat bool) (TokenPair, error) {
+	var flag bool
+	if err := s.pool.QueryRow(ctx, `SELECT is_platform_admin FROM users WHERE id = $1`, userID).Scan(&flag); err != nil {
 		return TokenPair{}, err
 	}
+	plat := allowPlat && flag
 	access, exp, err := s.tokens.IssueAccessFull(userID, orgID, role, email, "member", plat)
 	if err != nil {
 		return TokenPair{}, err
@@ -219,7 +224,9 @@ func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role R
 }
 
 // Refresh rotates refresh token and issues a new access token.
-func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, error) {
+// allowPlat mints plat from users.is_platform_admin. JSON-body refresh passes
+// false. Cookie refresh passes true only for the admin origin.
+func (s *Service) Refresh(ctx context.Context, refreshRaw string, allowPlat bool) (TokenPair, error) {
 	hash := HashRefreshToken(refreshRaw)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -278,7 +285,8 @@ func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, er
 		return TokenPair{}, err
 	}
 
-	access, aexp, err := s.tokens.IssueAccessFull(userID, orgID, role, email, "member", plat)
+	mint := allowPlat && plat
+	access, aexp, err := s.tokens.IssueAccessFull(userID, orgID, role, email, "member", mint)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -305,7 +313,7 @@ func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, er
 			OrgID:           orgID,
 			Role:            role,
 			Email:           email,
-			IsPlatformAdmin: plat,
+			IsPlatformAdmin: mint,
 		},
 	}, nil
 }

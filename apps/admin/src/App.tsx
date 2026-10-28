@@ -1,14 +1,26 @@
-import { useState, type FormEvent } from "react";
-import { login, logout } from "./api/client";
+import { useEffect, useState, type FormEvent } from "react";
+import { login, logout, restoreSession } from "./api/client";
 
 type Phase =
+  | { kind: "checking" }
   | { kind: "form"; error: string | null }
   | { kind: "refused" }
   | { kind: "shell" };
 
 export function App() {
-  const [phase, setPhase] = useState<Phase>({ kind: "form", error: null });
+  const [phase, setPhase] = useState<Phase>({ kind: "checking" });
   const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void restoreSession().then((ok) => {
+      if (cancelled) return;
+      setPhase(ok ? { kind: "shell" } : { kind: "form", error: null });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -41,6 +53,9 @@ export function App() {
       <main className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-6 py-16">
         <p className="text-sm font-medium text-primary">Syntropy</p>
         <h1 className="mt-2 text-2xl font-semibold tracking-tight">System console</h1>
+        {phase.kind === "checking" ? (
+          <p className="mt-8 text-sm text-muted-foreground">Checking session…</p>
+        ) : null}
         {phase.kind === "form" ? (
           <form className="mt-8 space-y-4" onSubmit={onSubmit}>
             <label className="block text-sm">

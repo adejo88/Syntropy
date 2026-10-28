@@ -75,6 +75,25 @@ func RequireRoles(roles ...auth.Role) func(http.Handler) http.Handler {
 	}
 }
 
+// ForbidPlat rejects a platform access token on tenant routes. Platform routes
+// do not mount this. A support token has plat=false and is not rejected.
+func ForbidPlat() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, ok := Principal(r.Context())
+			if !ok {
+				httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+				return
+			}
+			if c.Plat {
+				httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Platform token cannot call tenant routes")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // RequirePlatformAdmin allows only member tokens whose plat claim is set. The
 // claim is minted only from users.is_platform_admin, so a stolen org-owner
 // token carries no platform authority; tokens predating the claim fail closed.

@@ -10,6 +10,37 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auth"
 )
 
+func TestForbidPlatLeavesSupportShapedToken(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	probe := ForbidPlat()
+	orgID := uuid.New()
+
+	run := func(claims *auth.Claims) int {
+		req := httptest.NewRequest(http.MethodGet, "/v1/packages", nil)
+		if claims != nil {
+			req = req.WithContext(WithPrincipal(req.Context(), claims))
+		}
+		rec := httptest.NewRecorder()
+		probe(next).ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	plat := &auth.Claims{UserID: uuid.New(), OrgID: orgID, Role: auth.RoleOwner, Typ: "member", Plat: true}
+	if got := run(plat); got != http.StatusForbidden {
+		t.Fatalf("plat token: %d, want 403", got)
+	}
+	// A support token is plat=false. Do not block it on a tenant route.
+	support := &auth.Claims{UserID: uuid.New(), OrgID: orgID, Role: auth.RoleViewer, Typ: "member", Plat: false}
+	if got := run(support); got != http.StatusOK {
+		t.Fatalf("plat=false member: %d, want 200", got)
+	}
+	if got := run(nil); got != http.StatusUnauthorized {
+		t.Fatalf("no principal: %d, want 401", got)
+	}
+}
+
 func TestRequirePlatformAdmin(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

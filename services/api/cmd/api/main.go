@@ -224,14 +224,7 @@ func main() {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Source)
 	r.Use(middleware.AccessLog)
-	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   cfg.CORSOrigins,
-		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"*"},
-		ExposedHeaders:   []string{"X-Request-Id"},
-		AllowCredentials: false,
-		MaxAge:           300,
-	}))
+	r.Use(cors.Handler(apiCORS(cfg.CORSOrigins)))
 
 	// Browser-friendly root for the dedicated API host: a bare chi 404 at /
 	// read as "the API is down" when the host is opened in a browser.
@@ -262,7 +255,8 @@ func main() {
 		r.Post("/auth/login", authH.Login)
 		r.Post("/auth/agent/login", agentH.Login)
 		r.Post("/auth/refresh", authH.Refresh)
-		r.With(middleware.Authenticate(tokenSvc)).Post("/auth/logout", authH.Logout)
+		// Logout clears the platform refresh cookie without a Bearer token.
+		r.Post("/auth/logout", authH.Logout)
 
 		r.Get("/public/sites/{siteId}/media/{kind}", fleetH.GetPublicSiteMedia)
 		r.Get("/captive/{routerSlug}", captiveH.State)
@@ -461,12 +455,16 @@ func main() {
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Authenticate(tokenSvc))
+			// Agent tokens have plat=false. A plat member token is rejected.
+			r.Use(middleware.ForbidPlat())
 			r.Post("/agents/{agentId}/vouchers/batches", agentH.IssueVouchers)
 		})
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Authenticate(tokenSvc))
 			r.Use(middleware.RequireTyp("member"))
+			// Tenant routes reject plat. Platform routes are a separate group.
+			r.Use(middleware.ForbidPlat())
 
 			r.Get("/auth/memberships", orgH.ListMemberships)
 			r.Post("/auth/switch-org", orgH.SwitchOrg)
@@ -580,15 +578,17 @@ func main() {
 			r.Post("/finance/bank-matches", financeH.MatchBank)
 			r.Post("/finance/expense-payments", financeH.PayExpense)
 			r.Post("/finance/period-closes", financeH.ClosePeriod)
+		})
 
-			// Platform-only surfaces (users.is_platform_admin via the plat
-			// claim): mint/list/void tenant activation codes.
-			r.Group(func(r chi.Router) {
-				r.Use(middleware.RequirePlatformAdmin())
-				r.Post("/activation/codes", activationH.Mint)
-				r.Get("/activation/codes", activationH.List)
-				r.Post("/activation/codes/{codeId}/void", activationH.Void)
-			})
+		// Platform routes still accept plat. Not mounted with ForbidPlat.
+		// There is no support-session route yet.
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Authenticate(tokenSvc))
+			r.Use(middleware.RequireTyp("member"))
+			r.Use(middleware.RequirePlatformAdmin())
+			r.Post("/activation/codes", activationH.Mint)
+			r.Get("/activation/codes", activationH.List)
+			r.Post("/activation/codes/{codeId}/void", activationH.Void)
 		})
 	})
 
@@ -621,6 +621,41 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	slog.Info("shutdown complete")
+}
+
+// apiCORS is credentialed. Origins stay an explicit list, and so do headers.
+// A wildcard header list is illegal with AllowCredentials.
+func apiCORS(origins []string) cors.Options {
+	return cors.Options{
+		AllowedOrigins: ensureAdminOrigin(origins),
+		AllowedMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowedHeaders: []string{
+			"Authorization",
+			"Content-Type",
+			"Accept",
+			"X-Syntropy-Client",
+			"X-Request-Id",
+			"Idempotency-Key",
+			"X-Customer-CSRF",
+			"X-Handoff-Token",
+			"X-Onboarding-Token",
+			"X-Proof-Code",
+		},
+		ExposedHeaders:   []string{"X-Request-Id"},
+		AllowCredentials: true,
+		MaxAge:           300,
+	}
+}
+
+func ensureAdminOrigin(origins []string) []string {
+	for _, o := range origins {
+		if o == auth.AdminOrigin {
+			return origins
+		}
+	}
+	out := make([]string, 0, len(origins)+1)
+	out = append(out, origins...)
+	return append(out, auth.AdminOrigin)
 }
 
 func firstNonEmpty(vals ...string) string {

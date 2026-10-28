@@ -1890,6 +1890,10 @@ export interface components {
             token_type: string;
             /** @example 3600 */
             expires_in: number;
+            /**
+             * Present for syntropy.com.ng login and any JSON-body refresh.
+             * Omitted when an admin-origin login or a cookie refresh stores syntropy_refresh instead.
+             */
             refresh_token?: string;
             member?: {
                 /** Format: uuid */
@@ -3044,14 +3048,19 @@ export interface operations {
     authRefresh: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Syntropy-Client"?: string;
+            };
             path?: never;
-            cookie?: never;
+            cookie?: {
+                syntropy_refresh?: string;
+            };
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": {
-                    refresh_token: string;
+                    /** Organization app refresh. When present, it wins over the cookie. */
+                    refresh_token?: string;
                 };
             };
         };
@@ -3066,6 +3075,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     authLogout: {
@@ -3073,18 +3083,25 @@ export interface operations {
             query?: never;
             header?: never;
             path?: never;
-            cookie?: never;
+            cookie?: {
+                syntropy_refresh?: string;
+            };
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    refresh_token?: string;
+                };
+            };
+        };
         responses: {
-            /** @description Logged out */
+            /** @description Logged out. Bearer is not required. */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            401: components["responses"]["Unauthorized"];
         };
     };
     authAgentLogin: {

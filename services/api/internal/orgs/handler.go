@@ -273,6 +273,11 @@ func (h *Handler) SwitchOrg(w http.ResponseWriter, r *http.Request) {
 		Action:      "auth.org_switch",
 		Metadata:    map[string]any{"from_org_id": c.OrgID, "email": c.Email},
 	})
+	// switch-org always mints plat=false. The cookie is set only for the
+	// platform origin or X-Syntropy-Client; the JSON refresh token stays.
+	if auth.WantsRefreshCookie(r) {
+		auth.SetRefreshCookie(w, pair.RefreshToken, h.auth.Tokens().RefreshTTL())
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"access_token":  pair.AccessToken,
 		"token_type":    "Bearer",

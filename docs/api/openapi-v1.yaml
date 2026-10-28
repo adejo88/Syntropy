@@ -338,7 +338,25 @@ paths:
       tags: [Auth]
       operationId: authLogin
       summary: Member email/password login
+      description: |
+        syntropy.com.ng receives JSON access_token and refresh_token with plat=false,
+        even when users.is_platform_admin is true. Origin https://admin.syntropy.com.ng
+        mints plat from that flag, sets the syntropy_refresh cookie, and omits
+        refresh_token from the body. The cookie is also set when X-Syntropy-Client
+        is already present. It is not set for https://syntropy.com.ng.
       security: []
+      parameters:
+        - in: header
+          name: Origin
+          required: false
+          schema:
+            type: string
+        - in: header
+          name: X-Syntropy-Client
+          required: false
+          schema:
+            type: string
+          description: When present, the response may set syntropy_refresh.
       requestBody:
         required: true
         content:
@@ -351,6 +369,14 @@ paths:
       responses:
         "200":
           description: Access JWT issued
+          headers:
+            Set-Cookie:
+              description: |
+                syntropy_refresh when the request is the admin origin or already
+                has X-Syntropy-Client. HttpOnly; Secure; SameSite=None; Path=/v1/auth.
+                No Domain attribute.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -375,37 +401,84 @@ paths:
       tags: [Auth]
       operationId: authRefresh
       summary: Rotate access token
+      description: |
+        A JSON refresh_token is honored with no custom header and mints plat=false,
+        even when syntropy_refresh is also present. An empty body uses that cookie
+        and requires X-Syntropy-Client; without the header the response is 403.
+        Cookie refresh from https://admin.syntropy.com.ng mints plat from
+        users.is_platform_admin and omits refresh_token from the JSON body.
       security: []
+      parameters:
+        - in: header
+          name: X-Syntropy-Client
+          required: false
+          schema:
+            type: string
+          description: Required only when the cookie is the only refresh credential.
+        - in: cookie
+          name: syntropy_refresh
+          required: false
+          schema:
+            type: string
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
               type: object
-              required: [refresh_token]
               properties:
                 refresh_token:
                   type: string
+                  description: Organization app refresh. When present, it wins over the cookie.
       responses:
         "200":
           description: New tokens
+          headers:
+            Set-Cookie:
+              description: Replacement syntropy_refresh when the cookie is being rotated for the platform client.
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/TokenResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/auth/logout:
     post:
       tags: [Auth]
       operationId: authLogout
       summary: Invalidate session / refresh token
+      description: |
+        Does not require a Bearer token. Revokes a refresh token from the JSON
+        body or from the syntropy_refresh cookie, clears that cookie, and returns 204.
+      security: []
+      parameters:
+        - in: cookie
+          name: syntropy_refresh
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token:
+                  type: string
       responses:
         "204":
           description: Logged out
-        "401":
-          $ref: "#/components/responses/Unauthorized"
+          headers:
+            Set-Cookie:
+              description: Clears syntropy_refresh with the same flags used to set it.
+              schema:
+                type: string
 
   /v1/auth/agent/login:
     post:
@@ -3658,6 +3731,9 @@ components:
           example: 3600
         refresh_token:
           type: string
+          description: |
+            Present for syntropy.com.ng login and any JSON-body refresh.
+            Omitted when an admin-origin login or a cookie refresh stores syntropy_refresh instead.
         member:
           type: object
           properties:
