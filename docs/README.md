@@ -23,7 +23,8 @@ This folder is the **single source of truth** for product, architecture, interfa
 **Architectural mandate**
 
 > **Syntropy Core** (Golang Web API) is the system of record and only service façade.  
-> **Next.js** (**Gate** / admin / **Pulse**) is the only product UI and never talks to PostgreSQL, FreeRADIUS, Paystack secrets, or routers.
+> **Next.js** is where an organization signs in and works, and where guests use the captive portal. It never talks to PostgreSQL, FreeRADIUS, Paystack secrets, or routers.  
+> The Vite app on `admin.syntropy.com.ng` is the Syntropy system console for organizations and platform subscriptions. **Pulse** stays Flutter. See the [2026-10-28 multi-tenant design](./design/2026-10-28-multitenant-saas-and-vite-admin.md).
 
 ---
 
@@ -101,7 +102,8 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | **VPS edge plane + org inventory** | [`design/2026-08-07-vps-edge-plane-org-provisioning.md`](./design/2026-08-07-vps-edge-plane-org-provisioning.md) | Single VPS; host WG; Docker core+edge via deploy script; org create = DB inventory only |
 | **Contabo / VPS install** | [`ops/2026-08-07-contabo-vps-install.md`](./ops/2026-08-07-contabo-vps-install.md) | `deploy/vps/deploy.sh` one-command deploy |
 | **OpenShip VPS** | [`ops/2026-10-03-openship-vps-self-deploy.md`](./ops/2026-10-03-openship-vps-self-deploy.md) | New project on the existing OpenShip server; edge serves `syntropy.com.ng` |
-| **Multi-tenant external portal and AAA** | [`design/2026-10-24-multitenant-external-portal-aaa.md`](./design/2026-10-24-multitenant-external-portal-aaa.md) | Site venue, RADIUS client tiers, verified company signup. Draft from the 2026-10-24 research. |
+| **Multi-tenant external portal and AAA** | [`design/2026-10-24-multitenant-external-portal-aaa.md`](./design/2026-10-24-multitenant-external-portal-aaa.md) | Earlier draft. Input to the 2026-10-28 design. Not re-reviewed on its own. |
+| **Multi-tenant SaaS and Vite admin** | [`design/2026-10-28-multitenant-saas-and-vite-admin.md`](./design/2026-10-28-multitenant-saas-and-vite-admin.md) | Current deployment, org isolation, RADIUS tiers. Vite is the system console. Next.js is the organization app. |
 
 ### 4. Domain language
 
