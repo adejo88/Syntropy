@@ -3,41 +3,18 @@ package payments
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 )
 
-func isolationDB(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	dsn := os.Getenv("CUSTOMER_ACCOUNTS_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("CUSTOMER_ACCOUNTS_TEST_DATABASE_URL must name a disposable migrated test database")
-	}
-	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasSuffix(cfg.ConnConfig.Database, "_test") {
-		t.Fatal("refusing non-test database")
-	}
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
-}
-
 func TestCrossTenantPackageAndIntent(t *testing.T) {
-	pool := isolationDB(t)
+	pool := accountsDB(t)
 	ctx := context.Background()
 	orgA, orgB := uuid.New(), uuid.New()
 	siteA, siteB := uuid.New(), uuid.New()
