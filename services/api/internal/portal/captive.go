@@ -33,9 +33,9 @@ type RouterResolver interface {
 	ResolveRouterBySlug(ctx context.Context, slug string) (fleet.Router, string, error)
 }
 
-// PackageLister reports purchasable packages for an org (satisfied by *packages.Service).
+// PackageLister reports purchasable packages for a router's site (satisfied by *packages.Service).
 type PackageLister interface {
-	ListActiveForOrg(ctx context.Context, orgID uuid.UUID) ([]packages.Package, error)
+	ListActiveForOrg(ctx context.Context, orgID, siteID uuid.UUID) ([]packages.Package, error)
 }
 
 // CaptiveSession is one candidate entitlement bound to a device MAC.
@@ -449,7 +449,7 @@ func (h *CaptiveHandler) State(w http.ResponseWriter, r *http.Request) {
 	// can-extend-session on captive answers reflects whether buying a plan is possible;
 	// authenticated answers are always extendable via the portal's Buy Plan tab.
 	if resp.Captive && h.pkgs != nil {
-		items, err := h.pkgs.ListActiveForOrg(r.Context(), rt.OrgID)
+		items, err := h.pkgs.ListActiveForOrg(r.Context(), rt.OrgID, rt.SiteID)
 		if err == nil {
 			resp.CanExtendSession = len(items) > 0
 		}
@@ -625,7 +625,7 @@ func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
 
 	canExtend := true
 	if h.pkgs != nil {
-		items, err := h.pkgs.ListActiveForOrg(r.Context(), rt.OrgID)
+		items, err := h.pkgs.ListActiveForOrg(r.Context(), rt.OrgID, rt.SiteID)
 		if err == nil {
 			canExtend = len(items) > 0
 		}

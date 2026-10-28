@@ -152,7 +152,7 @@ func (h *Handler) ListPackages(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "lookup failed")
 		return
 	}
-	items, err := h.pkgs.ListActiveForOrg(r.Context(), rt.OrgID)
+	items, err := h.pkgs.ListActiveForOrg(r.Context(), rt.OrgID, rt.SiteID)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list packages failed")
 		return

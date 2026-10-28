@@ -294,9 +294,27 @@ func (s *Service) SoftDelete(ctx context.Context, orgID, id uuid.UUID, role auth
 	return nil
 }
 
-// ListActiveForOrg portal helper.
-func (s *Service) ListActiveForOrg(ctx context.Context, orgID uuid.UUID) ([]Package, error) {
-	return s.List(ctx, orgID, true, "")
+// ListActiveForOrg returns active packages a guest on siteID can buy.
+// site_id NULL is every site of the org. Another site's package is omitted.
+func (s *Service) ListActiveForOrg(ctx context.Context, orgID, siteID uuid.UUID) ([]Package, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+packageSelectCols+` FROM packages
+		WHERE org_id = $1 AND active = true AND (site_id IS NULL OR site_id = $2)
+		ORDER BY price_kobo
+	`, orgID, siteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Package
+	for rows.Next() {
+		p, err := scanPackage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 func itoa(n int) string {
