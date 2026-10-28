@@ -105,7 +105,7 @@
         "SYNTROPY_PUBLIC_PORTAL_BASE": "https://syntropy.com.ng",
         "SYNTROPY_PUBLIC_APP_BASE": "https://syntropy.com.ng",
         "SYNTROPY_PUBLIC_HOST": "syntropy.com.ng",
-        "SYNTROPY_CORS_ORIGINS": "https://syntropy.com.ng,https://www.syntropy.com.ng,https://api.syntropy.com.ng",
+        "SYNTROPY_CORS_ORIGINS": "https://syntropy.com.ng,https://www.syntropy.com.ng,https://api.syntropy.com.ng,https://admin.syntropy.com.ng",
         "SYNTROPY_JWT_ACCESS_TTL": "15m",
         "SYNTROPY_JWT_REFRESH_TTL": "168h",
         "SYNTROPY_JWT_ISSUER": "syntropy",
@@ -172,7 +172,7 @@
         "SYNTROPY_PUBLIC_PORTAL_BASE": "https://syntropy.com.ng",
         "SYNTROPY_PUBLIC_APP_BASE": "https://syntropy.com.ng",
         "SYNTROPY_PUBLIC_HOST": "syntropy.com.ng",
-        "SYNTROPY_CORS_ORIGINS": "https://syntropy.com.ng,https://www.syntropy.com.ng,https://api.syntropy.com.ng",
+        "SYNTROPY_CORS_ORIGINS": "https://syntropy.com.ng,https://www.syntropy.com.ng,https://api.syntropy.com.ng,https://admin.syntropy.com.ng",
         "SYNTROPY_JWT_ACCESS_TTL": "15m",
         "SYNTROPY_JWT_REFRESH_TTL": "168h",
         "SYNTROPY_JWT_ISSUER": "syntropy",
@@ -256,6 +256,44 @@
       },
       "resources": {
         "memoryMb": 512
+      }
+    },
+    {
+      "name": "admin",
+      "build": ".",
+      "dockerfile": "apps/admin/Dockerfile",
+      "exposed": true,
+      "exposedPort": "8080",
+      "customDomain": "admin.syntropy.com.ng",
+      "domainType": "custom",
+      "restart": "unless-stopped",
+      "dependsOn": [
+        "api"
+      ],
+      "buildArgs": {
+        "VITE_API_ORIGIN": "https://api.syntropy.com.ng"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "wget",
+          "-qO-",
+          "http://127.0.0.1:8080/"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "retries": 6,
+        "startPeriod": "20s"
+      },
+      "readiness": {
+        "enabled": true,
+        "path": "/",
+        "port": 8080,
+        "timeoutSeconds": 180,
+        "onFailure": "fail"
+      },
+      "resources": {
+        "memoryMb": 128
       }
     },
     {

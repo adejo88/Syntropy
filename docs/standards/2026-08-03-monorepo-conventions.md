@@ -24,7 +24,8 @@
 ```
 /
   apps/
-    web/                    # Next.js — Gate (portal) + admin/agent + Pulse
+    web/                    # Next.js — organization app and portal
+    admin/                  # Vite — system console, not the organization app
   services/
     api/                    # Syntropy Core: Go Web API + workers + Ledger domain
     hub-agent/              # Syntropy Edge control-plane side (prefer services/)
@@ -57,6 +58,7 @@
 | Path | Suite / owns |
 | :--- | :--- |
 | `apps/web` | **Gate** + admin + agent desk (KD-HLD-2). Pulse the phone client is `apps/pulse` (ADR 0011). |
+| `apps/admin` | System console (`@syntropy/admin`) on `admin.syntropy.com.ng`. |
 | `apps/pulse` | **Pulse** Flutter client (`syntropy_pulse`). Calls Core `/v1` only. |
 | `services/api` | **Core** + **Ledger** domain: REST, webhooks, outbox, workers |
 | `services/hub-agent` | **Edge** hub: WG peer ops + CoA egress (may start in `deploy/` stub) |
@@ -64,6 +66,8 @@
 | `deploy/*` | Infra-as-files; no business logic |
 | `docs/*` | Product/engineering authority; dated filenames where noted |
 | Root | Workspace README, global ignore, CI entry, tool versions |
+
+`apps/web` is the organization app and the portal. Owners, staff, and agents stay on `syntropy.com.ng`, including `/admin` and `/agent`, and guests stay on `/p/[slug]`. `apps/admin` is the system console for a Syntropy system administrator. It is not an organization home, and it does not replace those Next.js routes.
 
 Do **not** put application source under `docs/`. Do **not** put secrets under `deploy/` checked into git.  
 Do **not** split suite names into separate production services until an ADR requires it.

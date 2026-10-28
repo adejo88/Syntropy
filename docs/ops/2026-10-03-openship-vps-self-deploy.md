@@ -31,8 +31,11 @@ The edge routes one hostname to one container port and issues the certificate. I
 | :--- | :--- |
 | `syntropy.com.ng` | web container port 3000 (primary) |
 | `www.syntropy.com.ng` | the same web port, serving the app |
+| `admin.syntropy.com.ng` | admin container port 8080 (Vite system console) |
 
 `www` is a project domain in `openship.json`, not a second endpoint on the web service. OpenShip allows one public hostname per container port on a service. A www row that only redirects is skipped by the edge and shows “Service not found”.
+
+`admin.syntropy.com.ng` is a hostname on the admin service, not a path on `syntropy.com.ng`. DNS and the certificate are an OpenShip domain attach. Do not run `openship edge takeover`. The container publishes no host port and does not proxy `/v1`. The browser calls `https://api.syntropy.com.ng`.
 
 The browser stays on `syntropy.com.ng`. Next proxies Core under that origin (`apps/web/next.config.ts`): `/v1`, `/healthz`, `/readyz`, `/docs`, `/bootstrap`, `/network-config`, `/hotspot`, and `/openapi.yaml` / `/openapi.json`. The rewrite target inside the project network is `http://api:8080`.
 
@@ -40,7 +43,7 @@ OpenShip does not accept a bare IP as a domain. Captive portal and router bootst
 
 Web publishes `127.0.0.1:3100:3000` only, so it does not take a public port. `3000`, `8080`, and `8081` on loopback were already used by Jengre and AURIX the last time those projects were deployed. Before the first deploy, confirm `3100` is free on the server (OpenShip server **Ports**, or `ss` over SSH). If it is taken, change the web `ports` entry in `openship.json` to another `127.0.0.1` port and keep container port `3000`.
 
-API, worker, and Postgres publish no host port. They are reachable only as `api`, `worker`, and `postgres` on this project’s network.
+API, worker, Postgres, and the admin console publish no host port. API, worker, and Postgres are reachable as `api`, `worker`, and `postgres` on this project’s network. The edge reaches the admin container on port 8080 by hostname.
 
 RADIUS publishes `1812/udp` and `1813/udp` on the host. That is not an edge route. MikroTik sends accounting and auth there. Confirm nothing else is bound to those ports, or to UDP `51820`, before the first deploy.
 
@@ -64,7 +67,7 @@ If `wg-syntropy` is already up on this host and routers already use its key, sto
 
 ## Manifest
 
-[`openship.json`](../../openship.json) declares six services:
+[`openship.json`](../../openship.json) declares these services:
 
 | Service | Image / build | Notes |
 | :--- | :--- | :--- |
@@ -73,6 +76,7 @@ If `wg-syntropy` is already up on this host and routers already use its key, sto
 | api | `services/api` | `/app/api`. No public hostname. |
 | worker | `services/api` | `/app/worker`. |
 | web | `apps/web` | `syntropy.com.ng`. Build args `NEXT_PUBLIC_SYNTROPY_API_BASE=same-origin` and `SYNTROPY_API_PROXY_TARGET=http://api:8080`. |
+| admin | `apps/admin` | `admin.syntropy.com.ng`. nginx on 8080. Build arg `VITE_API_ORIGIN=https://api.syntropy.com.ng`. No host port and no database. |
 | radius | `deploy/radius` | UDP `1812` and `1813`. |
 | hub-agent-image | `services/hub-agent` | Builds the image, then exits. Entrypoint `/bin/true`. |
 | wireguard-ensure | `deploy/openship` | One-shot. Mounts `/var/run/docker.sock` and starts the tunnel. |
@@ -85,6 +89,7 @@ Those two shell scripts are copied into `openship.json`. If either script change
 - postgres-roles entrypoint is `/bin/sh` `-c`, command is `sh /pg-sync-roles.sh`, and `/pg-sync-roles.sh` is mounted
 - worker command is `/app/worker` (the image default is `/app/api`)
 - web host port is `127.0.0.1:3100`, container port `3000`
+- admin has custom domain `admin.syntropy.com.ng`, container port 8080, and no host port
 - radius ports are `1812:1812/udp` and `1813:1813/udp`
 - `hub-agent-image` entrypoint is `/bin/true`
 - `wireguard-ensure` has the volume `/var/run/docker.sock:/var/run/docker.sock`
@@ -117,7 +122,7 @@ postgres-roles connects as the superuser. Set `PGPASSWORD` on that service to `P
 
 Leave `SYNTROPY_SEED_ADMIN_EMAIL` and `SYNTROPY_SEED_ADMIN_PASSWORD` unset. Production refuses them.
 
-Public values already in the manifest: `SYNTROPY_PUBLIC_API_BASE`, `SYNTROPY_PUBLIC_PORTAL_BASE`, and `SYNTROPY_PUBLIC_APP_BASE` are `https://syntropy.com.ng`. `SYNTROPY_CORS_ORIGINS` lists that host and `www`. `SYNTROPY_RADIUS_HOST` is `syntropy.com.ng`. `SYNTROPY_WG_HUB_ENDPOINT` is `syntropy.com.ng:51820`.
+Public values already in the manifest: `SYNTROPY_PUBLIC_API_BASE`, `SYNTROPY_PUBLIC_PORTAL_BASE`, and `SYNTROPY_PUBLIC_APP_BASE` are `https://syntropy.com.ng`. `SYNTROPY_CORS_ORIGINS` lists that host, `www`, and `https://admin.syntropy.com.ng`. `SYNTROPY_RADIUS_HOST` is `syntropy.com.ng`. `SYNTROPY_WG_HUB_ENDPOINT` is `syntropy.com.ng:51820`.
 
 ## Deploy
 

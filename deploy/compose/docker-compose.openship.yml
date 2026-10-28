@@ -1,6 +1,6 @@
 # Syntropy — Openship deployment variant (Salanium).
 #
-# Mirrors openship.json / the live service rows EXACTLY: same 8 service names,
+# Mirrors openship.json / the live service rows EXACTLY: same 9 service names,
 # same pg_data volume, same ports, same literal env values. Deliberately
 # excluded vs docker-compose.yml: caddy (the edge owns 80/443), pgbouncer,
 # pgadmin, provision-admin, and the host-network hub-agent — the host-side
@@ -65,7 +65,7 @@ services:
       SYNTROPY_ALLOW_SIGNUP: "0"
       SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK: "0"
       SYNTROPY_COMMS_MOCK: "0"
-      SYNTROPY_CORS_ORIGINS: "https://syntropy.com.ng,https://www.syntropy.com.ng,https://api.syntropy.com.ng"
+      SYNTROPY_CORS_ORIGINS: "https://syntropy.com.ng,https://www.syntropy.com.ng,https://api.syntropy.com.ng,https://admin.syntropy.com.ng"
       SYNTROPY_DOCS_PUBLIC: "0"
       SYNTROPY_ENV: "production"
       SYNTROPY_HTTP_ADDR: ":8080"
@@ -111,7 +111,7 @@ services:
       SYNTROPY_ALLOW_SIGNUP: "0"
       SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK: "0"
       SYNTROPY_COMMS_MOCK: "0"
-      SYNTROPY_CORS_ORIGINS: "https://syntropy.com.ng,https://www.syntropy.com.ng,https://api.syntropy.com.ng"
+      SYNTROPY_CORS_ORIGINS: "https://syntropy.com.ng,https://www.syntropy.com.ng,https://api.syntropy.com.ng,https://admin.syntropy.com.ng"
       SYNTROPY_DOCS_PUBLIC: "0"
       SYNTROPY_ENV: "production"
       SYNTROPY_HTTP_ADDR: ":8080"
@@ -170,6 +170,24 @@ services:
       timeout: 5s
       retries: 6
       start_period: 40s
+
+  admin:
+    build:
+      context: ../..
+      dockerfile: apps/admin/Dockerfile
+      args:
+        VITE_API_ORIGIN: https://api.syntropy.com.ng
+    restart: unless-stopped
+    expose:
+      - "8080"
+    depends_on:
+      - api
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   radius:
     build:
