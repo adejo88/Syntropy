@@ -128,6 +128,12 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Platform client header required")
 			return
 		}
+		// A non-admin Origin cannot store the replacement. Rotating now would
+		// drop the new refresh token and hand the caller an access token.
+		if !WantsRefreshCookie(r) {
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Cookie refresh is not available for this origin")
+			return
+		}
 		raw = c.Value
 	}
 	allowPlat := !fromBody && AdminOriginRequest(r)

@@ -406,6 +406,8 @@ paths:
         A JSON refresh_token is honored with no custom header and mints plat=false,
         even when syntropy_refresh is also present. An empty body uses that cookie
         and requires X-Syntropy-Client; without the header the response is 403.
+        A present Origin other than https://admin.syntropy.com.ng is also 403
+        before the cookie is rotated, even when that header is set.
         Cookie refresh from https://admin.syntropy.com.ng mints plat from
         users.is_platform_admin and omits refresh_token from the JSON body.
       security: []

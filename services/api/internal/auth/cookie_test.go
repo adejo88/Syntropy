@@ -64,6 +64,27 @@ func TestCookieRefreshWithoutHeaderIs403(t *testing.T) {
 	}
 }
 
+func TestCookieRefreshFromOrgOriginDoesNotRotate(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	h := NewHandler(NewService(nil, NewTokenService(secret, secret, time.Minute, time.Hour)))
+	req := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://syntropy.com.ng")
+	req.Header.Set(ClientHeader, "admin")
+	req.AddCookie(&http.Cookie{Name: RefreshCookieName, Value: "present"})
+	rec := httptest.NewRecorder()
+	h.Refresh(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", rec.Code)
+	}
+	if setCookieLineOrEmpty(rec.Result()) != "" {
+		t.Fatal("org-origin cookie refresh set a cookie")
+	}
+	if strings.Contains(rec.Body.String(), "access_token") {
+		t.Fatal("org-origin cookie refresh returned an access token")
+	}
+}
+
 func TestLogoutWithoutBearerClearsCookie(t *testing.T) {
 	secret := []byte("0123456789abcdef0123456789abcdef")
 	h := NewHandler(NewService(nil, NewTokenService(secret, secret, time.Minute, time.Hour)))
