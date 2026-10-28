@@ -79,7 +79,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	orgID := pair.Member.OrgID
 	userID := pair.Member.UserID
-	h.svc.RecordAudit(r.Context(), auditlog.Event{
+	h.svc.RecordAudit(WithResolvedOrg(r.Context(), orgID), auditlog.Event{
 		OrgID:       &orgID,
 		ActorUserID: &userID,
 		Action:      "auth.login",

@@ -18,7 +18,6 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/kms"
-	"github.com/salanium/syntropy/services/api/internal/orgs"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"github.com/salanium/syntropy/services/api/internal/voucherhash"
@@ -156,16 +155,14 @@ func (s *Service) ListAgents(ctx context.Context, orgID uuid.UUID) ([]Agent, err
 
 // LoginAgent authenticates phone+PIN and returns JWT (typ=agent).
 func (s *Service) LoginAgent(ctx context.Context, phone, pin string, orgID *uuid.UUID) (access string, expiresIn int, agent Agent, err error) {
-	q := `
-		SELECT id, org_id, name, phone, pin_hash, wallet_balance_kobo, commission_rate, status, created_at
-		FROM agents WHERE phone = $1 AND status = 'active'`
-	args := []any{phone}
+	var orgArg any
 	if orgID != nil {
-		q += ` AND org_id = $2`
-		args = append(args, *orgID)
+		orgArg = *orgID
 	}
-	q += ` LIMIT 2`
-	rows, err := s.pool.Query(ctx, q, args...)
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, org_id, name, phone, pin_hash, wallet_balance_kobo, commission_rate, status, created_at
+		FROM syntropy_agent_by_phone($1, $2)
+	`, phone, orgArg)
 	if err != nil {
 		return "", 0, Agent{}, err
 	}
@@ -599,20 +596,15 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	// AAA-03: the code is not the password, so out.Password stays empty here. It
 	// is filled from radcheck once provisioning has written the real secret.
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return out, err
-	}
-	defer tx.Rollback(ctx)
-
 	// D4: the digest is keyed by org, so the org has to be known before the code
-	// can be hashed. Resolving the router first also ends AAA-07's global lookup —
-	// a code from another org is now simply not found, instead of being read out
-	// of their row and then rejected.
+	// can be hashed. The slug lookup is the definer: a strict match, including a
+	// non-active org, so ORG_NOT_ACTIVE stays distinct from ROUTER_NOT_FOUND.
 	var routerID, siteID, orgID uuid.UUID
-	err = tx.QueryRow(ctx, `
-		SELECT id, site_id, org_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
-	`, routerSlug).Scan(&routerID, &siteID, &orgID)
+	var orgStatus string
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, site_id, org_id, org_status
+		FROM syntropy_resolve_router_slug($1, false, false)
+	`, routerSlug).Scan(&routerID, &siteID, &orgID, &orgStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.auditRedeemAttempt(ctx, nil, auditlog.OutcomeFailure, "ROUTER_NOT_FOUND", code, routerSlug, mac, nil)
 		return out, ErrNotFound
@@ -620,13 +612,17 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	if err != nil {
 		return out, err
 	}
-	if err := orgs.NewService(s.pool, nil).RequireActive(ctx, orgID); err != nil {
-		if errors.Is(err, orgs.ErrNotActive) || errors.Is(err, orgs.ErrNotFound) {
-			s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "ORG_NOT_ACTIVE", code, routerSlug, mac, nil)
-			return out, ErrNotFound
-		}
+	if orgStatus != "active" {
+		ctx = auth.WithResolvedOrg(ctx, orgID)
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "ORG_NOT_ACTIVE", code, routerSlug, mac, nil)
+		return out, ErrNotFound
+	}
+	ctx = auth.WithResolvedOrg(ctx, orgID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
 		return out, err
 	}
+	defer tx.Rollback(ctx)
 	// 600 per 10 minutes per org, on top of the code backoff and IP failure
 	// limiter checked in the handler. The org is the router's, not a body field.
 	if !ratelimit.AllowRedeemOrg(orgID) {

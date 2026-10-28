@@ -58,7 +58,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	if agentPINLimit.Locked("pin:" + req.Phone) {
 		h.svc.recordAudit(r.Context(), auditlog.Event{
-			OrgID:    org,
 			Action:   "auth.agent_login",
 			Outcome:  auditlog.OutcomeDenied,
 			Reason:   "AGENT_PIN_LOCKED",
@@ -72,7 +71,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrAuth) {
 			agentPINLimit.Record("pin:" + req.Phone)
 			h.svc.recordAudit(r.Context(), auditlog.Event{
-				OrgID:    org,
 				Action:   "auth.agent_login",
 				Outcome:  auditlog.OutcomeFailure,
 				Reason:   "AGENT_INVALID_PIN",
@@ -84,7 +82,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrInvalidInput) {
 			// Ambiguous phone across orgs with no org_id in the request.
 			h.svc.recordAudit(r.Context(), auditlog.Event{
-				OrgID:    org,
 				Action:   "auth.agent_login",
 				Outcome:  auditlog.OutcomeFailure,
 				Reason:   "AGENT_LOGIN_AMBIGUOUS_ORG",
@@ -95,7 +92,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgID := agent.OrgID
-	h.svc.recordAudit(r.Context(), auditlog.Event{
+	h.svc.recordAudit(auth.WithResolvedOrg(r.Context(), orgID), auditlog.Event{
 		OrgID:        &orgID,
 		ActorAgentID: &agent.ID,
 		ActorType:    auditlog.ActorAgent,

@@ -138,28 +138,26 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 	}
 
 	var org Organization
-	err = tx.QueryRow(ctx, `
-		INSERT INTO organizations (
-			id,
-			name,
-			radius_secret_ciphertext,
-			radius_secret_dek_wrapped,
-			radius_secret_kms_key_id,
-			radius_secret_key_version
-		) VALUES ($1, $2, $3, $4, $5, $6)
-		RETURNING id, name, status, grace_policy, created_at, updated_at
-	`, orgID, req.Name, env.Ciphertext, env.DEKWrapped, env.KeyID, env.KeyVersion).Scan(
-		&org.ID, &org.Name, &org.Status, &org.GracePolicy, &org.CreatedAt, &org.UpdatedAt,
-	)
+	var inserted uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT syntropy_insert_organization($1, $2, $3)`, orgID, req.Name, userID).Scan(&inserted)
 	if err != nil {
 		return Organization{}, err
 	}
-
-	now := time.Now().UTC()
-	_, err = tx.Exec(ctx, `
-		INSERT INTO org_members (org_id, user_id, role, status, joined_at)
-		VALUES ($1, $2, 'owner', 'active', $3)
-	`, org.ID, userID, now)
+	if _, err = tx.Exec(ctx, `SELECT set_config('syntropy.org_id', $1, true)`, inserted.String()); err != nil {
+		return Organization{}, err
+	}
+	err = tx.QueryRow(ctx, `
+		UPDATE organizations SET
+			radius_secret_ciphertext = $2,
+			radius_secret_dek_wrapped = $3,
+			radius_secret_kms_key_id = $4,
+			radius_secret_key_version = $5,
+			updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, name, status, grace_policy, created_at, updated_at
+	`, inserted, env.Ciphertext, env.DEKWrapped, env.KeyID, env.KeyVersion).Scan(
+		&org.ID, &org.Name, &org.Status, &org.GracePolicy, &org.CreatedAt, &org.UpdatedAt,
+	)
 	if err != nil {
 		return Organization{}, err
 	}

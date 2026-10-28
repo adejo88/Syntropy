@@ -76,11 +76,7 @@ type OrgMembership struct {
 // ListMemberships returns active org memberships for a user.
 func (s *Service) ListMemberships(ctx context.Context, userID uuid.UUID) ([]OrgMembership, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT om.org_id, o.name, om.role, om.status
-		FROM org_members om
-		JOIN organizations o ON o.id = om.org_id
-		WHERE om.user_id = $1 AND om.status = 'active' AND o.status = 'active'
-		ORDER BY o.name
+		SELECT org_id, org_name, role, status FROM syntropy_list_memberships($1)
 	`, userID)
 	if err != nil {
 		return nil, err
@@ -110,10 +106,7 @@ func (s *Service) SwitchOrg(ctx context.Context, userID, targetOrgID uuid.UUID, 
 	var role Role
 	var orgStatus string
 	err := s.pool.QueryRow(ctx, `
-		SELECT om.role, o.status
-		FROM org_members om
-		JOIN organizations o ON o.id = om.org_id
-		WHERE om.user_id = $1 AND om.org_id = $2 AND om.status = 'active'
+		SELECT role, org_status FROM syntropy_switch_member($1, $2)
 	`, userID, targetOrgID).Scan(&role, &orgStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TokenPair{}, ErrMemberInactive
@@ -154,37 +147,27 @@ func (s *Service) Login(ctx context.Context, email, password string, allowPlat b
 	}
 
 	var (
-		orgID uuid.UUID
-		role  Role
+		orgID   *uuid.UUID
+		role    *string
+		outcome string
 	)
 	err = s.pool.QueryRow(ctx, `
-		SELECT om.org_id, om.role
-		FROM org_members om
-		JOIN organizations o ON o.id = om.org_id
-		WHERE om.user_id = $1 AND om.status = 'active' AND o.status = 'active'
-		ORDER BY COALESCE(om.joined_at, om.created_at) DESC
-		LIMIT 1
-	`, userID).Scan(&orgID, &role)
+		SELECT org_id, role, outcome FROM syntropy_login_membership($1)
+	`, userID).Scan(&orgID, &role, &outcome)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			var inactive int
-			if err := s.pool.QueryRow(ctx, `
-				SELECT count(*)
-				FROM org_members om
-				JOIN organizations o ON o.id = om.org_id
-				WHERE om.user_id = $1 AND om.status = 'active' AND o.status <> 'active'
-			`, userID).Scan(&inactive); err != nil {
-				return TokenPair{}, err
-			}
-			if inactive > 0 {
-				return TokenPair{}, ErrOrgNotActive
-			}
-			return TokenPair{}, ErrMemberInactive
-		}
 		return TokenPair{}, err
 	}
-
-	return s.issuePair(ctx, userID, orgID, role, email, allowPlat)
+	switch outcome {
+	case "ok":
+		if orgID == nil || role == nil {
+			return TokenPair{}, ErrMemberInactive
+		}
+		return s.issuePair(ctx, userID, *orgID, Role(*role), email, allowPlat)
+	case "org_not_active":
+		return TokenPair{}, ErrOrgNotActive
+	default:
+		return TokenPair{}, ErrMemberInactive
+	}
 }
 
 func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role Role, email string, allowPlat bool) (TokenPair, error) {
@@ -265,11 +248,8 @@ func (s *Service) Refresh(ctx context.Context, refreshRaw string, allowPlat bool
 		orgStatus string
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT u.email, u.status, u.is_platform_admin, m.role, m.status, o.status
-		FROM users u
-		JOIN org_members m ON m.user_id = u.id AND m.org_id = $2
-		JOIN organizations o ON o.id = m.org_id
-		WHERE u.id = $1
+		SELECT email, user_status, is_platform_admin, role, member_status, org_status
+		FROM syntropy_refresh_member($1, $2)
 	`, userID, orgID).Scan(&email, &uStat, &plat, &role, &status, &orgStatus)
 	if err != nil {
 		return TokenPair{}, ErrInvalidRefresh

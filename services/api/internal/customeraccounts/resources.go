@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 )
@@ -180,6 +181,7 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), p.OrgID))
 	tx, err := h.svc.pool.Begin(r.Context())
 	if err != nil {
 		writeError(w, err)

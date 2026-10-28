@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
-	"github.com/salanium/syntropy/services/api/internal/fleet"
 )
 
 var (
@@ -68,31 +68,21 @@ func (s *Service) limit(ctx context.Context, org uuid.UUID, key string, max int)
 	return nil
 }
 func (s *Service) router(ctx context.Context, slug string) (uuid.UUID, uuid.UUID, string, error) {
-	org, id, canonical, err := s.routerBySlug(ctx, slug)
-	if errors.Is(err, pgx.ErrNoRows) && slug == fleet.LegacyCaptiveSlug {
-		var n int
-		var only string
-		qerr := s.pool.QueryRow(ctx, `
-			SELECT count(*), COALESCE(min(r.portal_slug), '')
-			FROM routers r JOIN organizations o ON o.id = r.org_id
-			WHERE r.status <> 'disabled' AND o.status = 'active'
-		`).Scan(&n, &only)
-		if qerr != nil {
-			return uuid.Nil, uuid.Nil, "", qerr
-		}
-		if next, ok := fleet.SoleRouterSlug(slug, false, n, only); ok {
-			org, id, canonical, err = s.routerBySlug(ctx, next)
-		}
-	}
+	org, id, canonical, err := s.scanSlug(ctx, slug, true, true)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, uuid.Nil, "", errHotspotNotFound
 	}
 	return org, id, canonical, err
 }
 func (s *Service) routerBySlug(ctx context.Context, slug string) (uuid.UUID, uuid.UUID, string, error) {
+	return s.scanSlug(ctx, slug, false, true)
+}
+func (s *Service) scanSlug(ctx context.Context, slug string, sole, activeOnly bool) (uuid.UUID, uuid.UUID, string, error) {
 	var org, id uuid.UUID
 	var canonical string
-	err := s.pool.QueryRow(ctx, `SELECT r.org_id, r.id, r.portal_slug FROM routers r JOIN organizations o ON o.id=r.org_id WHERE r.portal_slug=$1 AND r.status<>'disabled' AND o.status='active'`, slug).Scan(&org, &id, &canonical)
+	err := s.pool.QueryRow(ctx, `
+		SELECT org_id, id, portal_slug FROM syntropy_resolve_router_slug($1, $2, $3)
+	`, slug, sole, activeOnly).Scan(&org, &id, &canonical)
 	return org, id, canonical, err
 }
 func (s *Service) settings(ctx context.Context, org uuid.UUID) (bool, bool, error) {
@@ -208,6 +198,14 @@ func (s *Service) session(ctx context.Context, raw string) (customeraccess.Princ
 	if len(raw) != 43 {
 		return p, errCredentials
 	}
+	var org *uuid.UUID
+	if err := s.pool.QueryRow(ctx, `SELECT syntropy_customer_session_org($1)`, digest(raw)).Scan(&org); err != nil {
+		return p, err
+	}
+	if org == nil || *org == uuid.Nil {
+		return p, pgx.ErrNoRows
+	}
+	ctx = auth.WithResolvedOrg(ctx, *org)
 	err := s.pool.QueryRow(ctx, `UPDATE customer_account_sessions s SET last_seen_at=now() FROM customer_accounts a
  WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.last_seen_at>now()-interval '7 days'
  AND a.id=s.account_id AND a.org_id=s.org_id AND a.status='active' RETURNING s.org_id,s.account_id,s.id`, digest(raw)).Scan(&p.OrgID, &p.AccountID, &p.SessionID)

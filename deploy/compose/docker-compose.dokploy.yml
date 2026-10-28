@@ -94,6 +94,8 @@ services:
       POSTGRES_MIGRATE_PASSWORD: ${POSTGRES_MIGRATE_PASSWORD:?POSTGRES_MIGRATE_PASSWORD is required}
       POSTGRES_RADIUS_USER: ${POSTGRES_RADIUS_USER:-syntropy_radius}
       POSTGRES_RADIUS_PASSWORD: ${POSTGRES_RADIUS_PASSWORD:?POSTGRES_RADIUS_PASSWORD is required}
+      POSTGRES_WORKER_USER: ${POSTGRES_WORKER_USER:-syntropy_worker}
+      POSTGRES_WORKER_PASSWORD: ${POSTGRES_WORKER_PASSWORD:?POSTGRES_WORKER_PASSWORD is required}
     volumes:
       - ./pg-sync-roles.sh:/pg-sync-roles.sh:ro
     entrypoint: ["/bin/sh", "/pg-sync-roles.sh"]
@@ -141,6 +143,7 @@ services:
     command: ["/app/worker"]
     environment:
       <<: *api-env
+      SYNTROPY_DATABASE_URL: postgres://syntropy_worker:${POSTGRES_WORKER_PASSWORD:?POSTGRES_WORKER_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-syntropy}?sslmode=disable
     depends_on:
       postgres:
         condition: service_healthy

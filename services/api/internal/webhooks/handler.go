@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/metrics"
@@ -86,19 +87,12 @@ func (h *Handler) handleProvider(w http.ResponseWriter, r *http.Request, provide
 	}
 
 	orgID, err := h.creds.ResolveOrgByWebhookToken(r.Context(), provider, pathToken)
-	if err != nil {
-		// Legacy paystack table only
-		if provider == gateway.Paystack {
-			err = h.pool.QueryRow(r.Context(), `
-				SELECT org_id FROM paystack_credentials WHERE webhook_path_token = $1
-			`, pathToken).Scan(&orgID)
-		}
-	}
 	if err != nil || orgID == uuid.Nil {
 		h.auditWebhook(r.Context(), nil, provider, "", "", auditlog.OutcomeDenied, "WEBHOOK_TOKEN_UNKNOWN")
 		httpx.WriteError(w, http.StatusNotFound, "WEBHOOK_NOT_FOUND", "unknown path token")
 		return
 	}
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), orgID))
 
 	// Prefer gateway adapter when registered
 	if gw := h.gateways.Get(provider); gw != nil {
@@ -222,12 +216,19 @@ func (h *Handler) Telegram(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "WEBHOOK_INVALID", "body read failed")
 		return
 	}
-	var orgID uuid.UUID
+	var orgPtr *uuid.UUID
+	err = h.pool.QueryRow(r.Context(), `SELECT syntropy_webhook_org($1, 'telegram')`, pathToken).Scan(&orgPtr)
+	if err != nil || orgPtr == nil || *orgPtr == uuid.Nil {
+		httpx.WriteError(w, http.StatusNotFound, "WEBHOOK_NOT_FOUND", "unknown path token")
+		return
+	}
+	orgID := *orgPtr
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), orgID))
 	var chatID *string
 	err = h.pool.QueryRow(r.Context(), `
-		SELECT org_id, telegram_chat_id FROM comms_credentials
+		SELECT telegram_chat_id FROM comms_credentials
 		WHERE telegram_webhook_path_token = $1
-	`, pathToken).Scan(&orgID, &chatID)
+	`, pathToken).Scan(&chatID)
 	if err != nil {
 		httpx.WriteError(w, http.StatusNotFound, "WEBHOOK_NOT_FOUND", "unknown path token")
 		return

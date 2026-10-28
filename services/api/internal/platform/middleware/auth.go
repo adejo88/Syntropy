@@ -26,6 +26,7 @@ func Authenticate(tokens *auth.TokenService) func(http.Handler) http.Handler {
 				return
 			}
 			ctx := auth.WithClaims(r.Context(), claims)
+			ctx = WithResolvedOrg(ctx, claims.OrgID)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -109,7 +110,11 @@ func RequirePlatformAdmin() func(http.Handler) http.Handler {
 				httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Platform admin required")
 				return
 			}
-			next.ServeHTTP(w, r)
+			ctx := r.Context()
+			if r.URL.Path == "/v1/platform" || strings.HasPrefix(r.URL.Path, "/v1/platform/") {
+				ctx = WithPlatformAdmin(ctx)
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
@@ -119,10 +124,30 @@ func Principal(ctx context.Context) (*auth.Claims, bool) {
 	return auth.ClaimsFrom(ctx)
 }
 
-// OrgID is a convenience accessor.
+// WithResolvedOrg stores an org chosen by the server after a definer or a JWT.
+func WithResolvedOrg(ctx context.Context, orgID uuid.UUID) context.Context {
+	return auth.WithResolvedOrg(ctx, orgID)
+}
+
+// WithPlatformAdmin marks the syntropy.platform_admin GUC. Call it only for
+// /v1/platform/* handlers.
+func WithPlatformAdmin(ctx context.Context) context.Context {
+	return auth.WithPlatformAdmin(ctx)
+}
+
+// PlatformAdmin reports the platform-handler mark.
+func PlatformAdmin(ctx context.Context) bool {
+	return auth.PlatformAdminFrom(ctx)
+}
+
+// OrgID is the server-resolved org, otherwise the JWT org. It is never taken
+// from a request body.
 func OrgID(ctx context.Context) (uuid.UUID, bool) {
+	if id, ok := auth.ResolvedOrg(ctx); ok {
+		return id, true
+	}
 	c, ok := Principal(ctx)
-	if !ok {
+	if !ok || c.OrgID == uuid.Nil {
 		return uuid.Nil, false
 	}
 	return c.OrgID, true

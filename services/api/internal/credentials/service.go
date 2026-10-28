@@ -612,20 +612,15 @@ func (s *Service) decryptProvider(ctx context.Context, orgID uuid.UUID, provider
 
 // ResolveOrgByWebhookToken finds org for provider webhook path.
 func (s *Service) ResolveOrgByWebhookToken(ctx context.Context, provider, pathToken string) (uuid.UUID, error) {
-	var orgID uuid.UUID
-	err := s.pool.QueryRow(ctx, `
-		SELECT org_id FROM payment_provider_credentials
-		WHERE provider = $1 AND webhook_path_token = $2
-	`, provider, pathToken).Scan(&orgID)
-	if errors.Is(err, pgx.ErrNoRows) && provider == gateway.Paystack {
-		err = s.pool.QueryRow(ctx, `
-			SELECT org_id FROM paystack_credentials WHERE webhook_path_token = $1
-		`, pathToken).Scan(&orgID)
+	var orgID *uuid.UUID
+	err := s.pool.QueryRow(ctx, `SELECT syntropy_webhook_org($1, $2)`, pathToken, provider).Scan(&orgID)
+	if err != nil {
+		return uuid.Nil, err
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	if orgID == nil || *orgID == uuid.Nil {
 		return uuid.Nil, ErrNotFound
 	}
-	return orgID, err
+	return *orgID, nil
 }
 
 // ListEnabledProvidersForOrg returns providers usable at checkout.

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -372,6 +373,35 @@ func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if v != "" {
 			return v
+		}
+	}
+	return ""
+}
+
+// RejectWorkerDatabaseURL refuses an API process whose database user is the
+// BYPASSRLS worker. Load does not call this: the worker process uses Load too.
+func RejectWorkerDatabaseURL(databaseURL string) error {
+	if strings.EqualFold(databaseUser(databaseURL), "syntropy_worker") {
+		return fmt.Errorf("API database user must not be syntropy_worker")
+	}
+	return nil
+}
+
+func databaseUser(dsn string) string {
+	if strings.Contains(dsn, "://") {
+		u, err := url.Parse(dsn)
+		if err == nil {
+			if u.User != nil && u.User.Username() != "" {
+				return u.User.Username()
+			}
+			if q := u.Query().Get("user"); q != "" {
+				return q
+			}
+		}
+	}
+	for _, part := range strings.Fields(dsn) {
+		if strings.HasPrefix(strings.ToLower(part), "user=") {
+			return part[len("user="):]
 		}
 	}
 	return ""

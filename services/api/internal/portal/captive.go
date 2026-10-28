@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/acctsync"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
@@ -399,6 +400,7 @@ func (h *CaptiveHandler) State(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "lookup failed")
 		return
 	}
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), rt.OrgID))
 
 	resp := captiveResponse{Captive: true, UserPortalURL: h.userPortalURL(rt)}
 
@@ -622,6 +624,7 @@ func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "lookup failed")
 		return
 	}
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), rt.OrgID))
 
 	canExtend := true
 	if h.pkgs != nil {

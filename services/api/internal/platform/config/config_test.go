@@ -197,3 +197,21 @@ func TestAllowSignupDefaultFollowsProductionLock(t *testing.T) {
 		t.Error("SYNTROPY_ALLOW_SIGNUP=1 must open signup even on a public host")
 	}
 }
+
+func TestRejectWorkerDatabaseURL(t *testing.T) {
+	if err := RejectWorkerDatabaseURL("postgres://syntropy_app:pw@127.0.0.1:5433/syntropy_test?sslmode=disable"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RejectWorkerDatabaseURL("host=127.0.0.1 user=syntropy_app dbname=syntropy_test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, dsn := range []string{
+		"postgres://syntropy_worker:pw@127.0.0.1:5433/syntropy_test",
+		"postgres://db.internal/syntropy_test?user=Syntropy_Worker",
+		"host=127.0.0.1 user=syntropy_worker dbname=syntropy_test",
+	} {
+		if err := RejectWorkerDatabaseURL(dsn); err == nil {
+			t.Fatal("expected syntropy_worker to be refused")
+		}
+	}
+}

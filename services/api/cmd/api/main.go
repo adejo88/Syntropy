@@ -66,6 +66,10 @@ func main() {
 		slog.Error("config", "error", err)
 		os.Exit(1)
 	}
+	if err := config.RejectWorkerDatabaseURL(cfg.DatabaseURL); err != nil {
+		slog.Error("config", "error", err)
+		os.Exit(1)
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: config.ParseLogLevel(cfg.LogLevel)}))
 	slog.SetDefault(logger)
 

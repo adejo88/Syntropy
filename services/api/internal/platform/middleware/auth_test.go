@@ -105,3 +105,36 @@ func TestPlatformClaimSurvivesTokenRoundTrip(t *testing.T) {
 		t.Fatal("default tokens must not carry plat")
 	}
 }
+
+func TestPlatformAdminGUCOnlyOnPlatformPath(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if PlatformAdmin(r.Context()) {
+			w.Header().Set("X-Platform-Admin", "on")
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	probe := RequirePlatformAdmin()
+	claims := &auth.Claims{UserID: uuid.New(), OrgID: uuid.New(), Role: auth.RoleOwner, Typ: "member", Plat: true}
+
+	activation := httptest.NewRequest(http.MethodPost, "/v1/activation/codes", nil)
+	activation = activation.WithContext(WithPrincipal(activation.Context(), claims))
+	rec := httptest.NewRecorder()
+	probe(next).ServeHTTP(rec, activation)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("activation: %d", rec.Code)
+	}
+	if rec.Header().Get("X-Platform-Admin") != "" {
+		t.Fatal("plat claim on a tenant route set syntropy.platform_admin")
+	}
+
+	platform := httptest.NewRequest(http.MethodPost, "/v1/platform/orgs", nil)
+	platform = platform.WithContext(WithPrincipal(platform.Context(), claims))
+	rec = httptest.NewRecorder()
+	probe(next).ServeHTTP(rec, platform)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("platform: %d", rec.Code)
+	}
+	if rec.Header().Get("X-Platform-Admin") != "on" {
+		t.Fatal("platform route did not set syntropy.platform_admin")
+	}
+}

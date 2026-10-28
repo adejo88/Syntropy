@@ -267,7 +267,7 @@ func (h *Handler) SwitchOrg(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "switch org failed")
 		return
 	}
-	h.auth.RecordAudit(r.Context(), auditlog.Event{
+	h.auth.RecordAudit(auth.WithResolvedOrg(r.Context(), orgID), auditlog.Event{
 		OrgID:       &orgID,
 		ActorUserID: &c.UserID,
 		Action:      "auth.org_switch",

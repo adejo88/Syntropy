@@ -2653,12 +2653,10 @@ func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body
 		portal  string
 	)
 	err = s.pool.QueryRow(ctx, `
-		SELECT a.id, a.org_id, a.rsc_body, a.rsc_body_ciphertext, a.rsc_body_dek_wrapped,
-		       a.rsc_body_kms_key_id, a.rsc_body_key_version,
-		       a.expires_at, a.max_downloads, a.download_count, a.revoked_at, r.portal_slug
-		FROM router_bootstrap_artifacts a
-		JOIN routers r ON r.id = a.router_id
-		WHERE a.path_token = $1
+		SELECT id, org_id, rsc_body, rsc_body_ciphertext, rsc_body_dek_wrapped,
+		       rsc_body_kms_key_id, rsc_body_key_version,
+		       expires_at, max_downloads, download_count, revoked_at, portal_slug
+		FROM syntropy_bootstrap_artifact($1)
 	`, pathToken).Scan(&id, &orgID, &rsc, &ct, &dek, &keyID, &keyVer, &expires, &maxDL, &count, &revoked, &portal)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", ErrNotFound
@@ -2666,6 +2664,7 @@ func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body
 	if err != nil {
 		return "", "", err
 	}
+	ctx = auth.WithResolvedOrg(ctx, orgID)
 	if revoked != nil {
 		return "", "", ErrNotFound
 	}
@@ -2712,57 +2711,24 @@ func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body
 // ResolveRouterBySlug for portal.
 func (s *Service) ResolveRouterBySlug(ctx context.Context, slug string) (Router, string, error) {
 	var r Router
-	var siteName string
+	var siteName, orgStatus string
+	// p_sole counts every non-disabled router, including a suspended org, so a
+	// mixed fleet does not collapse onto the one active router. p_active_org_only
+	// stays false; a non-active org_status is not found and is not queried again.
 	err := s.pool.QueryRow(ctx, `
-		SELECT r.id, r.org_id, r.site_id, r.name, r.portal_slug, r.nas_identifier, r.enforcement_mode,
-		       r.hotspot_login_base_url, r.hotspot_dns_name, r.wg_public_key, r.wg_allowed_ip::text, r.status, r.last_handshake_at,
-		       r.created_at, r.updated_at, s.name
-		FROM routers r
-		JOIN sites s ON s.id = r.site_id
-		WHERE r.portal_slug = $1 AND r.status <> 'disabled'
+		SELECT id, org_id, site_id, name, portal_slug, nas_identifier, enforcement_mode,
+		       hotspot_login_base_url, hotspot_dns_name, wg_public_key, wg_allowed_ip, status, last_handshake_at,
+		       created_at, updated_at, site_name, org_status
+		FROM syntropy_resolve_router_slug($1, true, false)
 	`, slug).Scan(
 		&r.ID, &r.OrgID, &r.SiteID, &r.Name, &r.PortalSlug, &r.NasIdentifier, &r.EnforcementMode,
 		&r.HotspotLoginBaseURL, &r.HotspotDNSName, &r.WGPublicKey, &r.WGAllowedIP, &r.Status, &r.LastHandshakeAt,
-		&r.CreatedAt, &r.UpdatedAt, &siteName,
+		&r.CreatedAt, &r.UpdatedAt, &siteName, &orgStatus,
 	)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		err = s.pool.QueryRow(ctx, `
-			SELECT r.id, r.org_id, r.site_id, r.name, r.portal_slug, r.nas_identifier, r.enforcement_mode,
-			       r.hotspot_login_base_url, r.wg_public_key, r.wg_allowed_ip::text, r.status, r.last_handshake_at,
-			       r.created_at, r.updated_at, s.name
-			FROM routers r
-			JOIN sites s ON s.id = r.site_id
-			WHERE r.portal_slug = $1 AND r.status <> 'disabled'
-		`, slug).Scan(
-			&r.ID, &r.OrgID, &r.SiteID, &r.Name, &r.PortalSlug, &r.NasIdentifier, &r.EnforcementMode,
-			&r.HotspotLoginBaseURL, &r.WGPublicKey, &r.WGAllowedIP, &r.Status, &r.LastHandshakeAt,
-			&r.CreatedAt, &r.UpdatedAt, &siteName,
-		)
-	}
-	if errors.Is(err, pgx.ErrNoRows) && slug == LegacyCaptiveSlug {
-		var n int
-		var only string
-		if qerr := s.pool.QueryRow(ctx, `
-			SELECT count(*), COALESCE(min(r.portal_slug), '')
-			FROM routers r
-			WHERE r.status <> 'disabled'
-		`).Scan(&n, &only); qerr != nil {
-			return Router{}, "", qerr
-		}
-		if next, ok := SoleRouterSlug(slug, false, n, only); ok {
-			return s.ResolveRouterBySlug(ctx, next)
-		}
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && orgStatus != "active") {
 		return Router{}, "", ErrNotFound
 	}
 	if err != nil {
-		return Router{}, "", err
-	}
-	if err := orgs.NewService(s.pool, nil).RequireActive(ctx, r.OrgID); err != nil {
-		if errors.Is(err, orgs.ErrNotActive) || errors.Is(err, orgs.ErrNotFound) {
-			return Router{}, "", ErrNotFound
-		}
 		return Router{}, "", err
 	}
 	return r, siteName, nil

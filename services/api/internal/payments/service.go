@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/agents"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
@@ -193,6 +194,7 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	if !ratelimit.AllowIntentOrg(rt.OrgID) {
 		return IntentView{}, ErrRateLimited
 	}
+	ctx = auth.WithResolvedOrg(ctx, rt.OrgID)
 	owner, err := customeraccounts.PurchaseOwner(ctx, s.pool, rt.OrgID)
 	if err != nil {
 		return IntentView{}, err
@@ -486,6 +488,15 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 
 // GetIntent loads intent by id (public portal). Secrets require a valid handoff token.
 func (s *Service) GetIntent(ctx context.Context, intentID uuid.UUID, handoff string) (IntentView, error) {
+	var orgID uuid.UUID
+	err := s.pool.QueryRow(ctx, `SELECT org_id FROM syntropy_payment_intent_org($1)`, intentID).Scan(&orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return IntentView{}, customeraccess.ErrDenied
+	}
+	if err != nil {
+		return IntentView{}, err
+	}
+	ctx = auth.WithResolvedOrg(ctx, orgID)
 	if err := customeraccess.Check(ctx, s.pool, "intent", intentID); err != nil {
 		return IntentView{}, err
 	}

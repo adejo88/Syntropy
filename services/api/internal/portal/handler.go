@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/acctsync"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
@@ -102,6 +103,7 @@ func (h *Handler) ListPaymentMethods(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "lookup failed")
 		return
 	}
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), rt.OrgID))
 	enabled, err := h.creds.ListEnabledProvidersForOrg(r.Context(), rt.OrgID)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list methods failed")
@@ -152,6 +154,7 @@ func (h *Handler) ListPackages(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "lookup failed")
 		return
 	}
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), rt.OrgID))
 	items, err := h.pkgs.ListActiveForOrg(r.Context(), rt.OrgID, rt.SiteID)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list packages failed")
