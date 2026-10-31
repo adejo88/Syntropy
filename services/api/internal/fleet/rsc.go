@@ -800,8 +800,11 @@ func writeOnboardWifi(b *strings.Builder, bridge, requested, ssid, country strin
 	b.WriteString("  } else={\n")
 	b.WriteString("    :do { [:parse \"/interface wireless security-profiles remove [find name=syntropy-guest-open]\"] } on-error={}\n")
 	b.WriteString("    :do { [:parse \"/interface wireless security-profiles add name=syntropy-guest-open mode=none\"] } on-error={}\n")
-	b.WriteString("    :do { /interface wireless set [find default-name=$synRadio] mode=ap-bridge ssid=\"" + ssid + "\" security-profile=syntropy-guest-open country=\"" + country + "\" disabled=no band=2ghz-b/g/n } on-error={}\n")
-	b.WriteString("    :do { /interface wireless set [find name=$synRadio] mode=ap-bridge ssid=\"" + ssid + "\" security-profile=syntropy-guest-open disabled=no } on-error={}\n")
+	// The legacy wireless menu is absent on wifi-package boards (e.g. L009 on
+	// 7.21.x); a bare /interface wireless command there is a parse error that
+	// aborts the whole import, so it must only ever appear inside :parse.
+	fmt.Fprintf(b, "    :do { [:parse \"/interface wireless set [find default-name=$synRadio] mode=ap-bridge ssid=\\\"%s\\\" security-profile=syntropy-guest-open country=\\\"%s\\\" disabled=no band=2ghz-b/g/n\"] } on-error={}\n", ssid, country)
+	fmt.Fprintf(b, "    :do { [:parse \"/interface wireless set [find name=$synRadio] mode=ap-bridge ssid=\\\"%s\\\" security-profile=syntropy-guest-open disabled=no\"] } on-error={}\n", ssid)
 	fmt.Fprintf(b, "    :do { /interface bridge port add bridge=%s interface=$synRadio pvid=%d frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={ :log error \"SYNTROPY: wifi bridge port add failed\" }\n", bridge, GuestVLANID)
 	b.WriteString("    :do { /interface bridge vlan set [find comment=syntropy-vlan-100] untagged=([/interface bridge vlan get [find comment=syntropy-vlan-100] untagged],$synRadio) } on-error={ :log error \"SYNTROPY: guest VLAN radio member failed\" }\n")
 	b.WriteString("  }\n")

@@ -430,8 +430,8 @@
   } else={
     :do { [:parse "/interface wireless security-profiles remove [find name=syntropy-guest-open]"] } on-error={}
     :do { [:parse "/interface wireless security-profiles add name=syntropy-guest-open mode=none"] } on-error={}
-    :do { /interface wireless set [find default-name=$synRadio] mode=ap-bridge ssid="Syntropy WIFI" security-profile=syntropy-guest-open country="Nigeria" disabled=no band=2ghz-b/g/n } on-error={}
-    :do { /interface wireless set [find name=$synRadio] mode=ap-bridge ssid="Syntropy WIFI" security-profile=syntropy-guest-open disabled=no } on-error={}
+    :do { [:parse "/interface wireless set [find default-name=$synRadio] mode=ap-bridge ssid=\"Syntropy WIFI\" security-profile=syntropy-guest-open country=\"Nigeria\" disabled=no band=2ghz-b/g/n"] } on-error={}
+    :do { [:parse "/interface wireless set [find name=$synRadio] mode=ap-bridge ssid=\"Syntropy WIFI\" security-profile=syntropy-guest-open disabled=no"] } on-error={}
     :do { /interface bridge port add bridge=bridge-syntropy-hs interface=$synRadio pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={ :log error "SYNTROPY: wifi bridge port add failed" }
     :do { /interface bridge vlan set [find comment=syntropy-vlan-100] untagged=([/interface bridge vlan get [find comment=syntropy-vlan-100] untagged],$synRadio) } on-error={ :log error "SYNTROPY: guest VLAN radio member failed" }
   }
