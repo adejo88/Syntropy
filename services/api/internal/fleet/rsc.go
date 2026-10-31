@@ -943,7 +943,12 @@ func writeMgmtOOB(b *strings.Builder, mgmtPort string) {
 	b.WriteString("# --- 2c. Management OOB (192.168.88.0/24) - not for customers ---\n")
 	b.WriteString(":do { /interface bridge add name=bridge-syntropy-mgmt comment=syntropy-mgmt } on-error={}\n")
 	b.WriteString(":do { /ip address remove [find comment=syntropy-mgmt-oob] } on-error={}\n")
-	b.WriteString("/ip address add address=192.168.88.1/24 interface=bridge-syntropy-mgmt comment=syntropy-mgmt-oob\n")
+	// The OOB /24 is the RouterOS factory LAN, so an upstream router often hands
+	// the WAN a 192.168.88.x lease with 192.168.88.1 as gateway. Claiming
+	// 192.168.88.1 locally then kills the default route and the tunnel, so the
+	// address is skipped when any non-mgmt address or DHCP gateway overlaps.
+	b.WriteString(oobOverlapCheckRSC)
+	b.WriteString(":global synOOBClash; :if ($synOOBClash) do={ :log warning \"SYNTROPY: WAN overlaps 192.168.88.0/24 - management OOB address skipped (use the WG tunnel)\" } else={ /ip address add address=192.168.88.1/24 interface=bridge-syntropy-mgmt comment=syntropy-mgmt-oob }\n")
 	b.WriteString("# RB-05: the OOB subnet exists on bridge-syntropy-mgmt only. Duplicating it\n")
 	b.WriteString("# on the factory bridge put the same /24 on two L3 interfaces (ARP-flux);\n")
 	b.WriteString("# OOB access = attach a port to the mgmt bridge, or use the WG tunnel.\n")
@@ -1936,3 +1941,11 @@ func fetchCommand(downloadURL, dstFile, wan string, https, fetchOnly bool) strin
 		downloadURL, mode, dstFile, extra,
 	)
 }
+
+// oobOverlapCheckRSC sets the global synOOBClash when the WAN side already
+// uses the OOB subnet: an address on any other interface inside
+// 192.168.88.0/24 or a network of 192.168.88.0, or a DHCP-client gateway in it.
+// Only 7.x-stable commands (find/get/:toip/in) are used.
+const oobOverlapCheckRSC = ":global synOOBClash false\n" +
+	":global synOOBClash; :foreach a in=[/ip address find where interface!=bridge-syntropy-mgmt] do={ :local ad [/ip address get $a address]; :local ip [:toip [:pick $ad 0 [:find $ad \"/\"]]]; :if (($ip in 192.168.88.0/24) || ([/ip address get $a network] = 192.168.88.0)) do={ :set synOOBClash true } }\n" +
+	":global synOOBClash; :foreach c in=[/ip dhcp-client find] do={ :do { :local gw [:toip [/ip dhcp-client get $c gateway]]; :if ([:typeof $gw] = \"ip\" && ($gw in 192.168.88.0/24)) do={ :set synOOBClash true } } on-error={} }\n"
