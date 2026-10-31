@@ -48,15 +48,18 @@ func Admin(ctx context.Context, pool *pgxpool.Pool, provider kms.Provider, cfg A
 	var userID uuid.UUID
 	err := pool.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, email).Scan(&userID)
 	if err == nil {
-		// User exists: ensure at least one active org membership for login path.
-		var n int
-		if err := pool.QueryRow(ctx, `
-			SELECT COUNT(*) FROM org_members
-			WHERE user_id = $1 AND status = 'active'
-		`, userID).Scan(&n); err != nil {
+		// User exists: ensure an active membership in an active org. This runs
+		// at startup with no org context, so org_members is hidden by RLS;
+		// use the same SECURITY DEFINER lookup the login path uses.
+		outcome, err := loginMembershipOutcome(ctx, pool, userID)
+		if err != nil {
 			return fmt.Errorf("seed check membership: %w", err)
 		}
-		if n == 0 {
+		switch outcome {
+		case "ok":
+		case "org_not_active":
+			return fmt.Errorf("seed admin user %s exists but its org is not active", email)
+		default:
 			return fmt.Errorf("seed admin user %s exists but has no active org membership", email)
 		}
 		slog.Info("seed admin already present", "email", email, "user_id", userID)
@@ -87,4 +90,12 @@ func Admin(ctx context.Context, pool *pgxpool.Pool, provider kms.Provider, cfg A
 		"org_name", org.Name,
 	)
 	return nil
+}
+
+// loginMembershipOutcome returns "ok", "org_not_active" or "none" from
+// syntropy_login_membership (migration 000058), which is RLS-safe.
+func loginMembershipOutcome(ctx context.Context, pool *pgxpool.Pool, userID uuid.UUID) (string, error) {
+	var outcome string
+	err := pool.QueryRow(ctx, `SELECT outcome FROM syntropy_login_membership($1)`, userID).Scan(&outcome)
+	return outcome, err
 }
