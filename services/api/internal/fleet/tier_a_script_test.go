@@ -250,3 +250,70 @@ func TestFrozenRouterEnrollDoesNotConsumeToken(t *testing.T) {
 		t.Fatal("bootstrap handler code")
 	}
 }
+
+func TestCoAPushSecretUsesOrgExceptFrozen(t *testing.T) {
+	ctx := context.Background()
+	pool := nasTestPool(t)
+	orgID := uuid.New()
+	if orgID.String() == liveOrgID {
+		t.Fatal("refusing the live org")
+	}
+	plain := bytesRepeat(0x45, 32)
+	master := bytesRepeat(0x0b, 32)
+	provider, err := kms.NewLocalProvider(master, "test-key", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO organizations (id, name) VALUES ($1, 'CoA org')`, orgID); err != nil {
+		t.Fatal(err)
+	}
+	sealOrgRadius(t, pool, provider, orgID, plain)
+	bare := uuid.New()
+	if bare == orgID || bare.String() == liveOrgID {
+		t.Fatal("bare org collided with a reserved id")
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO organizations (id, name) VALUES ($1, 'CoA bare')`, bare); err != nil {
+		t.Fatal(err)
+	}
+
+	hubKey := base64.StdEncoding.EncodeToString(bytesRepeat(0x23, 32))
+	s := NewService(pool, provider, nil, "127.0.0.1", "127.0.0.1:51820", hubKey, "portal.test", "http://127.0.0.1").
+		WithRadiusSecret(platformSecretFixture)
+
+	routerID := uuid.New()
+	if bootstrapFrozen(routerID) || routerID.String() == liveRouterID {
+		t.Fatal("fixture router is the frozen id")
+	}
+	orgSecret := orgRADIUSSecret(plain)
+	if orgSecret == platformSecretFixture {
+		t.Fatal("org secret fixture collided with the platform fixture")
+	}
+	got, ok := s.coaSecretForRouter(ctx, routerID, orgID)
+	if !ok || got != orgSecret {
+		t.Fatal("non-frozen router must select the org secret")
+	}
+	ops := CoASourceOps("10.0.0.1", got)
+	if len(ops) == 0 {
+		t.Fatal("coa source ops missing")
+	}
+	op := ops[len(ops)-1]
+	if op.Params["address"] != "10.0.0.1" || op.Params["address"] == "10.0.0.2" {
+		t.Fatal("coa source address is not the hub")
+	}
+	if op.Params["secret"] != orgSecret || op.Params["secret"] == platformSecretFixture {
+		t.Fatal("coa source op is not the org secret")
+	}
+
+	frozen := uuid.MustParse(liveBootstrapFrozenRouter)
+	got, ok = s.coaSecretForRouter(ctx, frozen, orgID)
+	if !ok || got != platformSecretFixture {
+		t.Fatal("frozen router must select the platform fixture")
+	}
+
+	if _, ok := s.coaSecretForRouter(ctx, routerID, bare); ok {
+		t.Fatal("decrypt failure must skip a non-frozen router")
+	}
+	if _, ok := coaPushSecret(routerID, platformSecretFixture, orgSecret, false); ok {
+		t.Fatal("a missing org secret must not fall back to the platform secret")
+	}
+}

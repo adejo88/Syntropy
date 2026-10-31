@@ -167,6 +167,69 @@ func orgRADIUSSecret(plain []byte) string {
 	return secret
 }
 
+// coaPushSecret is the secret written onto one router's syntropy-coa-source
+// row. The frozen live router stays on the platform secret. Every other
+// router uses its org secret. A failed org decrypt skips that router so the
+// platform secret is not written back over the script.
+func coaPushSecret(routerID uuid.UUID, platformSecret, orgSecret string, orgOK bool) (string, bool) {
+	if bootstrapFrozen(routerID) {
+		secret := strings.TrimSpace(platformSecret)
+		if secret == "" {
+			return "", false
+		}
+		return secret, true
+	}
+	if !orgOK {
+		return "", false
+	}
+	secret := strings.TrimSpace(orgSecret)
+	if secret == "" {
+		return "", false
+	}
+	return secret, true
+}
+
+func (s *Service) loadOrgRADIUSSecret(ctx context.Context, orgID uuid.UUID) (string, error) {
+	if s.kms == nil || s.pool == nil {
+		return "", fmt.Errorf("%w: org radius secret missing", ErrInvalidInput)
+	}
+	var ct, dek []byte
+	var keyID string
+	var keyVer int
+	err := s.pool.QueryRow(ctx, `
+		SELECT radius_secret_ciphertext, radius_secret_dek_wrapped, radius_secret_kms_key_id, radius_secret_key_version
+		FROM organizations WHERE id = $1
+	`, orgID).Scan(&ct, &dek, &keyID, &keyVer)
+	if err != nil {
+		return "", err
+	}
+	if len(ct) == 0 {
+		return "", fmt.Errorf("%w: org radius secret missing", ErrInvalidInput)
+	}
+	plain, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: keyVer}, kms.AAD(orgID, kms.PurposeRadiusSecret))
+	if err != nil {
+		return "", err
+	}
+	secret := orgRADIUSSecret(plain)
+	if secret == "" {
+		return "", fmt.Errorf("%w: org radius secret missing", ErrInvalidInput)
+	}
+	return secret, nil
+}
+
+// coaSecretForRouter picks the CoA-row secret without contacting the router.
+// The frozen id never loads the org secret.
+func (s *Service) coaSecretForRouter(ctx context.Context, routerID, orgID uuid.UUID) (string, bool) {
+	if bootstrapFrozen(routerID) {
+		return coaPushSecret(routerID, s.radiusSecret, "", false)
+	}
+	orgSecret, err := s.loadOrgRADIUSSecret(ctx, orgID)
+	if err != nil {
+		return "", false
+	}
+	return coaPushSecret(routerID, s.radiusSecret, orgSecret, true)
+}
+
 // hubWGAddress is the hub's tunnel IP — the subnet base plus ".1", the host
 // octet peerip.go reserves for the hub. RB-03 (CoA pin) and RB-07 (syslog
 // target) both key off it; empty means the subnet was never configured.
@@ -559,8 +622,10 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 // from 10.0.0.1 (the hub) is answered. RouterOS ignores CoA whose source is
 // not listed in /radius. The edge API user cannot set a RADIUS secret (it
 // lacks the sensitive policy), so this logs in as the bootstrap management
-// user in group full. A failed push retries in 5 minutes; a success is
-// re-checked daily in case the router was reset.
+// user in group full. The secret is chosen per router: a shared platform
+// secret would replace the org secret the script wrote on syntropy-coa-source.
+// The frozen live router stays on the platform secret. A failed push retries
+// in 5 minutes; a success is re-checked daily in case the router was reset.
 func (s *Service) ensureCoASource(ctx context.Context) {
 	if s.pool == nil || s.hub == nil || !s.hub.Enabled() {
 		return
@@ -570,8 +635,8 @@ func (s *Service) ensureCoASource(ctx context.Context) {
 	}
 	s.coaEnsureAt = time.Now()
 	s.coaEnsureEvery = 5 * time.Minute
-	ops := CoASourceOps(s.hubWGAddress(), s.radiusSecret)
-	if len(ops) == 0 {
+	hub := strings.TrimSpace(s.hubWGAddress())
+	if hub == "" {
 		return
 	}
 	rows, err := s.pool.Query(ctx, `
@@ -600,6 +665,17 @@ func (s *Service) ensureCoASource(ctx context.Context) {
 			slog.Warn("coa source push", "router", id, "reason", "router admin credentials unavailable", "component", "fleet")
 			continue
 		}
+		secret, ok := s.coaSecretForRouter(ctx, id, org)
+		if !ok {
+			failed++
+			slog.Warn("coa source push", "router", id, "reason", "radius secret unavailable", "component", "fleet")
+			continue
+		}
+		ops := CoASourceOps(hub, secret)
+		if len(ops) == 0 {
+			failed++
+			continue
+		}
 		res, err := s.hub.ApplyOps(ctx, ip, user, pass, ops)
 		if adminLoginRejected(err) {
 			// The named admin account on this router rejected the stored
@@ -612,7 +688,7 @@ func (s *Service) ensureCoASource(ctx context.Context) {
 				if edgeErr != nil {
 					reason = edgeErr.Error()
 				}
-				slog.Warn("coa source push", "router", id, "reason", redactCoAReason(reason, pass, s.radiusSecret), "component", "fleet")
+				slog.Warn("coa source push", "router", id, "reason", redactCoAReason(reason, pass, secret), "component", "fleet")
 				continue
 			}
 			slog.Info("coa source applied", "router", id, "hub", s.hubWGAddress(), "note", coaOpsNote(edge.Results), "component", "fleet")
@@ -624,7 +700,7 @@ func (s *Service) ensureCoASource(ctx context.Context) {
 			if err != nil {
 				reason = err.Error()
 			}
-			slog.Warn("coa source push", "router", id, "reason", redactCoAReason(reason, pass, s.radiusSecret), "component", "fleet")
+			slog.Warn("coa source push", "router", id, "reason", redactCoAReason(reason, pass, secret), "component", "fleet")
 			continue
 		}
 		slog.Info("coa source applied", "router", id, "hub", s.hubWGAddress(), "note", coaOpsNote(res), "component", "fleet")
