@@ -22,6 +22,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/metrics"
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/platformadmin"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/privacy"
 	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
@@ -30,42 +31,44 @@ import (
 
 // Runner claims outbox events and runs periodic sweepers.
 type Runner struct {
-	pool           *pgxpool.Pool
-	provision      *radiuswriter.Provisioner
-	hub            *fleet.HubClient
-	fleet          *fleet.Service
-	comms          *comms.Service
-	grace          *grace.Service
-	pay            *payments.Service
-	radiusSecret   string
-	interval       time.Duration
-	acctEvery      time.Duration
-	sweepEvery     time.Duration
-	handshakeEvery time.Duration
-	reconcileEvery time.Duration
-	lastAcct       time.Time
-	lastSweep      time.Time
-	lastHandshake  time.Time
-	lastReconcile  time.Time
-	lastPrivacy    time.Time
-	privacyEvery   time.Duration
-	zeroSince      time.Time
-	acctBase       float64
-	comp           *compensation.Service
-	compEvery      time.Duration
-	lastComp       time.Time
-	ghostEvery     time.Duration
-	lastGhost      time.Time
-	retention      *retention.Service
-	remindEvery    time.Duration
-	lastRemind     time.Time
-	renewEvery     time.Duration
-	lastRenew      time.Time
-	auditEvery     time.Duration
-	lastAudit      time.Time
-	archiveEvery   time.Duration
-	lastArchive    time.Time
-	lastFinance    time.Time
+	pool                *pgxpool.Pool
+	provision           *radiuswriter.Provisioner
+	hub                 *fleet.HubClient
+	fleet               *fleet.Service
+	comms               *comms.Service
+	grace               *grace.Service
+	pay                 *payments.Service
+	radiusSecret        string
+	interval            time.Duration
+	acctEvery           time.Duration
+	sweepEvery          time.Duration
+	handshakeEvery      time.Duration
+	reconcileEvery      time.Duration
+	lastAcct            time.Time
+	lastSweep           time.Time
+	lastHandshake       time.Time
+	lastReconcile       time.Time
+	lastPrivacy         time.Time
+	privacyEvery        time.Duration
+	zeroSince           time.Time
+	acctBase            float64
+	comp                *compensation.Service
+	compEvery           time.Duration
+	lastComp            time.Time
+	ghostEvery          time.Duration
+	lastGhost           time.Time
+	retention           *retention.Service
+	remindEvery         time.Duration
+	lastRemind          time.Time
+	renewEvery          time.Duration
+	lastRenew           time.Time
+	auditEvery          time.Duration
+	lastAudit           time.Time
+	archiveEvery        time.Duration
+	lastArchive         time.Time
+	lastFinance         time.Time
+	platformSweep       bool
+	platformPastDueDays int
 	// drainPerTick bounds how many outbox events are drained back-to-back
 	// within one ticker interval so bursts (e.g. a 200-event CoA sweep) do not
 	// sit at 30 events/min behind head-of-line blocking.
@@ -127,6 +130,17 @@ func (r *Runner) WithPayments(p *payments.Service) *Runner {
 // WithRadiusSecret sets the platform RADIUS packet secret used for CoA.
 func (r *Runner) WithRadiusSecret(secret string) *Runner {
 	r.radiusSecret = strings.TrimSpace(secret)
+	return r
+}
+
+// WithPlatformSweep runs the subscription sweep beside the minute finance loop.
+// Operator rows are skipped inside the sweep. Off unless the billing flag is on.
+func (r *Runner) WithPlatformSweep(pastDueDays int) *Runner {
+	r.platformSweep = true
+	if pastDueDays <= 0 {
+		pastDueDays = 7
+	}
+	r.platformPastDueDays = pastDueDays
 	return r
 }
 
@@ -226,6 +240,13 @@ func (r *Runner) Run(ctx context.Context) {
 					}
 				}
 				r.lastFinance = time.Now()
+				if r.platformSweep {
+					if n, err := platformbilling.Sweep(ctx, r.pool, r.platformPastDueDays); err != nil {
+						slog.Error("platform subscription sweep", "error", err, "component", "worker")
+					} else if n > 0 {
+						slog.Info("platform subscription sweep", "updated", n, "component", "worker")
+					}
+				}
 			}
 
 			// Allowance re-injection: heartbeat loss credits each entitlement

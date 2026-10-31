@@ -45,6 +45,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/platformadmin"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/portal"
 	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiusops"
@@ -87,6 +88,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+
+	if n, err := platformbilling.Backfill(ctx, pool); err != nil {
+		slog.Error("platform subscription backfill", "error", err)
+		os.Exit(1)
+	} else if n > 0 {
+		slog.Info("platform subscription backfill", "inserted", n)
+	}
 
 	kmsProvider, err := kms.NewLocalProvider(cfg.KMSMasterKey, cfg.KMSKeyID, cfg.KMSKeyVersion)
 	if err != nil {
@@ -170,11 +178,17 @@ func main() {
 		WithSyslogEnabled(cfg.SyslogEnable).
 		WithRadiusSecret(cfg.RadiusSecret).
 		WithOutageGaps(compensation.NewService(pool))
+	if cfg.PlatformBilling {
+		fleetSvc = fleetSvc.WithPlatformBilling(true)
+	}
 	if err := fleetSvc.EnsurePlatformNAS(ctx); err != nil {
 		slog.Error("seed platform NAS catch-all", "error", err)
 		os.Exit(1)
 	}
 	pkgSvc := packages.NewService(pool)
+	if cfg.PlatformBilling {
+		pkgSvc = pkgSvc.WithPlatformBilling(true)
+	}
 	psClient := paystack.NewClient(cfg.PaystackMock)
 	// Multi-gateway registry (BYOK Paystack / Monnify / OPay)
 	gwReg := gateway.Registry{
@@ -183,10 +197,16 @@ func main() {
 		gateway.Opay:     opay.NewClient(cfg.PaystackMock),
 	}
 	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase).WithGateways(gwReg)
+	if cfg.PlatformBilling {
+		paySvc = paySvc.WithPlatformBilling(true)
+	}
 	graceSvc := grace.NewService(pool)
 	restoreSvc := restore.NewService(pool)
 	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
 	agentSvc := agents.NewService(pool, tokenSvc).WithKMS(kmsProvider).WithCodeHasher(codeHasher).WithProvisioner(prov).WithRestore(restoreSvc)
+	if cfg.PlatformBilling {
+		agentSvc = agentSvc.WithPlatformBilling(true)
+	}
 	paySvc = paySvc.WithVouchers(agentSvc)
 	custSvc := customers.NewService(pool)
 	paySvc = paySvc.WithCustomers(custSvc)
@@ -218,6 +238,15 @@ func main() {
 	}
 	pushH := push.NewHandler(push.NewService(pool))
 	radiusOpsH := radiusops.NewHandler(radiusOpsSvc)
+	var platformBillH *platformbilling.Handler
+	if cfg.PlatformBilling {
+		platformBillH = platformbilling.NewHandler(platformbilling.New(pool, psClient, platformbilling.Config{
+			Secret:      cfg.PlatformPaystackSecret,
+			AmountKobo:  cfg.PlatformPlanAmountKobo,
+			PastDueDays: cfg.PlatformPastDueDays,
+			TrialDays:   cfg.PlatformTrialDays,
+		}))
+	}
 	healthH := health.NewHandler(pool)
 	docsH := docsapi.NewHandler()
 
@@ -403,7 +432,11 @@ func main() {
 			}
 			httpx.WriteJSON(w, http.StatusOK, out)
 		})
-		// Specific webhook paths before the generic {provider} matcher
+		// Specific webhook paths before the generic {provider} matcher.
+		// Platform billing stays unmounted unless SYNTROPY_PLATFORM_BILLING=1.
+		if cfg.PlatformBilling {
+			platformbilling.MountPublic(r, platformBillH)
+		}
 		r.Post("/webhooks/paystack/{pathToken}", whH.Paystack)
 		r.Post("/webhooks/telegram/{pathToken}", whH.Telegram)
 		r.Post("/webhooks/{provider}/{pathToken}", whH.Provider)
@@ -582,6 +615,12 @@ func main() {
 			r.Post("/finance/bank-matches", financeH.MatchBank)
 			r.Post("/finance/expense-payments", financeH.PayExpense)
 			r.Post("/finance/period-closes", financeH.ClosePeriod)
+
+			// Tenant billing for the JWT org. Not inside RequirePlatformAdmin:
+			// that middleware is the operator console and would set the platform GUC.
+			if cfg.PlatformBilling {
+				platformbilling.MountMember(r, platformBillH)
+			}
 		})
 
 		// Platform routes still accept plat. Not mounted with ForbidPlat.

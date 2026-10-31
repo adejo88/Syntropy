@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 )
 
 // Handler serves fleet routes.
@@ -1100,6 +1101,9 @@ func (h *Handler) GetPublicSiteMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeFleetErr(w http.ResponseWriter, err error) {
+	if platformbilling.WriteHTTP(w, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, ErrForbidden):
 		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")

@@ -23,6 +23,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/restore"
 )
 
@@ -255,6 +256,9 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if customeraccounts.WritePublicError(w, err) {
+			return
+		}
+		if platformbilling.WriteHTTP(w, err) {
 			return
 		}
 		switch {

@@ -84,6 +84,14 @@ type Config struct {
 
 	// Env is lab | staging | production (optional; public hosts also imply prod).
 	Env string
+
+	// Platform subscription (Syntropy's fee). Off unless SYNTROPY_PLATFORM_BILLING=1.
+	// The Paystack secret is the platform account, never a tenant credential.
+	PlatformBilling        bool
+	PlatformPaystackSecret string
+	PlatformPlanAmountKobo int64
+	PlatformPastDueDays    int
+	PlatformTrialDays      int
 }
 
 // Load reads SYNTROPY_* environment variables.
@@ -207,6 +215,12 @@ func Load() (Config, error) {
 	// deliberately (SYNTROPY_ALLOW_SIGNUP=1) without a code change.
 	cfg.AllowSignup = getenvBool("SYNTROPY_ALLOW_SIGNUP", !ProductionLocked(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase))
 
+	cfg.PlatformBilling = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_BILLING")) == "1"
+	cfg.PlatformPaystackSecret = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_PAYSTACK_SECRET_KEY"))
+	cfg.PlatformPlanAmountKobo = getenvKobo("SYNTROPY_PLATFORM_PLAN_AMOUNT_KOBO")
+	cfg.PlatformPastDueDays = getenvInt("SYNTROPY_PLATFORM_PAST_DUE_DAYS", 7)
+	cfg.PlatformTrialDays = getenvInt("SYNTROPY_PLATFORM_TRIAL_DAYS", 14)
+
 	cfg.SeedAdminEmail = strings.TrimSpace(os.Getenv("SYNTROPY_SEED_ADMIN_EMAIL"))
 	cfg.SeedAdminPassword = os.Getenv("SYNTROPY_SEED_ADMIN_PASSWORD")
 	cfg.SeedAdminOrgName = getenv("SYNTROPY_SEED_ADMIN_ORG", "Lab WISP")
@@ -271,6 +285,20 @@ func getenvBool(k string, def bool) bool {
 		return def
 	}
 	return v == "1"
+}
+
+// getenvKobo parses a kobo amount. Empty or non-positive means unset.
+// Amounts are not capped at 65535 the way port-sized getenvInt values are.
+func getenvKobo(k string) int64 {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 func getenvInt(k string, def int) int {

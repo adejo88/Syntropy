@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 )
 
 var (
@@ -45,10 +46,19 @@ type Package struct {
 }
 
 // Service manages packages.
-type Service struct{ pool *pgxpool.Pool }
+type Service struct {
+	pool            *pgxpool.Pool
+	platformBilling bool
+}
 
 // NewService constructs packages Service.
 func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
+
+// WithPlatformBilling turns on the sell gate. Off by default.
+func (s *Service) WithPlatformBilling(on bool) *Service {
+	s.platformBilling = on
+	return s
+}
 
 // WriteInput for create/patch.
 type WriteInput struct {
@@ -113,6 +123,11 @@ func ValidateWrite(in WriteInput) error {
 func (s *Service) Create(ctx context.Context, orgID uuid.UUID, role auth.Role, in WriteInput) (Package, error) {
 	if !auth.CanWriteOrg(role) {
 		return Package{}, ErrForbidden
+	}
+	if s.platformBilling {
+		if err := platformbilling.Allow(ctx, s.pool, orgID, platformbilling.ActSell); err != nil {
+			return Package{}, err
+		}
 	}
 	if in.ServiceType == "" {
 		in.ServiceType = "hotspot"

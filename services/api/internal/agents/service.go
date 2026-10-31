@@ -18,6 +18,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"github.com/salanium/syntropy/services/api/internal/voucherhash"
@@ -45,12 +46,13 @@ type restoreIssuer interface {
 
 // Service manages agents, wallets, and vouchers.
 type Service struct {
-	pool      *pgxpool.Pool
-	tokens    *auth.TokenService
-	kms       kms.Provider
-	codes     *voucherhash.Hasher
-	provision *radiuswriter.Provisioner
-	restore   restoreIssuer
+	pool            *pgxpool.Pool
+	tokens          *auth.TokenService
+	kms             kms.Provider
+	codes           *voucherhash.Hasher
+	provision       *radiuswriter.Provisioner
+	restore         restoreIssuer
+	platformBilling bool
 }
 
 // NewService constructs agents Service.
@@ -74,6 +76,12 @@ func (s *Service) WithProvisioner(p *radiuswriter.Provisioner) *Service {
 // fails without it rather than quietly writing the old bare-sha256 form.
 func (s *Service) WithCodeHasher(h *voucherhash.Hasher) *Service {
 	s.codes = h
+	return s
+}
+
+// WithPlatformBilling turns on the voucher-redeem gate. Off by default.
+func (s *Service) WithPlatformBilling(on bool) *Service {
+	s.platformBilling = on
 	return s
 }
 
@@ -618,6 +626,12 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 		return out, ErrNotFound
 	}
 	ctx = auth.WithResolvedOrg(ctx, orgID)
+	if s.platformBilling {
+		if err := platformbilling.Allow(ctx, s.pool, orgID, platformbilling.ActSell); err != nil {
+			s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "SUBSCRIPTION_BLOCKED", code, routerSlug, mac, nil)
+			return out, err
+		}
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return out, err

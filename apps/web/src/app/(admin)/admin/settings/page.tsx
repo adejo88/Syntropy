@@ -23,6 +23,7 @@ import { PortalBrandingPanel } from "@/components/admin/settings/portal-branding
 import { CommsPanel } from "@/components/admin/settings/comms-panel";
 import { TeamPanel } from "@/components/admin/settings/team-panel";
 import { settingsHref } from "@/lib/settings";
+import { PlatformBillingBanner } from "@/components/admin/settings/platform-billing-banner";
 
 function SettingsContent({ token }: { token: string }) {
   const router = useRouter();
@@ -65,6 +66,9 @@ function SettingsContent({ token }: { token: string }) {
           />
         </aside>
         <div className="settings-content min-w-0 max-w-5xl">
+          {role === "owner" && (
+            <PlatformBillingBanner token={token} role={role} />
+          )}
           {!canWrite && (
             <p className="mb-6 rounded-md border bg-muted/30 p-4 text-sm text-muted-foreground">
               Settings are read-only for your role. An owner or admin can make

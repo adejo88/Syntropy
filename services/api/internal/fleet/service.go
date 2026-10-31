@@ -22,6 +22,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"golang.org/x/crypto/curve25519"
 )
 
@@ -70,6 +71,8 @@ type Service struct {
 	// Zero means the next handshake sync should try.
 	coaEnsureAt    time.Time
 	coaEnsureEvery time.Duration
+	// platformBilling gates enroll and new sites/routers. Default off.
+	platformBilling bool
 }
 
 // OutageGapOpener records a blackout before a fresh heartbeat overwrites the gap.
@@ -184,6 +187,20 @@ func (s *Service) WithBootstrapEnvFallback(allow bool) *Service {
 	return s
 }
 
+// WithPlatformBilling turns on the Syntropy subscription gate. Off by default
+// so a company keeps enrolling when the flag is unset.
+func (s *Service) WithPlatformBilling(on bool) *Service {
+	s.platformBilling = on
+	return s
+}
+
+func (s *Service) gate(ctx context.Context, orgID uuid.UUID, action platformbilling.Action) error {
+	if !s.platformBilling {
+		return nil
+	}
+	return platformbilling.Allow(ctx, s.pool, orgID, action)
+}
+
 // ErrEdgeNotReady is returned when org Stage-2 inventory is not ready.
 var ErrEdgeNotReady = errors.New("edge not ready")
 
@@ -241,6 +258,9 @@ func (s *Service) CreateSite(ctx context.Context, orgID uuid.UUID, role auth.Rol
 	}
 	if tz == "" {
 		tz = "Africa/Lagos"
+	}
+	if err := s.gate(ctx, orgID, platformbilling.ActNewSite); err != nil {
+		return Site{}, err
 	}
 	var site Site
 	err := s.pool.QueryRow(ctx, `
@@ -1504,6 +1524,9 @@ func (s *Service) CreateRouter(ctx context.Context, orgID, byUser uuid.UUID, rol
 	if mode != "radius" && mode != "socket" {
 		return Router{}, ErrInvalidInput
 	}
+	if err := s.gate(ctx, orgID, platformbilling.ActNewRouter); err != nil {
+		return Router{}, err
+	}
 
 	// Ensure site belongs to org
 	var siteOrg uuid.UUID
@@ -1734,6 +1757,9 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		return BootstrapResult{}, ErrForbidden
 	}
 	if err := s.requireOrgActive(ctx, orgID); err != nil {
+		return BootstrapResult{}, err
+	}
+	if err := s.gate(ctx, orgID, platformbilling.ActEnroll); err != nil {
 		return BootstrapResult{}, err
 	}
 	if opts.Mode == "" {

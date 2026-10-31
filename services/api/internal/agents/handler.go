@@ -12,6 +12,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
 
@@ -473,6 +474,9 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 		if customeraccounts.WritePublicError(w, err) {
 			return
 		}
+		if platformbilling.WriteHTTP(w, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, ErrRateLimited):
 			httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
@@ -544,6 +548,9 @@ func itoa(n int64) string {
 }
 
 func writeAgentErr(w http.ResponseWriter, err error) {
+	if platformbilling.WriteHTTP(w, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, ErrForbidden):
 		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")

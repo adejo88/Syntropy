@@ -21,6 +21,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 )
 
 // Enrollment onboarding (EN-13/14): a seed script carries a single-use,
@@ -120,6 +121,9 @@ func validateEnrollPubkey(s string) error {
 // predecessors).
 func (s *Service) IssueEnrollToken(ctx context.Context, orgID, routerID uuid.UUID) (EnrollIssue, error) {
 	if err := s.requireOrgActive(ctx, orgID); err != nil {
+		return EnrollIssue{}, err
+	}
+	if err := s.gate(ctx, orgID, platformbilling.ActEnroll); err != nil {
 		return EnrollIssue{}, err
 	}
 	var one bool
@@ -314,7 +318,10 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	// The per-IP 30/minute limiter already ran in the route. A denial does
 	// not consume the token.
 	if !ratelimit.AllowEnrollOrg(orgID) {
-		return "", s.reject("org rate limit", routerID, orgID)
+		return "", s.reject(ctx, "org rate limit", routerID, orgID)
+	}
+	if err := s.gate(ctx, orgID, platformbilling.ActEnroll); err != nil {
+		return "", s.reject(ctx, "subscription", routerID, orgID)
 	}
 	now := time.Now()
 	switch {

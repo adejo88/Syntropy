@@ -21,6 +21,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
@@ -55,15 +56,16 @@ type PaidLogin struct {
 
 // Service creates payment intents and handles paid transitions.
 type Service struct {
-	pool      *pgxpool.Pool
-	fleet     *fleet.Service
-	pkgs      *packages.Service
-	creds     *credentials.Service
-	paystack  *paystack.Client
-	gateways  gateway.Registry
-	portal    string
-	vouchers  *agents.Service
-	customers *customers.Service
+	pool            *pgxpool.Pool
+	fleet           *fleet.Service
+	pkgs            *packages.Service
+	creds           *credentials.Service
+	paystack        *paystack.Client
+	gateways        gateway.Registry
+	portal          string
+	vouchers        *agents.Service
+	customers       *customers.Service
+	platformBilling bool
 }
 
 // NewService constructs payments Service.
@@ -86,6 +88,12 @@ func (s *Service) WithVouchers(a *agents.Service) *Service {
 // WithCustomers enables blocked-phone checks and lazy customer attach.
 func (s *Service) WithCustomers(c *customers.Service) *Service {
 	s.customers = c
+	return s
+}
+
+// WithPlatformBilling turns on the sell gate. Off by default.
+func (s *Service) WithPlatformBilling(on bool) *Service {
+	s.platformBilling = on
 	return s
 }
 
@@ -195,6 +203,11 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 		return IntentView{}, ErrRateLimited
 	}
 	ctx = auth.WithResolvedOrg(ctx, rt.OrgID)
+	if s.platformBilling {
+		if err := platformbilling.Allow(ctx, s.pool, rt.OrgID, platformbilling.ActSell); err != nil {
+			return IntentView{}, err
+		}
+	}
 	owner, err := customeraccounts.PurchaseOwner(ctx, s.pool, rt.OrgID)
 	if err != nil {
 		return IntentView{}, err

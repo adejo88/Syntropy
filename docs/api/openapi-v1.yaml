@@ -2228,6 +2228,145 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/webhooks/platform/paystack:
+    post:
+      tags: [Webhooks]
+      operationId: webhookPlatformPaystack
+      summary: Platform Paystack subscription events
+      description: |
+        Mounted only when SYNTROPY_PLATFORM_BILLING=1. HMAC-SHA512 of the raw
+        body with the platform secret (header x-paystack-signature). Idempotent
+        on the Paystack event id, or a SHA-256 of the body when no id is present.
+        Does not write venue payment_intents, payments, webhook_events, or finance_journals.
+        Does not change organizations.status and does not delete RADIUS rows.
+      security: []
+      parameters:
+        - name: x-paystack-signature
+          in: header
+          required: true
+          schema:
+            type: string
+          description: HMAC-SHA512 hex of the raw body with the platform secret
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            example:
+              event: charge.success
+              data:
+                amount: 500000
+                reference: syn_example
+                metadata:
+                  org_id: 00000000-0000-4000-8000-000000000001
+                  kind: platform_subscription
+      responses:
+        "200":
+          description: ACK, including ignored event names and replays
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+        "401":
+          description: Bad signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/platform/billing:
+    get:
+      tags: [Platform]
+      operationId: getPlatformBilling
+      summary: JWT org platform subscription
+      description: |
+        Owner or admin of the JWT org. A client org id is not accepted.
+        Mounted only when SYNTROPY_PLATFORM_BILLING=1. No secret and no
+        authorization code. 503 when the plan amount is not configured.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Subscription view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformBilling"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          description: Plan amount is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/platform/billing/checkout:
+    post:
+      tags: [Platform]
+      operationId: checkoutPlatformBilling
+      summary: Start platform checkout for the JWT org
+      description: |
+        Owner of the JWT org only. Any body org_id is ignored. The org must be
+        active and the subscription must be trialing, past_due, or suspended.
+        Returns authorization_url only. Mounted only when SYNTROPY_PLATFORM_BILLING=1.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              description: Ignored. A body org_id does not select another company.
+      responses:
+        "200":
+          description: Hosted checkout URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorization_url]
+                properties:
+                  authorization_url:
+                    type: string
+                    format: uri
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not the owner, or the organization is not active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Subscription status cannot check out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "502":
+          description: Paystack initialize failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Plan amount is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
   /v1/webhooks/telegram/{pathToken}:
     post:
       tags: [Webhooks]
@@ -3867,6 +4006,35 @@ components:
       properties:
         confirm_name:
           type: string
+    PlatformBilling:
+      type: object
+      required: [status, currency, max_sites, max_routers, billing_source]
+      properties:
+        status:
+          type: string
+          enum: [pending, trialing, active, past_due, suspended]
+        trial_ends_at:
+          type: string
+          format: date-time
+          nullable: true
+        past_due_until:
+          type: string
+          format: date-time
+          nullable: true
+        amount_kobo:
+          type: integer
+          format: int64
+          nullable: true
+        currency:
+          type: string
+          enum: [NGN]
+        max_sites:
+          type: integer
+        max_routers:
+          type: integer
+        billing_source:
+          type: string
+          enum: [paystack, operator]
     ErrorEnvelope:
       type: object
       required: [error]

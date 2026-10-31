@@ -161,6 +161,15 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 	if err != nil {
 		return Organization{}, err
 	}
+	// Same transaction as the company, after the tenant GUC is set: a company
+	// created by the current tools is operator/active and is not blocked.
+	if _, err = tx.Exec(ctx, `
+		INSERT INTO org_subscriptions (org_id, status, billing_source)
+		VALUES ($1, 'active', 'operator')
+		ON CONFLICT (org_id) DO NOTHING
+	`, inserted); err != nil {
+		return Organization{}, err
+	}
 
 	_, _ = tx.Exec(ctx, `
 		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
