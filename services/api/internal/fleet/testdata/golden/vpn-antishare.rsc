@@ -105,7 +105,8 @@
 # If the import dies mid-firewall this strips the syntropy filter set 90s
 # later so the board stays reachable; a completed import disarms it.
 :do { /system scheduler remove [find name=syntropy-rollback] } on-error={}
-/system scheduler add name=syntropy-rollback interval=90s start-time=startup on-event=":log error \"SYNTROPY: ROLLBACK fired - stripping syntropy firewall rules\"; :do { /ip firewall filter remove [find where !dynamic and comment~\"syntropy-\"] } on-error={}; /system scheduler remove [find name=syntropy-rollback]" comment=syntropy-rollback
+:global synRolledBack false
+/system scheduler add name=syntropy-rollback interval=90s start-time=startup on-event=":log error \"SYNTROPY: ROLLBACK fired - stripping syntropy firewall rules\"; :global synRolledBack; :set synRolledBack true; :do { /ip firewall filter remove [find where !dynamic and comment=\"syntropy-input-final-drop\"] } on-error={}; :do { /ip firewall filter remove [find where !dynamic and comment~\"syntropy-\"] } on-error={}; /system scheduler remove [find name=syntropy-rollback]" comment=syntropy-rollback
 
 # --- Firewall: baseline hardening (wipe defconf + syntropy, rebuild fail-safe) ---
 # Order matters: management accepts first, restrictions next, terminal drop LAST.
@@ -139,7 +140,7 @@
 :do { /ip firewall filter add chain=input action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-new } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-new" }
 :do { /ip firewall filter add chain=forward action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-fwd-new } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-fwd-new" }
 # Terminal input drop: everything not accepted above is refused (guests cannot reach SSH/Winbox/API)
-:do { /ip firewall filter add chain=input action=drop comment=syntropy-input-final-drop } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop comment=syntropy-input-final-drop" }
+:global synRolledBack; :if ($synRolledBack = true) do={ :log error "SYNTROPY: rollback already fired - terminal input drop NOT added" } else={ :if ([:len [/ip firewall filter find where !dynamic and chain=input and action=accept and comment="syntropy-input-est"]] > 0 && [:len [/ip firewall filter find where !dynamic and chain=input and action=accept and comment="syntropy-wg-listen"]] > 0 && [:len [/ip firewall filter find where !dynamic and chain=input and action=accept and comment="syntropy-mgmt-wg"]] > 0 && [:len [/ip firewall filter find where !dynamic and chain=input and action=accept and comment="syntropy-mgmt-local"]] > 0) do={ :do { /ip firewall filter add chain=input action=drop comment=syntropy-input-final-drop } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop comment=syntropy-input-final-drop" } } else={ :log error "SYNTROPY: management accepts missing - terminal input drop NOT added" } }
 
 # --- Services: disable unused; lock side-channel management planes ---
 /ip service set telnet disabled=yes

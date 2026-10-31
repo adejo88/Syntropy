@@ -1014,7 +1014,10 @@ func writeBaseFirewall(b *strings.Builder, a firewallArgs) {
 	b.WriteString("# If the import dies mid-firewall this strips the syntropy filter set 90s\n")
 	b.WriteString("# later so the board stays reachable; a completed import disarms it.\n")
 	b.WriteString(":do { /system scheduler remove [find name=syntropy-rollback] } on-error={}\n")
-	b.WriteString("/system scheduler add name=syntropy-rollback interval=90s start-time=startup on-event=\":log error \\\"SYNTROPY: ROLLBACK fired - stripping syntropy firewall rules\\\"; :do { /ip firewall filter remove [find where !dynamic and comment~\\\"syntropy-\\\"] } on-error={}; /system scheduler remove [find name=syntropy-rollback]\" comment=syntropy-rollback\n\n")
+	// synRolledBack tells the rest of a still-running import that the rollback
+	// already fired, so the terminal drop is never re-added after the strip.
+	b.WriteString(":global synRolledBack false\n")
+	b.WriteString("/system scheduler add name=syntropy-rollback interval=90s start-time=startup on-event=\":log error \\\"SYNTROPY: ROLLBACK fired - stripping syntropy firewall rules\\\"; :global synRolledBack; :set synRolledBack true; :do { /ip firewall filter remove [find where !dynamic and comment=\\\"syntropy-input-final-drop\\\"] } on-error={}; :do { /ip firewall filter remove [find where !dynamic and comment~\\\"syntropy-\\\"] } on-error={}; /system scheduler remove [find name=syntropy-rollback]\" comment=syntropy-rollback\n\n")
 	b.WriteString("# --- Firewall: baseline hardening (wipe defconf + syntropy, rebuild fail-safe) ---\n")
 	b.WriteString("# Order matters: management accepts first, restrictions next, terminal drop LAST.\n")
 	b.WriteString("# Every rule is individually error-caught: an import can no longer abort with\n")
@@ -1112,7 +1115,7 @@ func writeBaseFirewall(b *strings.Builder, a firewallArgs) {
 	// this line for any reason, the board stays reachable (fail-open) instead
 	// of locked out; the next push converges the rest.
 	b.WriteString("# Terminal input drop: everything not accepted above is refused (guests cannot reach SSH/Winbox/API)\n")
-	b.WriteString(fwAdd(`/ip firewall filter add chain=input action=drop comment=syntropy-input-final-drop`))
+	b.WriteString(finalInputDropRSC)
 	if a.hotspotLayout {
 		b.WriteString(fwAdd(fmt.Sprintf(`/ip firewall filter add chain=forward action=drop in-interface=%s out-interface=wg-syntropy comment=syntropy-fwd-block-guest-wg`, a.bridge)))
 	}
@@ -1949,3 +1952,24 @@ func fetchCommand(downloadURL, dstFile, wan string, https, fetchOnly bool) strin
 const oobOverlapCheckRSC = ":global synOOBClash false\n" +
 	":global synOOBClash; :foreach a in=[/ip address find where interface!=bridge-syntropy-mgmt] do={ :local ad [/ip address get $a address]; :local ip [:toip [:pick $ad 0 [:find $ad \"/\"]]]; :if (($ip in 192.168.88.0/24) || ([/ip address get $a network] = 192.168.88.0)) do={ :set synOOBClash true } }\n" +
 	":global synOOBClash; :foreach c in=[/ip dhcp-client find] do={ :do { :local gw [:toip [/ip dhcp-client get $c gateway]]; :if ([:typeof $gw] = \"ip\" && ($gw in 192.168.88.0/24)) do={ :set synOOBClash true } } on-error={} }\n"
+
+// finalDropPrereqs are the accepts that must already be in the input chain
+// before the terminal drop goes in: state (fetch replies), WG listen, and
+// SSH/Winbox/API over the tunnel and from the local mgmt subnet.
+var finalDropPrereqs = []string{"syntropy-input-est", "syntropy-wg-listen", "syntropy-mgmt-wg", "syntropy-mgmt-local"}
+
+// finalInputDropRSC adds syntropy-input-final-drop only when the rollback has
+// not fired and every prerequisite accept exists (L009 lab 2026-10-31: an
+// interrupted import + rollback left the drop with no established accept and
+// no SSH/Winbox accept, so the board lost its own fetch replies). Accepts the
+// operator added by hand (e.g. lab-accept-*) are never touched.
+var finalInputDropRSC = func() string {
+	var conds []string
+	for _, c := range finalDropPrereqs {
+		conds = append(conds, fmt.Sprintf("[:len [/ip firewall filter find where !dynamic and chain=input and action=accept and comment=\"%s\"]] > 0", c))
+	}
+	return ":global synRolledBack; :if ($synRolledBack = true) do={ :log error \"SYNTROPY: rollback already fired - terminal input drop NOT added\" } else={ :if (" +
+		strings.Join(conds, " && ") +
+		") do={ " + strings.TrimSuffix(fwAdd(`/ip firewall filter add chain=input action=drop comment=syntropy-input-final-drop`), "\n") +
+		" } else={ :log error \"SYNTROPY: management accepts missing - terminal input drop NOT added\" } }\n"
+}()
