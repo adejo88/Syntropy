@@ -188,7 +188,10 @@
 # --- 2c. Management OOB (192.168.88.0/24) - not for customers ---
 :do { /interface bridge add name=bridge-syntropy-mgmt comment=syntropy-mgmt } on-error={}
 :do { /ip address remove [find comment=syntropy-mgmt-oob] } on-error={}
-/ip address add address=192.168.88.1/24 interface=bridge-syntropy-mgmt comment=syntropy-mgmt-oob
+:global synOOBClash false
+:global synOOBClash; :foreach a in=[/ip address find where interface!=bridge-syntropy-mgmt] do={ :local ad [/ip address get $a address]; :local ip [:toip [:pick $ad 0 [:find $ad "/"]]]; :if (($ip in 192.168.88.0/24) || ([/ip address get $a network] = 192.168.88.0)) do={ :set synOOBClash true } }
+:global synOOBClash; :foreach c in=[/ip dhcp-client find] do={ :do { :local gw [:toip [/ip dhcp-client get $c gateway]]; :if ([:typeof $gw] = "ip" && ($gw in 192.168.88.0/24)) do={ :set synOOBClash true } } on-error={} }
+:global synOOBClash; :if ($synOOBClash) do={ :log warning "SYNTROPY: WAN overlaps 192.168.88.0/24 - management OOB address skipped (use the WG tunnel)" } else={ /ip address add address=192.168.88.1/24 interface=bridge-syntropy-mgmt comment=syntropy-mgmt-oob }
 # RB-05: the OOB subnet exists on bridge-syntropy-mgmt only. Duplicating it
 # on the factory bridge put the same /24 on two L3 interfaces (ARP-flux);
 # OOB access = attach a port to the mgmt bridge, or use the WG tunnel.
