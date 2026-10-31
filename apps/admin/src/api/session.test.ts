@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clearSession, getAccessToken, setSession } from "./session.ts";
+import {
+  clearSession,
+  clearSupportSession,
+  currentSupport,
+  getAccessToken,
+  setSession,
+  setSupportSession,
+  supportTokenFor,
+} from "./session.ts";
 
 test("access token stays in memory", () => {
   const writes: string[] = [];
@@ -20,4 +28,17 @@ test("access token stays in memory", () => {
   clearSession();
   assert.equal(getAccessToken(), null);
   assert.deepEqual(writes, []);
+});
+
+test("support token does not replace the platform token", () => {
+  setSession("platform-token");
+  setSupportSession("org-1", "support-token");
+  assert.equal(getAccessToken(), "platform-token");
+  assert.equal(supportTokenFor("org-1"), "support-token");
+  assert.equal(supportTokenFor("org-2"), null);
+  assert.deepEqual(currentSupport(), { orgID: "org-1", token: "support-token" });
+  clearSupportSession();
+  assert.equal(getAccessToken(), "platform-token");
+  assert.equal(currentSupport(), null);
+  clearSession();
 });

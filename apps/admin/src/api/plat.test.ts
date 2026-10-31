@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hasPlatClaim } from "./plat.ts";
+import { hasPlatClaim, tokenIdentity } from "./plat.ts";
 
 function token(payload: object): string {
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -21,4 +21,12 @@ test("plat false is refused", () => {
 
 test("a malformed token is refused", () => {
   assert.equal(hasPlatClaim("not-a-jwt"), false);
+});
+
+test("token identity reads sub and email", () => {
+  assert.deepEqual(tokenIdentity(token({ sub: "user-1", email: "ops@example.test" })), {
+    sub: "user-1",
+    email: "ops@example.test",
+  });
+  assert.equal(tokenIdentity("not-a-jwt"), null);
 });

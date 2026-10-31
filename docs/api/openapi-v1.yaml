@@ -295,7 +295,10 @@ paths:
       tags: [Platform]
       operationId: listPlatformOrgs
       summary: List organizations
-      description: Platform administrator only. Returns id, name, status, and created_at. No secrets.
+      description: |
+        Platform administrator only. Returns id, name, status, created_at,
+        and subscription_status from org_subscriptions. No secrets and no
+        Paystack identifiers.
       security:
         - bearerAuth: []
       responses:
@@ -334,6 +337,59 @@ paths:
           description: Not a platform administrator
         "404":
           description: Organization not found
+
+  /v1/platform/orgs/{orgId}/subscription:
+    get:
+      tags: [Platform]
+      operationId: getPlatformOrgSubscription
+      summary: Read one organization's platform subscription
+      description: |
+        Platform administrator only. Returns org_subscriptions status,
+        billing_source, trial_ends_at, past_due_until, and the plan amount
+        in kobo. Does not change the row. Does not return Paystack
+        customer, subscription, or plan codes. Abuse suspend is
+        organizations.status, not this route.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      responses:
+        "200":
+          description: Subscription
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformSubscription"
+        "403":
+          description: Not a platform administrator, including a support token
+        "404":
+          description: No subscription row
+
+  /v1/platform/plans:
+    get:
+      tags: [Platform]
+      operationId: listPlatformPlans
+      summary: List the monthly platform plan
+      description: |
+        Platform administrator only. Read-only. Returns the active monthly
+        plan and not the Paystack plan code.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Plans
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plans]
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PlatformPlan"
+        "403":
+          description: Not a platform administrator, including a support token
 
   /v1/platform/orgs/{orgId}/suspend:
     post:
@@ -4000,6 +4056,59 @@ components:
         created_at:
           type: string
           format: date-time
+        subscription_status:
+          type: string
+          nullable: true
+          enum: [pending, trialing, active, past_due, suspended]
+          description: org_subscriptions.status. Null when the organization has no subscription row.
+    PlatformSubscription:
+      type: object
+      required: [status, billing_source, trial_ends_at, past_due_until, amount_kobo]
+      properties:
+        status:
+          type: string
+          enum: [pending, trialing, active, past_due, suspended]
+        billing_source:
+          type: string
+          enum: [paystack, operator]
+        trial_ends_at:
+          type: string
+          format: date-time
+          nullable: true
+        past_due_until:
+          type: string
+          format: date-time
+          nullable: true
+        amount_kobo:
+          type: integer
+          format: int64
+          nullable: true
+          description: Plan amount in kobo. Not a Paystack secret.
+    PlatformPlan:
+      type: object
+      required: [id, code, interval, amount_kobo, currency, max_sites, max_routers, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        interval:
+          type: string
+          enum: [monthly]
+        amount_kobo:
+          type: integer
+          format: int64
+          nullable: true
+        currency:
+          type: string
+          enum: [NGN]
+        max_sites:
+          type: integer
+        max_routers:
+          type: integer
+        active:
+          type: boolean
     PlatformOrgConfirm:
       type: object
       required: [confirm_name]

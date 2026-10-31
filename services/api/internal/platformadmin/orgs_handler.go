@@ -49,6 +49,36 @@ func (h *Handler) GetOrg(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, org)
 }
 
+// GetSubscription handles GET /v1/platform/orgs/{orgId}/subscription.
+func (h *Handler) GetSubscription(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.principal(w, r); !ok {
+		return
+	}
+	orgID, ok := pathOrg(w, r)
+	if !ok {
+		return
+	}
+	sub, err := h.svc.Subscription(r.Context(), orgID)
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, sub)
+}
+
+// ListPlans handles GET /v1/platform/plans.
+func (h *Handler) ListPlans(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.principal(w, r); !ok {
+		return
+	}
+	plans, err := h.svc.ListPlans(r.Context())
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"plans": plans})
+}
+
 // Suspend handles POST /v1/platform/orgs/{orgId}/suspend.
 func (h *Handler) Suspend(w http.ResponseWriter, r *http.Request) {
 	h.changeStatus(w, r, "suspended")
@@ -255,6 +285,8 @@ func writeOrgErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusNotFound, "EXPORT_NOT_FOUND", "Export not found")
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "ORG_NOT_FOUND", "Organization not found")
+	case errors.Is(err, ErrNoSubscription):
+		httpx.WriteError(w, http.StatusNotFound, "SUBSCRIPTION_NOT_FOUND", "Subscription not found")
 	case errors.Is(err, ErrNameMismatch):
 		httpx.WriteError(w, http.StatusConflict, "ORG_NAME_MISMATCH", "Organization name does not match")
 	case errors.Is(err, ErrLiveOrg):

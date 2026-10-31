@@ -110,6 +110,288 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/platform/orgs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List organizations
+         * @description Platform administrator only. Returns id, name, status, created_at,
+         *     and subscription_status from org_subscriptions. No secrets and no
+         *     Paystack identifiers.
+         */
+        get: operations["listPlatformOrgs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/orgs/{orgId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one organization
+         * @description Platform administrator only. Same fields as the directory. No secrets.
+         */
+        get: operations["getPlatformOrg"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/orgs/{orgId}/subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one organization's platform subscription
+         * @description Platform administrator only. Returns org_subscriptions status,
+         *     billing_source, trial_ends_at, past_due_until, and the plan amount
+         *     in kobo. Does not change the row. Does not return Paystack
+         *     customer, subscription, or plan codes. Abuse suspend is
+         *     organizations.status, not this route.
+         */
+        get: operations["getPlatformOrgSubscription"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the monthly platform plan
+         * @description Platform administrator only. Read-only. Returns the active monthly
+         *     plan and not the Paystack plan code.
+         */
+        get: operations["listPlatformPlans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/orgs/{orgId}/suspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Suspend an organization
+         * @description Requires the organization name. Sets status to suspended through
+         *     syntropy_platform_set_org_status and audits platform.org_suspend.
+         *     Login fails closed. RADIUS is unchanged. The production organization
+         *     is refused. A support token is refused.
+         */
+        post: operations["suspendPlatformOrg"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/orgs/{orgId}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore an organization
+         * @description Requires the organization name. Sets status to active and audits platform.org_restore.
+         */
+        post: operations["restorePlatformOrg"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/orgs/{orgId}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark an organization deleted
+         * @description Requires the organization name and confirm equal to delete.
+         *     Sets status to deleted. Does not drop rows. The production
+         *     organization is refused.
+         */
+        post: operations["deletePlatformOrg"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/orgs/{orgId}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Store an organization export
+         * @description Writes a gzip of org-scoped rows into platform_org_exports.payload.
+         *     Returns export_id and not the gzip. Secret columns are omitted.
+         *     The production organization is refused. Audits platform.org_export.
+         */
+        post: operations["exportPlatformOrg"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/orgs/{orgId}/exports/{exportId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download an organization export once
+         * @description Streams the gzip. Audits platform.org_export_download and deletes
+         *     the row only after the body is fully written. A second GET is 404.
+         */
+        get: operations["downloadPlatformOrgExport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/orgs/{orgId}/support-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open a read-only support session
+         * @description Returns an access token with role viewer, typ member, plat false,
+         *     and sup true. It expires in 15 minutes. No refresh token is issued.
+         *     The token cannot call platform routes.
+         */
+        post: operations["startPlatformSupportSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/orgs/{orgId}/support-session/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End a support session
+         * @description Called with the original platform token, not the support token.
+         *     Audits platform.support_exit.
+         */
+        post: operations["endPlatformSupportSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/admins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Grant platform administrator
+         * @description Sets is_platform_admin on an existing active user who already has
+         *     an active membership. Does not create a user or an organization.
+         *     Audits platform.admin_grant.
+         */
+        post: operations["grantPlatformAdmin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/admins/{userId}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke platform administrator
+         * @description Clears is_platform_admin. Refuses when no platform administrator
+         *     would remain. Does not create a user or an organization.
+         *     Audits platform.admin_revoke.
+         */
+        post: operations["revokePlatformAdmin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -153,7 +435,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Member email/password login */
+        /**
+         * Member email/password login
+         * @description syntropy.com.ng receives JSON access_token and refresh_token with plat=false,
+         *     even when users.is_platform_admin is true. Origin https://admin.syntropy.com.ng
+         *     mints plat from that flag, sets the syntropy_refresh cookie, and omits
+         *     refresh_token from the body. A missing Origin may also set the cookie when
+         *     X-Syntropy-Client is present. A present Origin other than the admin origin
+         *     does not set the cookie, even when that header is set, and still mints plat=false.
+         */
         post: operations["authLogin"];
         delete?: never;
         options?: never;
@@ -170,7 +460,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Rotate access token */
+        /**
+         * Rotate access token
+         * @description A JSON refresh_token is honored with no custom header and mints plat=false,
+         *     even when syntropy_refresh is also present. An empty body uses that cookie
+         *     and requires X-Syntropy-Client; without the header the response is 403.
+         *     A present Origin other than https://admin.syntropy.com.ng is also 403
+         *     before the cookie is rotated, even when that header is set.
+         *     Cookie refresh from https://admin.syntropy.com.ng mints plat from
+         *     users.is_platform_admin and omits refresh_token from the JSON body.
+         */
         post: operations["authRefresh"];
         delete?: never;
         options?: never;
@@ -187,7 +486,13 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Invalidate session / refresh token */
+        /**
+         * Invalidate session / refresh token
+         * @description Does not require a Bearer token. A JSON refresh_token is revoked with no
+         *     custom header. Revoking the syntropy_refresh cookie requires
+         *     X-Syntropy-Client or Origin https://admin.syntropy.com.ng. That call
+         *     clears the cookie and returns 204. A request with neither does not revoke it.
+         */
         post: operations["authLogout"];
         delete?: never;
         options?: never;
@@ -790,6 +1095,74 @@ export interface paths {
         put?: never;
         /** Paystack event ingress */
         post: operations["webhookPaystack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/webhooks/platform/paystack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Platform Paystack subscription events
+         * @description Mounted only when SYNTROPY_PLATFORM_BILLING=1. HMAC-SHA512 of the raw
+         *     body with the platform secret (header x-paystack-signature). Idempotent
+         *     on the Paystack event id, or a SHA-256 of the body when no id is present.
+         *     Does not write venue payment_intents, payments, webhook_events, or finance_journals.
+         *     Does not change organizations.status and does not delete RADIUS rows.
+         */
+        post: operations["webhookPlatformPaystack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/billing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * JWT org platform subscription
+         * @description Owner or admin of the JWT org. A client org id is not accepted.
+         *     Mounted only when SYNTROPY_PLATFORM_BILLING=1. No secret and no
+         *     authorization code. 503 when the plan amount is not configured.
+         */
+        get: operations["getPlatformBilling"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/platform/billing/checkout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start platform checkout for the JWT org
+         * @description Owner of the JWT org only. Any body org_id is ignored. The org must be
+         *     active and the subscription must be trialing, past_due, or suspended.
+         *     Returns authorization_url only. Mounted only when SYNTROPY_PLATFORM_BILLING=1.
+         */
+        post: operations["checkoutPlatformBilling"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1755,6 +2128,68 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        PlatformOrg: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @enum {string} */
+            status: "active" | "suspended" | "deleted";
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * @description org_subscriptions.status. Null when the organization has no subscription row.
+             * @enum {string|null}
+             */
+            subscription_status?: "pending" | "trialing" | "active" | "past_due" | "suspended" | null;
+        };
+        PlatformSubscription: {
+            /** @enum {string} */
+            status: "pending" | "trialing" | "active" | "past_due" | "suspended";
+            /** @enum {string} */
+            billing_source: "paystack" | "operator";
+            /** Format: date-time */
+            trial_ends_at: string | null;
+            /** Format: date-time */
+            past_due_until: string | null;
+            /**
+             * Format: int64
+             * @description Plan amount in kobo. Not a Paystack secret.
+             */
+            amount_kobo: number | null;
+        };
+        PlatformPlan: {
+            /** Format: uuid */
+            id: string;
+            code: string;
+            /** @enum {string} */
+            interval: "monthly";
+            /** Format: int64 */
+            amount_kobo: number | null;
+            /** @enum {string} */
+            currency: "NGN";
+            max_sites: number;
+            max_routers: number;
+            active: boolean;
+        };
+        PlatformOrgConfirm: {
+            confirm_name: string;
+        };
+        PlatformBilling: {
+            /** @enum {string} */
+            status: "pending" | "trialing" | "active" | "past_due" | "suspended";
+            /** Format: date-time */
+            trial_ends_at?: string | null;
+            /** Format: date-time */
+            past_due_until?: string | null;
+            /** Format: int64 */
+            amount_kobo?: number | null;
+            /** @enum {string} */
+            currency: "NGN";
+            max_sites: number;
+            max_routers: number;
+            /** @enum {string} */
+            billing_source: "paystack" | "operator";
+        };
         ErrorEnvelope: {
             error: {
                 /** @example INSUFFICIENT_WALLET_BALANCE */
@@ -1891,8 +2326,8 @@ export interface components {
             /** @example 3600 */
             expires_in: number;
             /**
-             * Present for syntropy.com.ng login and any JSON-body refresh.
-             * Omitted when an admin-origin login or a cookie refresh stores syntropy_refresh instead.
+             * @description Present for syntropy.com.ng login and any JSON-body refresh.
+             *     Omitted when an admin-origin login or a cookie refresh stores syntropy_refresh instead.
              */
             refresh_token?: string;
             member?: {
@@ -2664,6 +3099,7 @@ export interface components {
         };
     };
     parameters: {
+        PlatformOrgId: string;
         /** @description Required on money-mutating POSTs. Replay with same key+body returns original result. */
         IdempotencyKeyRequired: string;
         IdempotencyKeyOptional: string;
@@ -2947,6 +3383,552 @@ export interface operations {
             };
         };
     };
+    listPlatformOrgs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization directory */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        organizations?: components["schemas"]["PlatformOrg"][];
+                    };
+                };
+            };
+            /** @description Not a platform administrator, including a support token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getPlatformOrg: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["PlatformOrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Organization */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformOrg"];
+                };
+            };
+            /** @description Not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getPlatformOrgSubscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["PlatformOrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Subscription */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformSubscription"];
+                };
+            };
+            /** @description Not a platform administrator, including a support token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No subscription row */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listPlatformPlans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plans */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        plans: components["schemas"]["PlatformPlan"][];
+                    };
+                };
+            };
+            /** @description Not a platform administrator, including a support token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    suspendPlatformOrg: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["PlatformOrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlatformOrgConfirm"];
+            };
+        };
+        responses: {
+            /** @description Organization suspended */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Name does not match, or the production organization is protected */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    restorePlatformOrg: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["PlatformOrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlatformOrgConfirm"];
+            };
+        };
+        responses: {
+            /** @description Organization restored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Name does not match */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deletePlatformOrg: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["PlatformOrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlatformOrgConfirm"] & {
+                    /** @constant */
+                    confirm: "delete";
+                };
+            };
+        };
+        responses: {
+            /** @description Organization marked deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Name or confirm does not match, or the production organization is protected */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    exportPlatformOrg: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["PlatformOrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Export stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        export_id: string;
+                    };
+                };
+            };
+            /** @description Not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Production organization is protected */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloadPlatformOrgExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["PlatformOrgId"];
+                exportId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Gzip payload */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": string;
+                };
+            };
+            /** @description Not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Export not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    startPlatformSupportSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["PlatformOrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Support access token */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        access_token: string;
+                        expires_in: number;
+                        token_type: string;
+                    };
+                };
+            };
+            /** @description Not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    endPlatformSupportSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                orgId: components["parameters"]["PlatformOrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Exit audited */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Organization not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    grantPlatformAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: email */
+                    email: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Flag set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        user_id?: string;
+                        is_platform_admin?: boolean;
+                    };
+                };
+            };
+            /** @description Email missing */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User is not active, or has no active membership */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revokePlatformAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Flag cleared */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a platform administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description User is not a platform administrator */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Last platform administrator */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     healthz: {
         parameters: {
             query?: never;
@@ -3002,7 +3984,11 @@ export interface operations {
     authLogin: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                Origin?: string;
+                /** @description When Origin is absent, a non-empty value may set syntropy_refresh. A different Origin does not. */
+                "X-Syntropy-Client"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3021,6 +4007,12 @@ export interface operations {
             /** @description Access JWT issued */
             200: {
                 headers: {
+                    /**
+                     * @description syntropy_refresh for the admin origin, or when Origin is absent and
+                     *     X-Syntropy-Client is set. HttpOnly; Secure; SameSite=None; Path=/v1/auth.
+                     *     No Domain attribute.
+                     */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3049,6 +4041,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                /** @description Required only when the cookie is the only refresh credential. */
                 "X-Syntropy-Client"?: string;
             };
             path?: never;
@@ -3059,7 +4052,7 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    /** Organization app refresh. When present, it wins over the cookie. */
+                    /** @description Organization app refresh. When present, it wins over the cookie. */
                     refresh_token?: string;
                 };
             };
@@ -3068,6 +4061,8 @@ export interface operations {
             /** @description New tokens */
             200: {
                 headers: {
+                    /** @description Replacement syntropy_refresh when the cookie is being rotated for the platform client. */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3082,7 +4077,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** Required, unless Origin is the admin origin, before the cookie is revoked. */
+                /** @description Required, unless Origin is the admin origin, before the cookie is revoked. */
                 "X-Syntropy-Client"?: string;
             };
             path?: never;
@@ -3098,9 +4093,11 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Logged out. Bearer is not required. */
+            /** @description Logged out */
             204: {
                 headers: {
+                    /** @description Clears syntropy_refresh with the same flags used to set it. */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -4546,6 +5543,157 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+        };
+    };
+    webhookPlatformPaystack: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description HMAC-SHA512 hex of the raw body with the platform secret */
+                "x-paystack-signature": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "event": "charge.success",
+                 *       "data": {
+                 *         "amount": 500000,
+                 *         "reference": "syn_example",
+                 *         "metadata": {
+                 *           "org_id": "00000000-0000-4000-8000-000000000001",
+                 *           "kind": "platform_subscription"
+                 *         }
+                 *       }
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description ACK, including ignored event names and replays */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @example ok */
+                        status?: string;
+                    };
+                };
+            };
+            /** @description Bad signature */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getPlatformBilling: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Subscription view */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformBilling"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Plan amount is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    checkoutPlatformBilling: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Hosted checkout URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uri */
+                        authorization_url: string;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Not the owner, or the organization is not active */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Subscription status cannot check out */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Paystack initialize failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Plan amount is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     webhookTelegram: {

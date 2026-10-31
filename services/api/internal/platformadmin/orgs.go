@@ -33,14 +33,17 @@ var (
 	ErrNotAdmin       = errors.New("platformadmin: not a platform admin")
 	ErrForbidden      = errors.New("platformadmin: platform admin required")
 	ErrInvalidInput   = errors.New("platformadmin: invalid input")
+	ErrNoSubscription = errors.New("platformadmin: no subscription")
 )
 
 // Org is a directory row. It has no secrets.
+// SubscriptionStatus is org_subscriptions.status, not organizations.status.
 type Org struct {
-	ID        uuid.UUID `json:"id"`
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                 uuid.UUID `json:"id"`
+	Name               string    `json:"name"`
+	Status             string    `json:"status"`
+	CreatedAt          time.Time `json:"created_at"`
+	SubscriptionStatus *string   `json:"subscription_status"`
 }
 
 // Service is the platform directory, status, export, and admin-flag API.
@@ -57,7 +60,7 @@ func NewService(pool *pgxpool.Pool, tokens *auth.TokenService) *Service {
 // List returns every organization when the platform GUC is on.
 func (s *Service) List(ctx context.Context) ([]Org, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, status, created_at FROM platform_list_organizations()
+		SELECT id, name, status, created_at, subscription_status FROM platform_list_directory()
 	`)
 	if err != nil {
 		return nil, err
@@ -66,7 +69,7 @@ func (s *Service) List(ctx context.Context) ([]Org, error) {
 	out := []Org{}
 	for rows.Next() {
 		var o Org
-		if err := rows.Scan(&o.ID, &o.Name, &o.Status, &o.CreatedAt); err != nil {
+		if err := rows.Scan(&o.ID, &o.Name, &o.Status, &o.CreatedAt, &o.SubscriptionStatus); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
@@ -78,8 +81,9 @@ func (s *Service) List(ctx context.Context) ([]Org, error) {
 func (s *Service) Get(ctx context.Context, orgID uuid.UUID) (Org, error) {
 	var o Org
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, name, status, created_at FROM platform_list_organizations() WHERE id = $1
-	`, orgID).Scan(&o.ID, &o.Name, &o.Status, &o.CreatedAt)
+		SELECT id, name, status, created_at, subscription_status
+		FROM platform_list_directory() WHERE id = $1
+	`, orgID).Scan(&o.ID, &o.Name, &o.Status, &o.CreatedAt, &o.SubscriptionStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Org{}, ErrNotFound
 	}

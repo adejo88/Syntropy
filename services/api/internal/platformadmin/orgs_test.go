@@ -51,6 +51,18 @@ func TestPlatformRouteGuards(t *testing.T) {
 	if status != http.StatusForbidden {
 		t.Fatalf("support token suspend: %d, want 403", status)
 	}
+	for _, path := range []string{
+		"/v1/platform/orgs",
+		"/v1/platform/orgs/" + orgID.String() + "/subscription",
+		"/v1/platform/plans",
+	} {
+		if code := getRec(router, path, support).Code; code != http.StatusForbidden {
+			t.Fatalf("support token %s: %d, want 403", path, code)
+		}
+		if code := getRec(router, path, member).Code; code != http.StatusForbidden {
+			t.Fatalf("owner token %s: %d, want 403", path, code)
+		}
+	}
 	status = post(router, "/v1/platform/orgs/"+orgID.String()+"/suspend", member, `{"confirm_name":"x"}`)
 	if status != http.StatusForbidden {
 		t.Fatalf("non-plat token suspend: %d, want 403", status)
@@ -118,6 +130,11 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 		VALUES ($1,$2,'admin','{}',now(),now()+interval '1 day','active')`, entID, fixture)
 	username := "e_" + entID.String()
 	exec(`INSERT INTO radcheck(username, attribute, op, value) VALUES ($1,'Cleartext-Password',':=','radius-still-there')`, username)
+	exec(`INSERT INTO platform_plans (code, interval, amount_kobo, currency, max_sites, max_routers, paystack_plan_code, active)
+		VALUES ('syntropy-monthly','monthly',2500000,'NGN',1,2,'PLN_secret',true)`)
+	trialEnd := time.Now().Add(48 * time.Hour).UTC()
+	exec(`INSERT INTO org_subscriptions (org_id, status, billing_source, trial_ends_at, paystack_customer_code, paystack_subscription_code)
+		VALUES ($1,'trialing','operator',$2,'CUS_secret','SUB_secret')`, fixture, trialEnd)
 
 	var hidden int
 	if err := app.QueryRow(ctx, `SELECT count(*) FROM platform_list_organizations()`).Scan(&hidden); err != nil || hidden != 0 {
@@ -129,17 +146,73 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 		t.Fatal(err)
 	}
 	authSvc := auth.NewService(app, tokens)
-	if _, err := authSvc.Login(ctx, fixtureMail, password); err != nil {
+	if _, err := authSvc.Login(ctx, fixtureMail, password, false); err != nil {
 		t.Fatal(err)
+	}
+
+	ownerTok, _, err := tokens.IssueAccessFull(fixtureUser, fixture, auth.RoleOwner, fixtureMail, "member", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"/v1/platform/orgs",
+		"/v1/platform/orgs/" + fixture.String() + "/subscription",
+		"/v1/platform/plans",
+	} {
+		if code := getRec(router, path, ownerTok).Code; code != http.StatusForbidden {
+			t.Fatalf("owner token %s: %d, want 403", path, code)
+		}
 	}
 
 	rec := getRec(router, "/v1/platform/orgs", plat)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Fixture Org") {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
 	}
+	var directory struct {
+		Organizations []struct {
+			ID                 string  `json:"id"`
+			Name               string  `json:"name"`
+			Status             string  `json:"status"`
+			SubscriptionStatus *string `json:"subscription_status"`
+		} `json:"organizations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &directory); err != nil {
+		t.Fatal(err)
+	}
+	var sawFixture bool
+	for _, org := range directory.Organizations {
+		if org.ID != fixture.String() {
+			continue
+		}
+		sawFixture = true
+		if org.Name != "Fixture Org" || org.Status != "active" || org.SubscriptionStatus == nil || *org.SubscriptionStatus != "trialing" {
+			t.Fatalf("directory shape: %+v", org)
+		}
+	}
+	if !sawFixture {
+		t.Fatalf("directory missing fixture: %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "CUS_secret") || strings.Contains(rec.Body.String(), "SUB_secret") || strings.Contains(rec.Body.String(), "PLN_secret") {
+		t.Fatal("directory contained a paystack identifier")
+	}
 	rec = getRec(router, "/v1/platform/orgs/"+fixture.String(), plat)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"active"`) {
 		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = getRec(router, "/v1/platform/orgs/"+fixture.String()+"/subscription", plat)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"trialing"`) || !strings.Contains(rec.Body.String(), `"billing_source":"operator"`) || !strings.Contains(rec.Body.String(), `"amount_kobo":2500000`) {
+		t.Fatalf("subscription: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "CUS_secret") || strings.Contains(rec.Body.String(), "SUB_secret") || strings.Contains(rec.Body.String(), "PLN_secret") || strings.Contains(rec.Body.String(), "paystack") {
+		t.Fatal("subscription read contained a paystack identifier")
+	}
+	var unseen int
+	if err := app.QueryRow(ctx, `SELECT count(*) FROM platform_read_org_subscription($1)`, fixture).Scan(&unseen); err != nil || unseen != 0 {
+		t.Fatalf("subscription visible without platform GUC: %d %v", unseen, err)
+	}
+	rec = getRec(router, "/v1/platform/plans", plat)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":"syntropy-monthly"`) || !strings.Contains(rec.Body.String(), `"amount_kobo":2500000`) || strings.Contains(rec.Body.String(), "PLN_secret") {
+		t.Fatalf("plans: %d %s", rec.Code, rec.Body.String())
 	}
 
 	rec = postRec(router, "/v1/platform/orgs/"+fixture.String()+"/suspend", plat, `{"confirm_name":"wrong"}`)
@@ -165,7 +238,7 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 	if status := orgStatus(t, adminPool, fixture); status != "suspended" {
 		t.Fatalf("status %s", status)
 	}
-	if _, err := authSvc.Login(ctx, fixtureMail, password); !errors.Is(err, auth.ErrOrgNotActive) {
+	if _, err := authSvc.Login(ctx, fixtureMail, password, false); !errors.Is(err, auth.ErrOrgNotActive) {
 		t.Fatalf("login after suspend: %v", err)
 	}
 	var radValue string
@@ -263,7 +336,7 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 	if post(router, "/v1/platform/orgs/"+fixture.String()+"/restore", plat, `{"confirm_name":"Fixture Org"}`) != http.StatusOK {
 		t.Fatal("restore")
 	}
-	if _, err := authSvc.Login(ctx, fixtureMail, password); err != nil {
+	if _, err := authSvc.Login(ctx, fixtureMail, password, false); err != nil {
 		t.Fatalf("login after restore: %v", err)
 	}
 
@@ -324,7 +397,7 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 	if status := orgStatus(t, adminPool, fixture); status != "deleted" {
 		t.Fatalf("deleted status %s", status)
 	}
-	if _, err := authSvc.Login(ctx, fixtureMail, password); !errors.Is(err, auth.ErrOrgNotActive) {
+	if _, err := authSvc.Login(ctx, fixtureMail, password, false); !errors.Is(err, auth.ErrOrgNotActive) {
 		t.Fatalf("login after delete: %v", err)
 	}
 
@@ -349,6 +422,8 @@ func platformRouter(h *Handler, tokens *auth.TokenService) http.Handler {
 			r.Use(middleware.RequirePlatformAdmin())
 			r.Get("/platform/orgs", h.ListOrgs)
 			r.Get("/platform/orgs/{orgId}", h.GetOrg)
+			r.Get("/platform/orgs/{orgId}/subscription", h.GetSubscription)
+			r.Get("/platform/plans", h.ListPlans)
 			r.Post("/platform/orgs/{orgId}/suspend", h.Suspend)
 			r.Post("/platform/orgs/{orgId}/restore", h.Restore)
 			r.Post("/platform/orgs/{orgId}/delete", h.Delete)

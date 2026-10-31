@@ -17,3 +17,15 @@ export function hasPlatClaim(token: string): boolean {
     return false;
   }
 }
+
+export function tokenIdentity(token: string): { sub: string; email: string } | null {
+  try {
+    const payload = decodePayload(token);
+    if (!payload || typeof payload !== "object") return null;
+    const record = payload as { sub?: unknown; email?: unknown };
+    if (typeof record.sub !== "string" || record.sub.length === 0) return null;
+    return { sub: record.sub, email: typeof record.email === "string" ? record.email : "" };
+  } catch {
+    return null;
+  }
+}

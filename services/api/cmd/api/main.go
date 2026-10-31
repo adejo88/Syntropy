@@ -635,6 +635,8 @@ func main() {
 
 			r.Get("/platform/orgs", platformAdminH.ListOrgs)
 			r.Get("/platform/orgs/{orgId}", platformAdminH.GetOrg)
+			r.Get("/platform/orgs/{orgId}/subscription", platformAdminH.GetSubscription)
+			r.Get("/platform/plans", platformAdminH.ListPlans)
 			r.Post("/platform/orgs/{orgId}/suspend", platformAdminH.Suspend)
 			r.Post("/platform/orgs/{orgId}/restore", platformAdminH.Restore)
 			r.Post("/platform/orgs/{orgId}/delete", platformAdminH.Delete)

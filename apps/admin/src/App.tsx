@@ -1,5 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { login, logout, restoreSession } from "./api/client";
+import { endSupport } from "./api/platform";
+import { clearSupportSession, currentSupport } from "./api/session";
+import { Console } from "./routes/console";
+import { matchRoute } from "./routes/match";
+import { go, usePath } from "./routes/nav";
+import { SetupPage } from "./routes/setup";
 
 type Phase =
   | { kind: "checking" }
@@ -8,8 +14,12 @@ type Phase =
   | { kind: "shell" };
 
 export function App() {
+  const { path, navigate } = usePath();
   const [phase, setPhase] = useState<Phase>({ kind: "checking" });
   const [pending, setPending] = useState(false);
+  const onForbidden = useCallback(() => {
+    void logout().then(() => setPhase({ kind: "refused" }));
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -31,6 +41,7 @@ export function App() {
     const result = await login(email, password);
     setPending(false);
     if (result.ok) {
+      navigate("/");
       setPhase({ kind: "shell" });
       return;
     }
@@ -43,87 +54,101 @@ export function App() {
 
   async function onSignOut() {
     setPending(true);
+    const open = currentSupport();
+    if (open) {
+      try {
+        await endSupport(open.orgID);
+      } catch {
+        clearSupportSession();
+      }
+    }
     await logout();
     setPending(false);
+    navigate("/");
     setPhase({ kind: "form", error: null });
+  }
+
+  if (matchRoute(path).name === "setup") {
+    return (
+      <div className="min-h-screen bg-background text-foreground">
+        <SetupPage navigate={navigate} />
+      </div>
+    );
   }
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <main className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-6 py-16">
-        <p className="text-sm font-medium text-primary">Syntropy</p>
-        <h1 className="mt-2 text-2xl font-semibold tracking-tight">System console</h1>
-        {phase.kind === "checking" ? (
-          <p className="mt-8 text-sm text-muted-foreground">Checking session…</p>
-        ) : null}
-        {phase.kind === "form" ? (
-          <form className="mt-8 space-y-4" onSubmit={onSubmit}>
-            <label className="block text-sm">
-              <span className="text-muted-foreground">Email</span>
-              <input
-                name="email"
-                type="email"
-                autoComplete="username"
-                required
-                className="mt-1 w-full rounded-md border border-input bg-card px-3 py-2 text-foreground outline-none ring-ring focus:ring-2"
-              />
-            </label>
-            <label className="block text-sm">
-              <span className="text-muted-foreground">Password</span>
-              <input
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                required
-                className="mt-1 w-full rounded-md border border-input bg-card px-3 py-2 text-foreground outline-none ring-ring focus:ring-2"
-              />
-            </label>
-            {phase.error ? (
-              <p role="alert" className="text-sm text-destructive">
-                {phase.error}
+      {phase.kind === "shell" ? (
+        <Console
+          path={path}
+          navigate={navigate}
+          pending={pending}
+          onSignOut={() => void onSignOut()}
+          onForbidden={onForbidden}
+        />
+      ) : (
+        <main className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-6 py-16">
+          <p className="text-sm font-medium text-primary">Syntropy</p>
+          <h1 className="mt-2 text-2xl font-semibold tracking-tight">System console</h1>
+          {phase.kind === "checking" ? (
+            <p className="mt-8 text-sm text-muted-foreground">Checking session…</p>
+          ) : null}
+          {phase.kind === "form" ? (
+            <form className="mt-8 space-y-4" onSubmit={onSubmit}>
+              <label className="block text-sm">
+                <span className="text-muted-foreground">Email</span>
+                <input
+                  name="email"
+                  type="email"
+                  autoComplete="username"
+                  required
+                  className="mt-1 w-full rounded-md border border-input bg-card px-3 py-2 text-foreground outline-none ring-ring focus:ring-2"
+                />
+              </label>
+              <label className="block text-sm">
+                <span className="text-muted-foreground">Password</span>
+                <input
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  className="mt-1 w-full rounded-md border border-input bg-card px-3 py-2 text-foreground outline-none ring-ring focus:ring-2"
+                />
+              </label>
+              {phase.error ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {phase.error}
+                </p>
+              ) : null}
+              <button
+                type="submit"
+                disabled={pending}
+                className="w-full rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60"
+              >
+                {pending ? "Signing in…" : "Sign in"}
+              </button>
+              <a href="/setup" onClick={go(navigate, "/setup")} className="inline-block text-sm text-primary">
+                Set a password with a setup link
+              </a>
+            </form>
+          ) : null}
+          {phase.kind === "refused" ? (
+            <div className="mt-8 space-y-4">
+              <p role="alert" className="text-sm text-foreground">
+                This sign-in is not a Syntropy system administrator. The system console does not open
+                an organization home.
               </p>
-            ) : null}
-            <button
-              type="submit"
-              disabled={pending}
-              className="w-full rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60"
-            >
-              {pending ? "Signing in…" : "Sign in"}
-            </button>
-          </form>
-        ) : null}
-        {phase.kind === "refused" ? (
-          <div className="mt-8 space-y-4">
-            <p role="alert" className="text-sm text-foreground">
-              This sign-in is not a Syntropy system administrator. The system
-              console does not open an organization home.
-            </p>
-            <button
-              type="button"
-              className="rounded-md border border-border bg-card px-3 py-2 text-sm"
-              onClick={() => setPhase({ kind: "form", error: null })}
-            >
-              Use a different sign-in
-            </button>
-          </div>
-        ) : null}
-        {phase.kind === "shell" ? (
-          <div className="mt-8 space-y-4">
-            <p className="text-sm text-muted-foreground">
-              Signed in. This shell does not list organizations, subscriptions,
-              or activation codes.
-            </p>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => void onSignOut()}
-              className="rounded-md border border-border bg-card px-3 py-2 text-sm disabled:opacity-60"
-            >
-              Sign out
-            </button>
-          </div>
-        ) : null}
-      </main>
+              <button
+                type="button"
+                className="rounded-md border border-border bg-card px-3 py-2 text-sm"
+                onClick={() => setPhase({ kind: "form", error: null })}
+              >
+                Use a different sign-in
+              </button>
+            </div>
+          ) : null}
+        </main>
+      )}
     </div>
   );
 }
