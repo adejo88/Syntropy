@@ -128,15 +128,15 @@ func TestOrgStatusLoginRefreshSwitch(t *testing.T) {
 		insertMember(t, pool, newer, user, now)
 		setOrgStatus(t, pool, newer, "suspended")
 
-		pair, err := svc.Login(ctx, email, password)
+		pair, err := svc.Login(ctx, email, password, false)
 		if err != nil || pair.Member.OrgID != older {
 			t.Fatalf("login org=%s err=%v", pair.Member.OrgID, err)
 		}
-		if _, err = svc.Login(ctx, email, "wrong-password-value"); !errors.Is(err, ErrInvalidCredentials) {
+		if _, err = svc.Login(ctx, email, "wrong-password-value", false); !errors.Is(err, ErrInvalidCredentials) {
 			t.Fatalf("wrong password: %v", err)
 		}
 		setOrgStatus(t, pool, older, "deleted")
-		if _, err = svc.Login(ctx, email, password); !errors.Is(err, ErrOrgNotActive) {
+		if _, err = svc.Login(ctx, email, password, false); !errors.Is(err, ErrOrgNotActive) {
 			t.Fatalf("deleted and suspended: %v", err)
 		}
 
@@ -167,7 +167,7 @@ func TestOrgStatusLoginRefreshSwitch(t *testing.T) {
 	t.Run("no membership is not org status", func(t *testing.T) {
 		email := uuid.NewString() + "@auth-none.test"
 		insertUser(t, pool, email, password)
-		if _, err := svc.Login(ctx, email, password); !errors.Is(err, ErrMemberInactive) {
+		if _, err := svc.Login(ctx, email, password, false); !errors.Is(err, ErrMemberInactive) {
 			t.Fatalf("no membership: %v", err)
 		}
 	})
@@ -177,12 +177,12 @@ func TestOrgStatusLoginRefreshSwitch(t *testing.T) {
 		email := uuid.NewString() + "@auth-refresh.test"
 		user := insertUser(t, pool, email, password)
 		insertMember(t, pool, org, user, now)
-		pair, err := svc.Login(ctx, email, password)
+		pair, err := svc.Login(ctx, email, password, false)
 		if err != nil || pair.RefreshToken == "" {
 			t.Fatal(err)
 		}
 		setOrgStatus(t, pool, org, "suspended")
-		if _, err = svc.Refresh(ctx, pair.RefreshToken); !errors.Is(err, ErrOrgNotActive) {
+		if _, err = svc.Refresh(ctx, pair.RefreshToken, false); !errors.Is(err, ErrOrgNotActive) {
 			t.Fatalf("refresh suspended: %v", err)
 		}
 		var n, revoked int
@@ -211,7 +211,7 @@ func TestOrgStatusLoginRefreshSwitch(t *testing.T) {
 			t.Fatalf("refresh audit %q err=%v", reason, err)
 		}
 		setOrgStatus(t, pool, org, "deleted")
-		if _, err = svc.Refresh(ctx, pair.RefreshToken); !errors.Is(err, ErrOrgNotActive) {
+		if _, err = svc.Refresh(ctx, pair.RefreshToken, false); !errors.Is(err, ErrOrgNotActive) {
 			t.Fatalf("refresh deleted: %v", err)
 		}
 	})

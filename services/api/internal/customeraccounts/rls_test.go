@@ -215,7 +215,7 @@ func TestRLS(t *testing.T) {
 		t.Fatalf("failed login audit NULL: %v %v", failNull, err)
 	}
 
-	if _, err := authSvc.Refresh(ctx, logged.Refresh); err != nil {
+	if _, err := authSvc.Refresh(ctx, logged.Refresh, false); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
 	members, err := authSvc.ListMemberships(ctx, userID)
