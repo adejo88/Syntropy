@@ -445,7 +445,8 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	`, routerID, orgID, strings.TrimSpace(req.PubKey), ipOnly, s.wgEndpoint); err != nil {
 		return "", err
 	}
-	if err := s.upsertPlatformNAS(ctx, tx, nc.radiusSecret); err != nil {
+	// nc.radiusSecret may be the org secret. The catch-all must stay on the platform secret.
+	if err := s.writePlatformCatchAll(ctx, tx); err != nil {
 		return "", err
 	}
 	auditlog.RecordBestEffort(ctx, tx, auditlog.Event{

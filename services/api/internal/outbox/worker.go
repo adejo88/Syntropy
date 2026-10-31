@@ -641,7 +641,7 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 	if acct != nil {
 		sess = *acct
 	}
-	secret := r.packetSecret(ctx)
+	secret := r.secretForNAS(ctx, target)
 	sessionOpen := false
 	if action != "upgrade" {
 		// Keep radcheck on time expiry so Expiration/Session-Timeout still
@@ -752,18 +752,33 @@ func sessionStillOpen(ctx context.Context, r *Runner, username string) bool {
 	return open > 0
 }
 
-func (r *Runner) packetSecret(ctx context.Context) string {
-	if r.radiusSecret != "" {
-		return r.radiusSecret
+// packetSecret is the platform env secret. syntropy_worker cannot read
+// nas.secret; the old SELECT fallback is gone. An empty env stays empty.
+func (r *Runner) packetSecret(_ context.Context) string {
+	return r.radiusSecret
+}
+
+// secretForNAS returns the org secret only after radius_client_seen shows this
+// peer used the secret on its nas row. Until that observation, CoA stays on
+// the platform secret. This process does not insert radius_client_seen.
+func (r *Runner) secretForNAS(ctx context.Context, nasname string) string {
+	platform := r.packetSecret(ctx)
+	if r.pool == nil {
+		return platform
 	}
-	var secret string
-	err := r.pool.QueryRow(ctx, `
-		SELECT secret FROM nas WHERE nasname = '0.0.0.0/0' ORDER BY id DESC LIMIT 1
-	`).Scan(&secret)
-	if err == nil && secret != "" {
-		return secret
+	host := strings.TrimSpace(nasname)
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		host = host[:i]
 	}
-	return ""
+	if host == "" || host == "0.0.0.0" {
+		return platform
+	}
+	var secret *string
+	err := r.pool.QueryRow(ctx, `SELECT syntropy_coa_secret($1)`, host).Scan(&secret)
+	if err != nil || secret == nil || *secret == "" {
+		return platform
+	}
+	return *secret
 }
 
 // sweepExpiredEntitlements hard-stops packages past expires_at (time exhaustion).

@@ -1951,8 +1951,9 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		}
 		// One platform catch-all client. FreeRADIUS matches source IP (RFC 2865);
 		// many CGNAT orgs cannot each own 0.0.0.0/0. Isolation is NAS-Identifier
-		// on radcheck (written at provision). shortname stays unique per router for logs.
-		if err := s.upsertPlatformNAS(ctx, tx, radiusSecret); err != nil {
+		// on radcheck (written at provision). The catch-all secret stays the
+		// platform secret; an org secret never replaces it.
+		if err := s.writePlatformCatchAll(ctx, tx); err != nil {
 			return BootstrapResult{}, err
 		}
 	} else {
@@ -2788,9 +2789,17 @@ var _ = net.ParseIP
 const platformNASName = "0.0.0.0/0"
 const platformNASShort = "syntropy-cgnat"
 
+// tierANASShortRe is the NAS-Identifier class syntropy_coa_secret will return.
+var tierANASShortRe = regexp.MustCompile(`^syn-[0-9a-f]{11}$`)
+
 func (s *Service) upsertPlatformNAS(ctx context.Context, tx pgx.Tx, secret string) error {
-	if strings.TrimSpace(secret) == "" {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
 		return fmt.Errorf("%w: radius secret empty", ErrInvalidInput)
+	}
+	// A second company's enroll must not replace the secret the public path still uses.
+	if secret != strings.TrimSpace(s.radiusSecret) {
+		return fmt.Errorf("%w: catch-all secret must be the platform RADIUS secret", ErrInvalidInput)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM nas WHERE nasname = $1 OR shortname = $2`, platformNASName, platformNASShort); err != nil {
 		return err
@@ -2799,6 +2808,67 @@ func (s *Service) upsertPlatformNAS(ctx context.Context, tx pgx.Tx, secret strin
 		INSERT INTO nas (nasname, shortname, type, secret, description)
 		VALUES ($1, $2, 'other', $3, 'platform CGNAT catch-all (NAS-Identifier isolates tenants)')
 	`, platformNASName, platformNASShort, secret)
+	return err
+}
+
+// writePlatformCatchAll updates 0.0.0.0/0 only when the platform secret is configured.
+// An empty platform secret leaves the row alone so an org secret cannot replace it.
+func (s *Service) writePlatformCatchAll(ctx context.Context, tx pgx.Tx) error {
+	if strings.TrimSpace(s.radiusSecret) == "" {
+		return nil
+	}
+	return s.upsertPlatformNAS(ctx, tx, s.radiusSecret)
+}
+
+// nasHost is host(wg_allowed_ip): the address without a mask. Postgres host()
+// of an IPv4 inet is this string. The catch-all is never a tier-A nasname.
+func nasHost(allowed string) (string, error) {
+	allowed = strings.TrimSpace(allowed)
+	if allowed == "" || allowed == platformNASName {
+		return "", fmt.Errorf("%w: tier A nasname must be a host address", ErrInvalidInput)
+	}
+	ipPart := allowed
+	if slash := strings.IndexByte(allowed, '/'); slash >= 0 {
+		ipPart = allowed[:slash]
+	}
+	ip := net.ParseIP(ipPart)
+	if ip == nil || ip.To4() == nil {
+		return "", fmt.Errorf("%w: tier A nasname must be an IPv4 host", ErrInvalidInput)
+	}
+	host := ip.To4().String()
+	if host == "0.0.0.0" {
+		return "", fmt.Errorf("%w: tier A nasname must be a host address", ErrInvalidInput)
+	}
+	return host, nil
+}
+
+// upsertTierANAS inserts the tunnel client row for one router.
+// It does not delete nasname 0.0.0.0/0 and does not change that row's secret.
+func (s *Service) upsertTierANAS(ctx context.Context, tx pgx.Tx, orgID, routerID uuid.UUID, wgAllowedIP, nasIdentifier, orgSecret string) error {
+	short := strings.TrimSpace(nasIdentifier)
+	secret := strings.TrimSpace(orgSecret)
+	if !tierANASShortRe.MatchString(short) {
+		return fmt.Errorf("%w: tier A shortname must be syn- plus 11 hex", ErrInvalidInput)
+	}
+	if secret == "" || orgID == uuid.Nil || routerID == uuid.Nil {
+		return fmt.Errorf("%w: tier A NAS incomplete", ErrInvalidInput)
+	}
+	host, err := nasHost(wgAllowedIP)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM nas
+		 WHERE nasname IS DISTINCT FROM '0.0.0.0/0'
+		   AND shortname IS DISTINCT FROM 'syntropy-cgnat'
+		   AND (shortname = $1 OR nasname = $2 OR router_id = $3)
+	`, short, host, routerID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO nas (nasname, shortname, type, secret, description, org_id, router_id)
+		VALUES ($1, $2, 'other', $3, 'tier A tunnel client', $4, $5)
+	`, host, short, secret, orgID, routerID)
 	return err
 }
 
