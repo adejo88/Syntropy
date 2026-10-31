@@ -1525,6 +1525,7 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID, byUser uuid
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	s.cleanupDeletedRouter(ctx, orgID, routerID)
 	// Recorded after the delete succeeded; the router row is gone, so the
 	// audit metadata is the only surviving record of what was removed.
 	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
@@ -3037,4 +3038,42 @@ func subnetBase24(cidr string) string {
 		return parts[0] + "." + parts[1] + "." + parts[2]
 	}
 	return "10.66.0"
+}
+
+// deleteRouterNASSQL removes the router's tier-A RADIUS client. nas.router_id
+// has no FK, so without this a deleted router left a live client (and its org
+// secret) for its old tunnel IP. The CGNAT catch-all is never touched.
+const deleteRouterNASSQL = `
+		DELETE FROM nas
+		 WHERE router_id = $1 AND org_id = $2
+		   AND nasname IS DISTINCT FROM '0.0.0.0/0'
+		   AND shortname IS DISTINCT FROM 'syntropy-cgnat'`
+
+// cleanupDeletedRouter drops state that outlives the routers row: the SQL
+// NAS client and the hub WireGuard peer. Best-effort; failures are logged.
+func (s *Service) cleanupDeletedRouter(ctx context.Context, orgID, routerID uuid.UUID) {
+	if _, err := s.pool.Exec(ctx, deleteRouterNASSQL, routerID, orgID); err != nil {
+		slog.Warn("router delete: nas cleanup", "router_id", routerID, "error", err, "component", "fleet")
+	}
+	hub := s.hub
+	if hub == nil || !hub.Enabled() {
+		return
+	}
+	go func(rid string) {
+		pctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		peers, err := hub.ListStorePeers(pctx)
+		if err != nil {
+			slog.Warn("router delete: hub peer list", "error", err, "component", "fleet")
+			return
+		}
+		for _, peer := range peers {
+			if peer.RouterID != rid {
+				continue
+			}
+			if err := hub.RemovePeer(pctx, peer.PublicKey); err != nil {
+				slog.Warn("router delete: hub peer remove", "error", err, "component", "fleet")
+			}
+		}
+	}(routerID.String())
 }
