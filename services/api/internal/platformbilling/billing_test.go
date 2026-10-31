@@ -47,6 +47,7 @@ func TestPlatformBilling(t *testing.T) {
 	orgEnroll := insertOrg(t, ctx, pool, "Org Enroll")
 	orgMissing := insertOrg(t, ctx, pool, "Org Missing")
 	orgBackfill := insertOrg(t, ctx, pool, "Org Backfill")
+	orgKeep := insertOrg(t, ctx, pool, "Org Operator Keep")
 
 	exec(t, ctx, pool, `DELETE FROM org_subscriptions WHERE org_id = $1`, orgBackfill)
 	if _, err := platformbilling.Backfill(ctx, pool); err != nil {
@@ -224,6 +225,33 @@ func TestPlatformBilling(t *testing.T) {
 	}
 	if renewStatus != "active" || !cancel {
 		t.Fatalf("not_renew %s cancel=%v", renewStatus, cancel)
+	}
+
+	opFail := []byte(`{"event":"invoice.payment_failed","id":"evt_op_fail","data":{"amount":2500000,"reference":"ref_op_fail","metadata":{"org_id":"` + orgKeep.String() + `"}}}`)
+	opOff := []byte(`{"event":"subscription.disable","id":"evt_op_off","data":{"subscription_code":"SUB_op","customer":{"customer_code":"CUS_op"},"metadata":{"org_id":"` + orgKeep.String() + `"}}}`)
+	if code, _ := postHook(h, opFail, paystack.SignHMAC(hmacSecret, opFail)); code != http.StatusOK {
+		t.Fatal("operator payment_failed")
+	}
+	if code, _ := postHook(h, opOff, paystack.SignHMAC(hmacSecret, opOff)); code != http.StatusOK {
+		t.Fatal("operator disable")
+	}
+	var keepStatus, keepSource string
+	var keepCancel bool
+	var keepCustomer, keepSub *string
+	if err := pool.QueryRow(ctx, `
+		SELECT status, billing_source, cancel_at_period_end, paystack_customer_code, paystack_subscription_code
+		FROM org_subscriptions WHERE org_id = $1
+	`, orgKeep).Scan(&keepStatus, &keepSource, &keepCancel, &keepCustomer, &keepSub); err != nil {
+		t.Fatal(err)
+	}
+	if keepStatus != "active" || keepSource != "operator" || keepCancel || keepCustomer != nil || keepSub != nil {
+		t.Fatalf("operator webhook changed row status=%s source=%s cancel=%v", keepStatus, keepSource, keepCancel)
+	}
+	if mustCount(t, ctx, pool, `SELECT count(*) FROM platform_invoices WHERE org_id = $1`, orgKeep) != 0 {
+		t.Fatal("operator webhook wrote an invoice")
+	}
+	if mustCount(t, ctx, pool, `SELECT count(*) FROM platform_webhook_events WHERE org_id = $1`, orgKeep) != 2 {
+		t.Fatal("operator webhook was not recorded")
 	}
 
 	other := []byte(`{"event":"transfer.success","id":"evt_other"}`)

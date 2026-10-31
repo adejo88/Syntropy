@@ -165,6 +165,15 @@ BEGIN
         RETURN 'recorded';
     END IF;
 
+    -- Operator companies are not on the platform Paystack account. The event
+    -- is already stored; do not move status, plan, codes, or period fields.
+    IF EXISTS (
+        SELECT 1 FROM org_subscriptions s
+        WHERE s.org_id = v_org AND s.billing_source = 'operator'
+    ) THEN
+        RETURN 'recorded';
+    END IF;
+
     SELECT pl.id, pl.amount_kobo INTO v_plan_id, v_plan_amount
     FROM org_subscriptions s
     JOIN platform_plans pl ON pl.id = s.plan_id
