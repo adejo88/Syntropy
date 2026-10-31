@@ -290,8 +290,8 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 	// Auth" on the RADIUS client - enable it (and server-side
 	// require_message_authenticator=yes) once no pre-7.15 device remains.
 	b.WriteString(":do { /radius remove [find comment~\"syntropy\"] } on-error={}\n")
-	fmt.Fprintf(&b, "/radius add service=hotspot,ppp address=$%s secret=$%s authentication-port=$%s accounting-port=$%s timeout=3s comment=syntropy-radius\n",
-		seedVarRadHost, seedVarRadSecret, seedVarRadAuth, seedVarRadAcct)
+	fmt.Fprintf(&b, "/radius add service=hotspot,ppp address=$%s secret=$%s authentication-port=$%s accounting-port=$%s timeout=3s src-address=$%s comment=syntropy-radius\n",
+		seedVarRadHost, seedVarRadSecret, seedVarRadAuth, seedVarRadAcct, seedVarTunnelIP)
 	fmt.Fprintf(&b, "/radius add service=login address=$%s secret=$%s timeout=1s comment=syntropy-coa-source\n",
 		seedVarHubCoa, seedVarRadSecret)
 	b.WriteString("/radius incoming set accept=yes port=3799\n\n")

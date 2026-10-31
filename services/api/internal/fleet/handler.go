@@ -153,6 +153,11 @@ func (h *Handler) EdgeEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := h.svc.EnrollEdge(r.Context(), in)
+	if errors.Is(err, ErrBootstrapFrozen) {
+		// Do not build enrollResponseData. The token stays unconsumed.
+		httpx.WriteError(w, http.StatusConflict, "BOOTSTRAP_FROZEN", "Bootstrap is frozen for this router")
+		return
+	}
 	if err != nil {
 		// Include the machine-readable reason so the seed script and operator
 		// can see exactly which check failed.
@@ -231,8 +236,8 @@ func (h *Handler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
 		return
 	}
-	// Default RadiusOverWG=false (KD-HLD-14 hybrid AAA). Opt in via ?radius_over_wg=1 or body.
-	opts := BootstrapOptions{Mode: BootstrapModeFull, RadiusOverWG: false}
+	// RadiusOverWG defaults true in the render when the router has a tunnel address.
+	opts := BootstrapOptions{Mode: BootstrapModeFull}
 	// Query overrides
 	if m := r.URL.Query().Get("mode"); m != "" {
 		opts.Mode = BootstrapMode(m)
@@ -1105,6 +1110,8 @@ func writeFleetErr(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, ErrBootstrapFrozen):
+		httpx.WriteError(w, http.StatusConflict, "BOOTSTRAP_FROZEN", "Bootstrap is frozen for this router")
 	case errors.Is(err, ErrForbidden):
 		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
 	case errors.Is(err, ErrNotFound):

@@ -240,7 +240,7 @@
 
 :put "SYNTROPY: [7/9] Configuring FreeRADIUS client & incoming CoA"
 :do { /radius remove [find comment~"syntropy"] } on-error={}
-/radius add service=hotspot,ppp address=$synRadiusHost secret=$synRadiusSecret authentication-port=$synRadiusAuthPort accounting-port=$synRadiusAcctPort timeout=3s comment=syntropy-radius
+/radius add service=hotspot,ppp address=$synRadiusHost secret=$synRadiusSecret authentication-port=$synRadiusAuthPort accounting-port=$synRadiusAcctPort timeout=3s src-address=$synTunnelIP comment=syntropy-radius
 /radius add service=login address=$synHubCoaIP secret=$synRadiusSecret timeout=1s comment=syntropy-coa-source
 /radius incoming set accept=yes port=3799
 

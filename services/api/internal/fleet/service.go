@@ -31,7 +31,19 @@ var (
 	ErrConflict     = errors.New("conflict")
 	ErrForbidden    = errors.New("forbidden")
 	ErrInvalidInput = errors.New("invalid input")
+	// ErrBootstrapFrozen is the live router still on the platform secret.
+	// PR 16 is the only change that removes this check.
+	ErrBootstrapFrozen = errors.New("bootstrap frozen")
 )
+
+// liveBootstrapFrozenRouter is NAS syn-bbccb1b3ad5 (WireGuard 10.0.0.2).
+// Bootstrap, token issue, and enroll refuse it so a re-export cannot replace
+// the script that router already has.
+const liveBootstrapFrozenRouter = "bbccb1b3-ad51-463b-a6bc-3fec691eb21b"
+
+func bootstrapFrozen(routerID uuid.UUID) bool {
+	return routerID.String() == liveBootstrapFrozenRouter
+}
 
 var portalSlugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$`)
 
@@ -143,6 +155,16 @@ func (s *Service) WithWGHubAddress(addr string) *Service {
 func (s *Service) WithSyslogEnabled(enabled bool) *Service {
 	s.syslogEnabled = enabled
 	return s
+}
+
+// orgRADIUSSecret is the secret a new script and a tier-A nas row store.
+// RouterOS caps a /radius secret at 64 characters. It is never the platform secret.
+func orgRADIUSSecret(plain []byte) string {
+	secret := base64.RawURLEncoding.EncodeToString(plain)
+	if len(secret) > 64 {
+		secret = secret[:64]
+	}
+	return secret
 }
 
 // hubWGAddress is the hub's tunnel IP — the subnet base plus ".1", the host
@@ -1713,8 +1735,7 @@ type BootstrapOptions struct {
 	Mode   BootstrapMode
 	Rotate bool // force new WG keys + re-show secrets
 	// RadiusOverWG binds RADIUS Auth/Acct src-address to the WG tunnel IP.
-	// Default false (KD-HLD-14: public Auth/Acct; CoA still over WG).
-	// Opt in only when FreeRADIUS is private to the mgmt tunnel.
+	// applyTierARadius turns it on when the peer address exists.
 	RadiusOverWG bool
 	// Optional Phase-A complete-site-kit params
 	WANInterface    string
@@ -1753,6 +1774,9 @@ type RadiusOnce struct {
 
 // Bootstrap generates keys, materializes NAS, returns .rsc (secrets once unless rotate).
 func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUID, role auth.Role, opts BootstrapOptions) (BootstrapResult, error) {
+	if bootstrapFrozen(routerID) {
+		return BootstrapResult{}, ErrBootstrapFrozen
+	}
 	if !auth.CanWriteOrg(role) {
 		return BootstrapResult{}, ErrForbidden
 	}
@@ -1805,13 +1829,8 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	if err != nil {
 		return BootstrapResult{}, err
 	}
-	radiusSecret := strings.TrimSpace(s.radiusSecret)
-	if !ShouldUsePlatformRADIUS(radiusSecret) {
-		radiusSecret = base64.RawURLEncoding.EncodeToString(secretBytes)
-		if len(radiusSecret) > 64 {
-			radiusSecret = radiusSecret[:64]
-		}
-	}
+	// ShouldUsePlatformRADIUS is not a tier. A new script gets the org secret.
+	radiusSecret := orgRADIUSSecret(secretBytes)
 
 	// Stage-2 inventory required unless lab fallback enabled
 	var (
@@ -1949,17 +1968,19 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		if err != nil {
 			return BootstrapResult{}, err
 		}
-		// One platform catch-all client. FreeRADIUS matches source IP (RFC 2865);
-		// many CGNAT orgs cannot each own 0.0.0.0/0. Isolation is NAS-Identifier
-		// on radcheck (written at provision). The catch-all secret stays the
-		// platform secret; an org secret never replaces it.
-		if err := s.writePlatformCatchAll(ctx, tx); err != nil {
-			return BootstrapResult{}, err
-		}
 	} else {
 		_, _ = tx.Exec(ctx, `
 			UPDATE routers SET bootstrap_mode = $2, updated_at = NOW() WHERE id = $1
 		`, routerID, string(opts.Mode))
+	}
+
+	// Catch-all stays on s.radiusSecret. The tier-A row stores the org secret
+	// and does not delete 0.0.0.0/0. Both commit before the script is returned.
+	if err := s.writePlatformCatchAll(ctx, tx); err != nil {
+		return BootstrapResult{}, err
+	}
+	if err := s.upsertTierANAS(ctx, tx, orgID, routerID, allowedIP, r.NasIdentifier, radiusSecret); err != nil {
+		return BootstrapResult{}, err
 	}
 
 	_, _ = tx.Exec(ctx, `
@@ -2183,17 +2204,15 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		return BootstrapResult{}, err
 	}
 	params := BootstrapParams{
-		NasIdentifier:    r.NasIdentifier,
-		PortalSlug:       r.PortalSlug,
-		RouterID:         r.ID.String(),
-		Mode:             opts.Mode,
-		RadiusHost:       radiusHostResolved,
-		RadiusSecret:     radiusSecret, // always inject org secret (re-exportable)
-		RadiusAuthPort:   authPort,
-		RadiusAcctPort:   acctPort,
-		RadiusSrcAddress: wgIP,
-		// KD-HLD-14 hybrid AAA: public Auth/Acct by default; CoA arrives on WG without src-address.
-		// Set opts.RadiusOverWG when FreeRADIUS is only reachable inside the tunnel.
+		NasIdentifier:       r.NasIdentifier,
+		PortalSlug:          r.PortalSlug,
+		RouterID:            r.ID.String(),
+		Mode:                opts.Mode,
+		RadiusHost:          radiusHostResolved,
+		RadiusSecret:        radiusSecret, // org secret, re-exportable; not the platform secret
+		RadiusAuthPort:      authPort,
+		RadiusAcctPort:      acctPort,
+		RadiusSrcAddress:    wgIP,
 		RadiusOverWG:        opts.RadiusOverWG,
 		WGPrivateKey:        privB64,
 		WGPublicKey:         pubB64,
@@ -2234,6 +2253,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	if includeSecrets {
 		params.AdminPass = adminPass
 	}
+	applyTierARadius(&params)
 	if err := ValidateBootstrapParams(params); err != nil {
 		return BootstrapResult{}, err
 	}
@@ -2247,7 +2267,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		PersistentKeepalive: 25,
 	}
 	radOnce := RadiusOnce{
-		Server:        radiusHost,
+		Server:        params.RadiusHost,
 		AuthPort:      authPort,
 		AcctPort:      acctPort,
 		NasIdentifier: r.NasIdentifier,
@@ -2264,7 +2284,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		fmt.Sprintf("Script assumes %s is WAN; change WAN interface in Details if your uplink differs.", wan),
 		"Phase A leaves the hotspot bridge without ports until Phase B (or complete site kit). Hotspot needs LAN/WLAN members.",
 		"Verify WireGuard last-handshake under Admin → Sites (refreshes every few seconds from the hub).",
-		fmt.Sprintf("RADIUS Auth/Acct → %s:%d/%d (UDP). CoA still arrives only on WireGuard.", radiusHost, authPort, acctPort),
+		fmt.Sprintf("RADIUS Auth/Acct → %s:%d/%d (UDP). CoA still arrives only on WireGuard.", params.RadiusHost, authPort, acctPort),
 		"Router private key ≠ hub private key (correct). Router peers the hub public key; hub peers the router public key.",
 	}
 	if hubPeerErr != nil {
@@ -2277,16 +2297,17 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		warnings = append(warnings, "CRITICAL: SYNTROPY_RADIUS_HOST is missing or invalid — set a resolvable FQDN or IP.")
 	}
 	// ROS 7.24 rejects hostnames in /radius add (device-verified 2026-10-04).
-	if radiusHost != "" && radiusHostResolved != radiusHost {
+	// Tier A already replaced that host with the hub tunnel address.
+	if !params.RadiusOverWG && radiusHost != "" && radiusHostResolved != radiusHost {
 		warnings = append(warnings, fmt.Sprintf("RADIUS host %s was resolved to %s for the router script (RouterOS needs an IP in /radius add). Keep %s pointing at that address, or export with an IP directly.", radiusHost, radiusHostResolved, radiusHost))
 	}
-	if radiusHost != "" && radiusHostResolved == radiusHost && net.ParseIP(radiusHost) == nil {
+	if !params.RadiusOverWG && radiusHost != "" && radiusHostResolved == radiusHost && net.ParseIP(radiusHost) == nil {
 		warnings = append(warnings, "CRITICAL: RADIUS host '"+radiusHost+"' could not be resolved to an IP — the router will REJECT the RADIUS client line (RouterOS 7.24 accepts only IPs there) and AAA will not come up. Set SYNTROPY_RADIUS_HOST to a router-reachable IP and regenerate.")
 	}
 	if portalHost == "" || portalHost == "localhost" {
 		warnings = append(warnings, "Portal base is localhost or empty — set SYNTROPY_PUBLIC_PORTAL_BASE to a public FQDN so the walled garden can open Gate for unauthenticated clients.")
 	}
-	if opts.RadiusOverWG {
+	if params.RadiusOverWG {
 		warnings = append(warnings, "RadiusOverWG=true: RADIUS client src-address is the tunnel IP. FreeRADIUS must accept and route via WireGuard.")
 	}
 	if includeSecrets {

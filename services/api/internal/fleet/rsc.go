@@ -36,10 +36,9 @@ type BootstrapParams struct {
 	RadiusSecret     string
 	RadiusAuthPort   int    // default 1812
 	RadiusAcctPort   int    // default 1813
-	RadiusSrcAddress string // WG client IP without mask; used only when RadiusOverWG
+	RadiusSrcAddress string // WG client IP without mask; emitted when RadiusOverWG
 	// RadiusOverWG binds RADIUS client src-address to the tunnel IP.
-	// Default false (KD-HLD-14 hybrid AAA: public Auth/Acct, CoA over WG).
-	// Set true only when FreeRADIUS is reachable strictly via the WG mgmt plane.
+	// applyTierARadius sets it when the peer address exists.
 	RadiusOverWG   bool
 	WGPrivateKey   string
 	WGPublicKey    string
@@ -203,8 +202,38 @@ func ScriptSections(mode BootstrapMode) []string {
 	)
 }
 
+// applyTierARadius points a new render at the hub tunnel address.
+// RadiusOverWG defaults true when the peer address is set, so the hotspot
+// row carries src-address and both /radius rows use the hub address when it
+// is known. The caller supplies the org secret; this does not read a platform secret.
+func applyTierARadius(p *BootstrapParams) {
+	if p == nil {
+		return
+	}
+	peer := strings.TrimSpace(p.RadiusSrcAddress)
+	if peer == "" {
+		peer = strings.TrimSpace(p.WGAllowedIP)
+	}
+	if i := strings.IndexByte(peer, '/'); i >= 0 {
+		peer = peer[:i]
+	}
+	if peer == "" || net.ParseIP(peer) == nil {
+		return
+	}
+	p.RadiusSrcAddress = peer
+	p.RadiusOverWG = true
+	hub := strings.TrimSpace(p.WGHubAddress)
+	if i := strings.IndexByte(hub, '/'); i >= 0 {
+		hub = hub[:i]
+	}
+	if ip := net.ParseIP(hub); ip != nil && ip.To4() != nil {
+		p.RadiusHost = ip.To4().String()
+	}
+}
+
 // RenderRSC builds an idempotent RouterOS script for zero-touch import.
 func RenderRSC(p BootstrapParams) string {
+	applyTierARadius(&p)
 	ka := p.PersistentKeepalive
 	if ka == 0 {
 		ka = 25

@@ -120,6 +120,9 @@ func validateEnrollPubkey(s string) error {
 // that embeds it is always the latest artifact, which already revokes its
 // predecessors).
 func (s *Service) IssueEnrollToken(ctx context.Context, orgID, routerID uuid.UUID) (EnrollIssue, error) {
+	if bootstrapFrozen(routerID) {
+		return EnrollIssue{}, ErrBootstrapFrozen
+	}
 	if err := s.requireOrgActive(ctx, orgID); err != nil {
 		return EnrollIssue{}, err
 	}
@@ -171,7 +174,7 @@ type enrollNetContext struct {
 	radiusHost      string // resolved to an IP (RouterOS rejects hostnames)
 	radiusAuthPort  int
 	radiusAcctPort  int
-	radiusSecret    string
+	orgSecret       string // script and tier-A nas secret; never the platform secret
 	profileReady    bool
 }
 
@@ -199,13 +202,8 @@ func (s *Service) enrollNetContext(ctx context.Context, orgID uuid.UUID) (enroll
 	if err != nil {
 		return nc, err
 	}
-	nc.radiusSecret = strings.TrimSpace(s.radiusSecret)
-	if !ShouldUsePlatformRADIUS(nc.radiusSecret) {
-		nc.radiusSecret = base64.RawURLEncoding.EncodeToString(secretBytes)
-		if len(nc.radiusSecret) > 64 {
-			nc.radiusSecret = nc.radiusSecret[:64]
-		}
-	}
+	// ShouldUsePlatformRADIUS is not a tier. The script gets the org secret.
+	nc.orgSecret = orgRADIUSSecret(secretBytes)
 
 	var profHost, profWGKey, profRadius, profSubnet *string
 	var profWGPort, profAuth, profAcct *int
@@ -306,6 +304,11 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	`, hashEnrollToken(raw)).Scan(&tokenID, &routerID, &orgID, &nasID, &expiresAt, &consumedAt, &revokedAt)
 	if err != nil {
 		return "", s.reject(ctx, "unknown token", uuid.Nil, uuid.Nil)
+	}
+	// After the router id is known, before consumed_at and before any script body.
+	if bootstrapFrozen(routerID) {
+		slog.Warn("bootstrap frozen", "router_id", routerID, "component", "fleet")
+		return "", ErrBootstrapFrozen
 	}
 	ctx = auth.WithResolvedOrg(ctx, orgID)
 	if err := orgs.NewService(s.pool, nil).RequireActive(ctx, orgID); err != nil {
@@ -445,8 +448,11 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	`, routerID, orgID, strings.TrimSpace(req.PubKey), ipOnly, s.wgEndpoint); err != nil {
 		return "", err
 	}
-	// nc.radiusSecret may be the org secret. The catch-all must stay on the platform secret.
+	// Catch-all argument is s.radiusSecret only. The org secret is not passed in.
 	if err := s.writePlatformCatchAll(ctx, tx); err != nil {
+		return "", err
+	}
+	if err := s.upsertTierANAS(ctx, tx, orgID, routerID, ipOnly, nasID, nc.orgSecret); err != nil {
 		return "", err
 	}
 	auditlog.RecordBestEffort(ctx, tx, auditlog.Event{
@@ -473,6 +479,10 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 		slog.Error("enroll hub peer registration failed", "router_id", routerID, "error", err, "component", "fleet")
 	}
 
+	radiusHost := strings.TrimSpace(s.hubWGAddress())
+	if radiusHost == "" {
+		radiusHost = nc.radiusHost
+	}
 	resp := enrollResponseData{
 		TunnelIP:        ipOnly,
 		TunnelSubnet:    nc.mgmtSubnet,
@@ -480,10 +490,10 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 		HubEndpointPort: nc.hubEndpointPort,
 		HubPubKey:       nc.hubPubKey,
 		HubCoaIP:        nc.hubCoaIP,
-		RadiusHost:      nc.radiusHost,
+		RadiusHost:      radiusHost,
 		RadiusAuthPort:  nc.radiusAuthPort,
 		RadiusAcctPort:  nc.radiusAcctPort,
-		RadiusSecret:    nc.radiusSecret,
+		RadiusSecret:    nc.orgSecret,
 		EdgeUser:        edgeUser,
 		EdgePassword:    edgePass,
 		MacAuthPassword: macAuthPass,

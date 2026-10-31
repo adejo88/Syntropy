@@ -33,7 +33,9 @@ func NextPeerOctet(current int) (int, bool) {
 	return n, ValidPeerOctet(n)
 }
 
-// ShouldUsePlatformRADIUS is true when the platform packet secret is strong enough (RFC 2865 ≥ 16 octets).
+// ShouldUsePlatformRADIUS reports whether a platform secret meets the RFC 2865
+// 16-octet floor. It is not a NAS tier and must not choose the secret a new
+// script embeds.
 func ShouldUsePlatformRADIUS(secret string) bool {
 	return len(strings.TrimSpace(secret)) >= 16
 }

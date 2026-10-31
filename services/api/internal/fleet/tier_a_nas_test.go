@@ -141,7 +141,7 @@ func TestTierANASRowLeavesCatchAll(t *testing.T) {
 func TestSecondOrgEnrollKeepsCatchAllSecret(t *testing.T) {
 	pool := nasTestPool(t)
 	ctx := context.Background()
-	const platformSecret = "plat-fixture" // shorter than 16, so the script path would use the org secret
+	const platformSecret = "platform-secret-fixture" // 16+ chars; a new script must still use the org secret
 	orgA, orgB := uuid.New(), uuid.New()
 	routerA, routerB := uuid.New(), uuid.New()
 	for _, id := range []uuid.UUID{orgA, orgB} {
@@ -204,8 +204,14 @@ func TestSecondOrgEnrollKeepsCatchAllSecret(t *testing.T) {
 	if !strings.Contains(respA, "radius_secret="+encodedA) || !strings.Contains(respB, "radius_secret="+encodedB) {
 		t.Fatal("enroll response secret selection changed")
 	}
-	if strings.Contains(respA, "radius_secret="+platformSecret) || strings.Contains(respB, "radius_secret="+platformSecret) {
-		t.Fatal("short platform secret must not replace the org secret in the enroll response")
+	if !strings.Contains(respA, "radius_host=10.0.0.1") || !strings.Contains(respB, "radius_host=10.0.0.1") {
+		t.Fatal("enroll radius host must be the hub tunnel address")
+	}
+	if strings.Contains(respA, platformSecret) || strings.Contains(respB, platformSecret) {
+		t.Fatal("platform secret must not appear in the enroll response")
+	}
+	if !nasSecretIs(t, pool, peerA, encodedA) || !nasSecretIs(t, pool, peerB, encodedB) {
+		t.Fatal("tier A nas row is not the org secret")
 	}
 	if !nasSecretIs(t, pool, platformNASName, platformSecret) {
 		t.Fatal("second org enroll changed the catch-all secret")
