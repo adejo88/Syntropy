@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,8 +21,8 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
-	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"github.com/salanium/syntropy/services/api/internal/platformbilling"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
 
 // Enrollment onboarding (EN-13/14): a seed script carries a single-use,
@@ -178,6 +179,16 @@ type enrollNetContext struct {
 	profileReady    bool
 }
 
+// hubEndpointPort is the port of SYNTROPY_WG_HUB_ENDPOINT, or 51820 when the
+// endpoint has no usable port. A ready org network profile still overrides it.
+func hubEndpointPort(endpoint string) int {
+	port, err := strconv.Atoi(portOnly(strings.TrimSpace(endpoint), "51820"))
+	if err != nil || port <= 0 || port > 65535 {
+		return 51820
+	}
+	return port
+}
+
 func (s *Service) enrollNetContext(ctx context.Context, orgID uuid.UUID) (enrollNetContext, error) {
 	nc := enrollNetContext{
 		hubEndpointPort: 51820,
@@ -220,6 +231,7 @@ func (s *Service) enrollNetContext(ctx context.Context, orgID uuid.UUID) (enroll
 		profWGKey != nil && *profWGKey != "" && profRadius != nil && *profRadius != ""
 
 	nc.hubEndpointHost = hostOnly(s.wgEndpoint)
+	nc.hubEndpointPort = hubEndpointPort(s.wgEndpoint)
 	if profReady {
 		if profHost != nil && *profHost != "" {
 			port := 51820
