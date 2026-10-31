@@ -287,4 +287,75 @@ for needle in 'could not remove the upstream post-auth section' 'password transl
     || fail "docker-entrypoint.sh missing fail-loud guard: $needle"
 done
 
+# Stock accounting-on matches nasipaddress only. The active query becomes a
+# no-op. The disabled nasreload -query and the gigawords folds stay.
+# A file with no accounting-on section is left alone by that rewrite.
+cat > "$tmp/accton.conf" <<'EOF'
+accounting {
+	reference = "%{tolower:type.%{%{Acct-Status-Type}:-%{Request-Processing-Stage}}.query}"
+	type {
+		accounting-start {
+			query = "\
+				INSERT INTO ${....acct_table1} \
+					(AcctInputOctets, AcctOutputOctets) \
+				VALUES ( \
+					'%{%{Acct-Input-Gigawords}:-0}'::bigint << 32, \
+					'%{%{Acct-Output-Gigawords}:-0}'::bigint << 32)"
+		}
+		accounting-on {
+			query = "\
+				UPDATE ${....acct_table1} \
+				SET \
+					acctstoptime = NOW(), \
+					acctterminatecause = 'NAS-Reboot' \
+				WHERE acctstoptime IS NULL \
+				AND nasipaddress = '%{%{NAS-IPv6-Address}:-%{NAS-IP-Address}}'"
+			-query = "\
+				INSERT INTO ${....nasreload_table} \
+					(nasipaddress, reloadtime) \
+				VALUES ('%{NAS-IP-Address}', NOW())"
+		}
+		accounting-off {
+			query = "${..accounting-on.query}"
+		}
+	}
+}
+EOF
+"$PATCH" "$tmp/accton.conf"
+grep -q 'SELECT true WHERE false' "$tmp/accton.conf" \
+  || fail "accounting-on: active query must be SELECT true WHERE false"
+grep -c 'SELECT true WHERE false' "$tmp/accton.conf" | grep -qx 1 \
+  || fail "accounting-on: no-op query must appear once"
+grep -q "nasipaddress = '%{%{NAS-IPv6-Address}:-%{NAS-IP-Address}}'" "$tmp/accton.conf" \
+  && fail "accounting-on: stock nasipaddress match must be removed"
+grep -q 'INSERT INTO ${....nasreload_table}' "$tmp/accton.conf" \
+  || fail "accounting-on: disabled nasreload -query must survive"
+grep -q 'Acct-Input-Gigawords' "$tmp/accton.conf" \
+  || fail "accounting-on: gigawords fold must survive"
+grep -q 'Acct-Output-Gigawords' "$tmp/accton.conf" \
+  || fail "accounting-on: output gigawords fold must survive"
+grep -q 'accounting-start' "$tmp/accton.conf" \
+  || fail "accounting-on: start query must survive"
+grep -q 'query = "${..accounting-on.query}"' "$tmp/accton.conf" \
+  || fail "accounting-off must keep inheriting accounting-on.query"
+grep -q 'nasidentifier' "$tmp/accton.conf" \
+  && fail "accounting-on: must not add nasidentifier"
+cp "$tmp/accton.conf" "$tmp/accton.once"
+"$PATCH" "$tmp/accton.conf"
+grep -v '^[[:space:]]*$' "$tmp/accton.once" > "$tmp/accton.pass1"
+grep -v '^[[:space:]]*$' "$tmp/accton.conf" > "$tmp/accton.pass2"
+cmp -s "$tmp/accton.pass1" "$tmp/accton.pass2" \
+  || fail "accounting-on: second patch run changed queries.conf again"
+
+printf 'hello\n# no accounting section\n' > "$tmp/noacct.conf"
+"$PATCH" "$tmp/noacct.conf"
+grep -q 'SELECT true WHERE false' "$tmp/noacct.conf" \
+  && fail "accounting-on: absent section must not gain a no-op query"
+cp "$tmp/noacct.conf" "$tmp/noacct.once"
+"$PATCH" "$tmp/noacct.conf"
+grep -v '^[[:space:]]*$' "$tmp/noacct.once" > "$tmp/noacct.pass1"
+grep -v '^[[:space:]]*$' "$tmp/noacct.conf" > "$tmp/noacct.pass2"
+cmp -s "$tmp/noacct.pass1" "$tmp/noacct.pass2" \
+  || fail "accounting-on: second run changed a file that has no accounting-on section"
+
 echo "ok patch-sql-queries"

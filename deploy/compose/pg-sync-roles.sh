@@ -116,4 +116,48 @@ WHERE to_regclass('public.nas') IS NOT NULL
 SELECT format('GRANT SELECT (id, nasname, shortname, type, ports, server, community, description, org_id, router_id) ON TABLE public.nas TO %I, %I, %I', :'app_user', :'worker_user', :'radius_user')
 WHERE to_regclass('public.nas') IS NOT NULL
 \gexec
+-- GRANT EXECUTE ON ALL FUNCTIONS above would hand the worker syntropy_radius_client.
+-- Put the 000060 split back after that grant. Radius does not get the seen table.
+SELECT format('REVOKE ALL ON FUNCTION syntropy_site_authorize(text, text, inet) FROM %I, %I', :'worker_user', :'app_user')
+WHERE to_regprocedure('public.syntropy_site_authorize(text, text, inet)') IS NOT NULL
+\gexec
+SELECT format('REVOKE ALL ON FUNCTION syntropy_accounting_on_specific(inet) FROM %I, %I', :'worker_user', :'app_user')
+WHERE to_regprocedure('public.syntropy_accounting_on_specific(inet)') IS NOT NULL
+\gexec
+SELECT format('REVOKE ALL ON FUNCTION syntropy_accounting_on_legacy(text) FROM %I, %I', :'worker_user', :'app_user')
+WHERE to_regprocedure('public.syntropy_accounting_on_legacy(text)') IS NOT NULL
+\gexec
+SELECT format('REVOKE ALL ON FUNCTION syntropy_radius_client(inet) FROM %I, %I', :'worker_user', :'app_user')
+WHERE to_regprocedure('public.syntropy_radius_client(inet)') IS NOT NULL
+\gexec
+SELECT format('REVOKE ALL ON FUNCTION syntropy_note_client_seen(text, inet) FROM %I, %I', :'worker_user', :'app_user')
+WHERE to_regprocedure('public.syntropy_note_client_seen(text, inet)') IS NOT NULL
+\gexec
+SELECT format('REVOKE ALL ON FUNCTION syntropy_coa_secret(text) FROM %I', :'app_user')
+WHERE to_regprocedure('public.syntropy_coa_secret(text)') IS NOT NULL
+\gexec
+SELECT format('GRANT EXECUTE ON FUNCTION syntropy_coa_secret(text) TO %I', :'worker_user')
+WHERE to_regprocedure('public.syntropy_coa_secret(text)') IS NOT NULL
+\gexec
+SELECT format('REVOKE ALL ON FUNCTION syntropy_coa_secret(text) FROM %I', :'radius_user')
+WHERE to_regprocedure('public.syntropy_coa_secret(text)') IS NOT NULL
+\gexec
+SELECT format('GRANT EXECUTE ON FUNCTION syntropy_site_authorize(text, text, inet) TO %I', :'radius_user')
+WHERE to_regprocedure('public.syntropy_site_authorize(text, text, inet)') IS NOT NULL
+\gexec
+SELECT format('GRANT EXECUTE ON FUNCTION syntropy_accounting_on_specific(inet) TO %I', :'radius_user')
+WHERE to_regprocedure('public.syntropy_accounting_on_specific(inet)') IS NOT NULL
+\gexec
+SELECT format('GRANT EXECUTE ON FUNCTION syntropy_accounting_on_legacy(text) TO %I', :'radius_user')
+WHERE to_regprocedure('public.syntropy_accounting_on_legacy(text)') IS NOT NULL
+\gexec
+SELECT format('GRANT EXECUTE ON FUNCTION syntropy_radius_client(inet) TO %I', :'radius_user')
+WHERE to_regprocedure('public.syntropy_radius_client(inet)') IS NOT NULL
+\gexec
+SELECT format('GRANT EXECUTE ON FUNCTION syntropy_note_client_seen(text, inet) TO %I', :'radius_user')
+WHERE to_regprocedure('public.syntropy_note_client_seen(text, inet)') IS NOT NULL
+\gexec
+SELECT format('REVOKE ALL ON TABLE public.radius_client_seen FROM %I, %I, %I', :'app_user', :'worker_user', :'radius_user')
+WHERE to_regclass('public.radius_client_seen') IS NOT NULL
+\gexec
 EOSQL

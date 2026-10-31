@@ -255,9 +255,151 @@ for q in /etc/raddb/mods-config/sql/main/postgresql/queries.conf \
   fi
 done
 
+# SYNTROPY_SITE_AUTHZ is off | shadow | enforce. Unset is off: do not call the
+# function. Shadow logs and does not reject. Enforce is a later deploy; the
+# shipped policy has no reject statement. The marker is where enforce inserts one.
+POLICY="/etc/raddb/policy.d/syntropy-site-authz"
+SITE_AUTHZ="${SYNTROPY_SITE_AUTHZ:-off}"
+case "$SITE_AUTHZ" in
+  off|shadow|enforce) ;;
+  *)
+    echo "syntropy-radius: unknown SYNTROPY_SITE_AUTHZ, using off" >&2
+    SITE_AUTHZ=off
+    ;;
+esac
+printf '%s\n' "$SITE_AUTHZ" > /tmp/syntropy-site-authz
+echo "syntropy-radius: site authz ${SITE_AUTHZ}" >&2
+
+insert_site_authz_calls() {
+  need_auth=1
+  need_acct=1
+  need_post=1
+  if authorize_section | grep -Eq '^[[:space:]]*syntropy_site_authz[[:space:]]*(#.*)?$'; then
+    need_auth=0
+  fi
+  if sed -n '/^accounting[[:space:]]*{$/,/^}/p' "$DEFAULT_SITE" | grep -Eq '^[[:space:]]*syntropy_accounting_on[[:space:]]*(#.*)?$'; then
+    need_acct=0
+  fi
+  if sed -n '/^post-auth[[:space:]]*{$/,/^}/p' "$DEFAULT_SITE" | grep -Eq '^[[:space:]]*syntropy_note_client_seen[[:space:]]*(#.*)?$'; then
+    need_post=0
+  fi
+  tmp="$(mktemp)"
+  awk -v need_auth="$need_auth" -v need_acct="$need_acct" -v need_post="$need_post" '
+    BEGIN { sect = ""; did_auth = 0; did_acct = 0 }
+    /^authorize[[:space:]]*\{$/ { sect = "authorize"; print; next }
+    /^accounting[[:space:]]*\{$/ { sect = "accounting"; print; next }
+    /^post-auth[[:space:]]*\{$/ {
+      sect = "post-auth"
+      print
+      if (need_post == 1) print "\tsyntropy_note_client_seen"
+      next
+    }
+    sect != "" && /^}$/ { sect = ""; print; next }
+    sect == "authorize" && need_auth == 1 && did_auth == 0 && /^[[:space:]]*-sql[[:space:]]*(#.*)?$/ {
+      print
+      print "\tsyntropy_site_authz"
+      did_auth = 1
+      next
+    }
+    sect == "accounting" && need_acct == 1 && did_acct == 0 && /^[[:space:]]*-sql[[:space:]]*(#.*)?$/ {
+      print
+      print "\tsyntropy_accounting_on"
+      did_acct = 1
+      next
+    }
+    { print }
+  ' "$DEFAULT_SITE" > "$tmp"
+  write_in_place "$tmp" "$DEFAULT_SITE"
+}
+
+if [ "$SITE_AUTHZ" = "shadow" ] || [ "$SITE_AUTHZ" = "enforce" ]; then
+  if [ ! -f "$POLICY" ]; then
+    echo "FATAL: syntropy-radius missing ${POLICY}." >&2
+    exit 1
+  fi
+  if [ "$SITE_AUTHZ" = "enforce" ]; then
+    if ! grep -q 'syntropy-site-authz-action' "$POLICY"; then
+      echo "FATAL: syntropy-site-authz-action marker missing; refusing to enforce." >&2
+      exit 1
+    fi
+    if ! grep -Eq '^[[:space:]]*reject[[:space:]]*$' "$POLICY"; then
+      tmp="$(mktemp)"
+      awk '
+        { print }
+        index($0, "syntropy-site-authz-action") { print "\t\treject" }
+      ' "$POLICY" > "$tmp"
+      write_in_place "$tmp" "$POLICY"
+    fi
+  fi
+  insert_site_authz_calls
+  if ! authorize_section | grep -Eq '^[[:space:]]*syntropy_site_authz[[:space:]]*(#.*)?$'; then
+    echo "FATAL: undashed syntropy_site_authz missing from authorize. A dashed call does not count." >&2
+    exit 1
+  fi
+  if ! sed -n '/^accounting[[:space:]]*{$/,/^}/p' "$DEFAULT_SITE" | grep -Eq '^[[:space:]]*syntropy_accounting_on[[:space:]]*(#.*)?$'; then
+    echo "FATAL: syntropy_accounting_on missing from accounting." >&2
+    exit 1
+  fi
+  if ! sed -n '/^post-auth[[:space:]]*{$/,/^}/p' "$DEFAULT_SITE" | grep -Eq '^[[:space:]]*syntropy_note_client_seen[[:space:]]*(#.*)?$'; then
+    echo "FATAL: syntropy_note_client_seen missing from post-auth." >&2
+    exit 1
+  fi
+  # The call belongs at the top of post-auth, not inside Post-Auth-Type REJECT.
+  if ! awk '
+    /^post-auth[[:space:]]*\{$/ { in_post = 1; next }
+    in_post && /^[[:space:]]*Post-Auth-Type[[:space:]]+REJECT[[:space:]]*\{/ { exit 1 }
+    in_post && /^[[:space:]]*syntropy_note_client_seen[[:space:]]*(#.*)?$/ { found = 1; exit 0 }
+    in_post && /^}$/ { exit 1 }
+    END { if (!found) exit 1 }
+  ' "$DEFAULT_SITE"; then
+    echo "FATAL: syntropy_note_client_seen must run in post-auth before Post-Auth-Type REJECT." >&2
+    exit 1
+  fi
+fi
+
+if [ -n "$RADIUS_SECRET" ]; then
+  if ! grep -q 'shortname = syntropy-cgnat' "$CLIENTS_CONF"; then
+    echo "FATAL: client syntropy-cgnat missing from ${CLIENTS_CONF}." >&2
+    exit 1
+  fi
+  echo "syntropy-radius: client syntropy-cgnat loaded" >&2
+fi
+
 # Official 3.2 image user is freerad; /etc/raddb → /etc/freeradius.
+# freeradius -XC runs after the patches and the chown, before exec.
+# A missing virtual server fails the check. Do not print the success log.
 if [ "$(id -u)" = "0" ] && command -v gosu >/dev/null 2>&1 && id freerad >/dev/null 2>&1; then
   chown -R freerad:freerad /etc/freeradius
+  run_as_freerad() { gosu freerad "$@"; }
+else
+  run_as_freerad() { "$@"; }
+fi
+
+xc_log="$(mktemp)"
+set +e
+run_as_freerad freeradius -XC >"$xc_log" 2>&1
+xc_rc=$?
+set -e
+if [ "$xc_rc" -ne 0 ]; then
+  filtered="$(mktemp)"
+  cp "$xc_log" "$filtered"
+  if [ -n "$DB_PASS" ]; then
+    grep -F -v -e "$DB_PASS" "$filtered" > "${filtered}.next" || true
+    mv "${filtered}.next" "$filtered"
+  fi
+  if [ -n "$RADIUS_SECRET" ]; then
+    grep -F -v -e "$RADIUS_SECRET" "$filtered" > "${filtered}.next" || true
+    mv "${filtered}.next" "$filtered"
+  fi
+  grep -E -v -i 'password|secret' "$filtered" >&2 || true
+  rm -f "$filtered" "$xc_log"
+  echo "FATAL: freeradius -XC failed. Refusing to start." >&2
+  exit 1
+fi
+rm -f "$xc_log"
+echo "syntropy-radius: freeradius -XC ok" >&2
+
+if [ "$(id -u)" = "0" ] && command -v gosu >/dev/null 2>&1 && id freerad >/dev/null 2>&1; then
   exec gosu freerad "$@"
 fi
 exec "$@"
