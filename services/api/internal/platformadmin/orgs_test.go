@@ -1,0 +1,530 @@
+package platformadmin
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/platform/db"
+	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+	"github.com/salanium/syntropy/services/api/migrations"
+)
+
+func TestPlatformRouteGuards(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	tokens := auth.NewTokenService(secret, secret, time.Hour, 24*time.Hour)
+	h := &Handler{}
+	router := platformRouter(h, tokens)
+	orgID := uuid.New()
+	userID := uuid.New()
+
+	support, _, err := tokens.IssueSupportAccess(userID, orgID, "ops@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, _, err := tokens.IssueAccessFull(userID, orgID, auth.RoleOwner, "ops@example.com", "member", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plat, _, err := tokens.IssueAccessFull(userID, orgID, auth.RoleOwner, "ops@example.com", "member", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status := post(router, "/v1/platform/orgs/"+orgID.String()+"/suspend", support, `{"confirm_name":"x"}`)
+	if status != http.StatusForbidden {
+		t.Fatalf("support token suspend: %d, want 403", status)
+	}
+	status = post(router, "/v1/platform/orgs/"+orgID.String()+"/suspend", member, `{"confirm_name":"x"}`)
+	if status != http.StatusForbidden {
+		t.Fatalf("non-plat token suspend: %d, want 403", status)
+	}
+
+	live := protectedOrgID.String()
+	for _, path := range []string{"/suspend", "/delete", "/export"} {
+		rec := postRec(router, "/v1/platform/orgs/"+live+path, plat, `{"confirm_name":"live","confirm":"delete"}`)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "LIVE_ORG_PROTECTED") {
+			t.Fatalf("%s live org: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
+	adminPool, app := platformDB(t)
+	ctx := context.Background()
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	tokens := auth.NewTokenService(secret, secret, time.Hour, 24*time.Hour)
+	h := NewHandler(app, tokens)
+	router := platformRouter(h, tokens)
+
+	home := uuid.New()
+	fixture := uuid.New()
+	if home == protectedOrgID || fixture == protectedOrgID {
+		t.Fatal("fixture collided with the live organization")
+	}
+	adminID := uuid.New()
+	fixtureUser := uuid.New()
+	otherID := uuid.New()
+	noMember := uuid.New()
+	entID := uuid.New()
+	const (
+		password    = "fixture-password-1"
+		adminEmail  = "platform-admin@example.test"
+		fixtureMail = "fixture-member@example.test"
+		otherMail   = "other-member@example.test"
+		phone       = "08039990001"
+		nasSecret   = "nas-secret-not-for-export"
+	)
+	adminEmailAddr := adminEmail
+	_ = adminEmailAddr
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := adminPool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO organizations(id, name) VALUES ($1,'Platform Home'),($2,'Fixture Org')`, home, fixture)
+	exec(`UPDATE organizations SET radius_secret_ciphertext = '\xdeadbeef' WHERE id = $1`, fixture)
+	exec(`INSERT INTO users(id, email, password_hash, is_platform_admin) VALUES
+		($1,$2,$3,true),($4,$5,$3,false),($6,$7,$3,false),($8,'nomember@example.test',$3,false)`,
+		adminID, adminEmail, hash, fixtureUser, fixtureMail, otherID, otherMail, noMember)
+	exec(`INSERT INTO org_members(org_id, user_id, role, status, joined_at) VALUES
+		($1,$2,'owner','active',now()),($3,$4,'owner','active',now()),($1,$5,'viewer','active',now())`,
+		home, adminID, fixture, fixtureUser, otherID)
+	exec(`INSERT INTO customers(org_id, phone) VALUES ($1,$2)`, fixture, phone)
+	exec(`INSERT INTO nas(nasname, shortname, secret, org_id) VALUES ($1,$2,$3,$4)`,
+		"10.9.9."+fixture.String()[:3], "pr6-"+fixture.String()[:8], nasSecret, fixture)
+	exec(`INSERT INTO entitlements(id, org_id, source, package_snapshot, starts_at, expires_at, status)
+		VALUES ($1,$2,'admin','{}',now(),now()+interval '1 day','active')`, entID, fixture)
+	username := "e_" + entID.String()
+	exec(`INSERT INTO radcheck(username, attribute, op, value) VALUES ($1,'Cleartext-Password',':=','radius-still-there')`, username)
+
+	var hidden int
+	if err := app.QueryRow(ctx, `SELECT count(*) FROM platform_list_organizations()`).Scan(&hidden); err != nil || hidden != 0 {
+		t.Fatalf("directory without platform GUC: %d %v", hidden, err)
+	}
+
+	plat, _, err := tokens.IssueAccessFull(adminID, home, auth.RoleOwner, adminEmail, "member", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authSvc := auth.NewService(app, tokens)
+	if _, err := authSvc.Login(ctx, fixtureMail, password); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := getRec(router, "/v1/platform/orgs", plat)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Fixture Org") {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = getRec(router, "/v1/platform/orgs/"+fixture.String(), plat)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"active"`) {
+		t.Fatalf("get: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = postRec(router, "/v1/platform/orgs/"+fixture.String()+"/suspend", plat, `{"confirm_name":"wrong"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "ORG_NAME_MISMATCH") {
+		t.Fatalf("mismatch: %d %s", rec.Code, rec.Body.String())
+	}
+	if status := orgStatus(t, adminPool, fixture); status != "active" {
+		t.Fatalf("status after mismatch %s", status)
+	}
+
+	_, err = app.Exec(ctx, `SELECT syntropy_platform_set_org_status($1,'suspended',$2)`, fixture, adminID)
+	if err == nil {
+		t.Fatal("status definer ran without the platform GUC")
+	}
+	if status := orgStatus(t, adminPool, fixture); status != "active" {
+		t.Fatalf("status after ungated call %s", status)
+	}
+
+	rec = postRec(router, "/v1/platform/orgs/"+fixture.String()+"/suspend", plat, `{"confirm_name":"Fixture Org"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("suspend: %d %s", rec.Code, rec.Body.String())
+	}
+	if status := orgStatus(t, adminPool, fixture); status != "suspended" {
+		t.Fatalf("status %s", status)
+	}
+	if _, err := authSvc.Login(ctx, fixtureMail, password); !errors.Is(err, auth.ErrOrgNotActive) {
+		t.Fatalf("login after suspend: %v", err)
+	}
+	var radValue string
+	if err := adminPool.QueryRow(ctx, `SELECT value FROM radcheck WHERE username=$1 AND attribute='Cleartext-Password'`, username).Scan(&radValue); err != nil || radValue != "radius-still-there" {
+		t.Fatalf("radius row after suspend: %q %v", radValue, err)
+	}
+	var coa int
+	if err := adminPool.QueryRow(ctx, `
+		SELECT count(*) FROM outbox
+		WHERE org_id=$1 AND event_type='coa_disconnect' AND payload->>'entitlement_id'=$2
+	`, fixture, entID.String()).Scan(&coa); err != nil || coa != 1 {
+		t.Fatalf("coa rows %d %v", coa, err)
+	}
+	var action string
+	if err := adminPool.QueryRow(ctx, `
+		SELECT action FROM audit_logs WHERE org_id=$1 AND action='platform.org_suspend'
+	`, fixture).Scan(&action); err != nil {
+		t.Fatal(err)
+	}
+
+	rec = postRec(router, "/v1/platform/orgs/"+fixture.String()+"/support-session", plat, "")
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "refresh_token") {
+		t.Fatalf("support: %d %s", rec.Code, rec.Body.String())
+	}
+	var issued struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &issued); err != nil || issued.AccessToken == "" {
+		t.Fatal(err)
+	}
+	supportClaims, err := tokens.ParseAccess(issued.AccessToken)
+	if err != nil || supportClaims.Plat || !supportClaims.Sup || supportClaims.Role != auth.RoleViewer || supportClaims.OrgID != fixture {
+		t.Fatalf("issued support claims: %+v %v", supportClaims, err)
+	}
+	if issued.ExpiresIn < 800 || issued.ExpiresIn > 900 {
+		t.Fatalf("expires_in %d", issued.ExpiresIn)
+	}
+	if post(router, "/v1/platform/orgs/"+fixture.String()+"/suspend", issued.AccessToken, `{"confirm_name":"Fixture Org"}`) != http.StatusForbidden {
+		t.Fatal("support token was allowed to suspend")
+	}
+	if post(router, "/v1/platform/orgs/"+fixture.String()+"/support-session/end", plat, "") != http.StatusOK {
+		t.Fatal("end support")
+	}
+	if err := adminPool.QueryRow(ctx, `
+		SELECT action FROM audit_logs WHERE org_id=$1 AND action='platform.support_exit'
+	`, fixture).Scan(&action); err != nil {
+		t.Fatal(err)
+	}
+
+	rec = postRec(router, "/v1/platform/orgs/"+fixture.String()+"/export", plat, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export: %d %s", rec.Code, rec.Body.String())
+	}
+	var exported struct {
+		ExportID uuid.UUID `json:"export_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &exported); err != nil || exported.ExportID == uuid.Nil {
+		t.Fatalf("export id: %v %s", err, rec.Body.String())
+	}
+	if err := app.QueryRow(ctx, `SELECT count(*) FROM platform_org_exports`).Scan(&hidden); err != nil || hidden != 0 {
+		t.Fatalf("tenant saw export rows: %d %v", hidden, err)
+	}
+	var stored int
+	if err := adminPool.QueryRow(ctx, `SELECT count(*) FROM platform_org_exports WHERE id=$1`, exported.ExportID).Scan(&stored); err != nil || stored != 1 {
+		t.Fatalf("stored export %d %v", stored, err)
+	}
+
+	failReq := exportRequest(adminID, home, adminEmail, fixture, exported.ExportID)
+	h.DownloadExport(&failWriter{}, failReq)
+	if err := adminPool.QueryRow(ctx, `SELECT count(*) FROM platform_org_exports WHERE id=$1`, exported.ExportID).Scan(&stored); err != nil || stored != 1 {
+		t.Fatalf("failed write deleted the export: %d %v", stored, err)
+	}
+
+	rec = getRec(router, "/v1/platform/orgs/"+fixture.String()+"/exports/"+exported.ExportID.String(), plat)
+	if rec.Code != http.StatusOK || len(rec.Body.Bytes()) < 2 || rec.Body.Bytes()[0] != 0x1f || rec.Body.Bytes()[1] != 0x8b {
+		t.Fatalf("download: %d %d bytes", rec.Code, rec.Body.Len())
+	}
+	plain := gunzip(t, rec.Body.Bytes())
+	if !bytes.Contains(plain, []byte(phone)) || !bytes.Contains(plain, []byte("Fixture Org")) {
+		t.Fatal("export omitted the organization or customer phone")
+	}
+	if bytes.Contains(plain, []byte(nasSecret)) || bytes.Contains(plain, []byte("deadbeef")) || bytes.Contains(plain, []byte(password)) || bytes.Contains(plain, []byte(hash)) {
+		t.Fatal("export contained a secret or password hash")
+	}
+	if getRec(router, "/v1/platform/orgs/"+fixture.String()+"/exports/"+exported.ExportID.String(), plat).Code != http.StatusNotFound {
+		t.Fatal("second download was not 404")
+	}
+	if err := adminPool.QueryRow(ctx, `
+		SELECT action FROM audit_logs WHERE org_id=$1 AND action='platform.org_export_download'
+	`, fixture).Scan(&action); err != nil {
+		t.Fatal(err)
+	}
+
+	if post(router, "/v1/platform/orgs/"+fixture.String()+"/restore", plat, `{"confirm_name":"Fixture Org"}`) != http.StatusOK {
+		t.Fatal("restore")
+	}
+	if _, err := authSvc.Login(ctx, fixtureMail, password); err != nil {
+		t.Fatalf("login after restore: %v", err)
+	}
+
+	var usersBefore int
+	if err := adminPool.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&usersBefore); err != nil {
+		t.Fatal(err)
+	}
+	rec = postRec(router, "/v1/platform/admins", plat, `{"email":"missing@example.test"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing user: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = postRec(router, "/v1/platform/admins", plat, `{"email":"nomember@example.test"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "MEMBERSHIP_REQUIRED") {
+		t.Fatalf("no membership: %d %s", rec.Code, rec.Body.String())
+	}
+	var usersAfter int
+	if err := adminPool.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&usersAfter); err != nil || usersAfter != usersBefore {
+		t.Fatalf("grant created a user: %d -> %d %v", usersBefore, usersAfter, err)
+	}
+	var orgs int
+	if err := adminPool.QueryRow(ctx, `SELECT count(*) FROM organizations`).Scan(&orgs); err != nil || orgs != 2 {
+		t.Fatalf("org count %d", orgs)
+	}
+	rec = postRec(router, "/v1/platform/admins", plat, `{"email":"`+otherMail+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("grant: %d %s", rec.Code, rec.Body.String())
+	}
+	var flagged bool
+	if err := adminPool.QueryRow(ctx, `SELECT is_platform_admin FROM users WHERE id=$1`, otherID).Scan(&flagged); err != nil || !flagged {
+		t.Fatalf("flag %v %v", flagged, err)
+	}
+	if err := adminPool.QueryRow(ctx, `
+		SELECT action FROM audit_logs WHERE action='platform.admin_grant' AND entity_id=$1 AND org_id IS NULL
+	`, otherID).Scan(&action); err != nil {
+		t.Fatal(err)
+	}
+	if post(router, "/v1/platform/admins/"+otherID.String()+"/revoke", plat, "") != http.StatusOK {
+		t.Fatal("revoke")
+	}
+	if err := adminPool.QueryRow(ctx, `SELECT is_platform_admin FROM users WHERE id=$1`, otherID).Scan(&flagged); err != nil || flagged {
+		t.Fatalf("flag still set %v %v", flagged, err)
+	}
+	rec = postRec(router, "/v1/platform/admins/"+adminID.String()+"/revoke", plat, "")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "LAST_PLATFORM_ADMIN") {
+		t.Fatalf("last admin: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := adminPool.QueryRow(ctx, `SELECT is_platform_admin FROM users WHERE id=$1`, adminID).Scan(&flagged); err != nil || !flagged {
+		t.Fatalf("last flag cleared %v %v", flagged, err)
+	}
+
+	rec = postRec(router, "/v1/platform/orgs/"+fixture.String()+"/delete", plat, `{"confirm_name":"Fixture Org","confirm":"no"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("bad confirm: %d %s", rec.Code, rec.Body.String())
+	}
+	if post(router, "/v1/platform/orgs/"+fixture.String()+"/delete", plat, `{"confirm_name":"Fixture Org","confirm":"delete"}`) != http.StatusOK {
+		t.Fatal("delete")
+	}
+	if status := orgStatus(t, adminPool, fixture); status != "deleted" {
+		t.Fatalf("deleted status %s", status)
+	}
+	if _, err := authSvc.Login(ctx, fixtureMail, password); !errors.Is(err, auth.ErrOrgNotActive) {
+		t.Fatalf("login after delete: %v", err)
+	}
+
+	oldID := uuid.New()
+	exec(`INSERT INTO platform_org_exports(id, org_id, requested_by, payload, created_at)
+		VALUES ($1,$2,$3,'\x1f8b',$4)`, oldID, home, adminID, time.Now().Add(-25*time.Hour))
+	n, err := SweepExpiredExports(ctx, adminPool)
+	if err != nil || n < 1 {
+		t.Fatalf("sweep %d %v", n, err)
+	}
+	if err := adminPool.QueryRow(ctx, `SELECT count(*) FROM platform_org_exports WHERE id=$1`, oldID).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("old export remained %d %v", stored, err)
+	}
+}
+
+func platformRouter(h *Handler, tokens *auth.TokenService) http.Handler {
+	r := chi.NewRouter()
+	r.Route("/v1", func(r chi.Router) {
+		r.Use(middleware.Authenticate(tokens))
+		r.Use(middleware.RequireTyp("member"))
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.RequirePlatformAdmin())
+			r.Get("/platform/orgs", h.ListOrgs)
+			r.Get("/platform/orgs/{orgId}", h.GetOrg)
+			r.Post("/platform/orgs/{orgId}/suspend", h.Suspend)
+			r.Post("/platform/orgs/{orgId}/restore", h.Restore)
+			r.Post("/platform/orgs/{orgId}/delete", h.Delete)
+			r.Post("/platform/orgs/{orgId}/support-session", h.StartSupport)
+			r.Post("/platform/orgs/{orgId}/support-session/end", h.EndSupport)
+			r.Post("/platform/orgs/{orgId}/export", h.Export)
+			r.Get("/platform/orgs/{orgId}/exports/{exportId}", h.DownloadExport)
+			r.Post("/platform/admins", h.GrantAdmin)
+			r.Post("/platform/admins/{userId}/revoke", h.RevokeAdmin)
+		})
+	})
+	return r
+}
+
+func post(router http.Handler, path, token, body string) int {
+	return postRec(router, path, token, body).Code
+}
+
+func postRec(router http.Handler, path, token, body string) *httptest.ResponseRecorder {
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, reader)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func getRec(router http.Handler, path, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func orgStatus(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) string {
+	t.Helper()
+	if id == protectedOrgID {
+		t.Fatal("refusing to read a status check that could target the live organization update path")
+	}
+	var status string
+	if err := pool.QueryRow(context.Background(), `SELECT status FROM organizations WHERE id=$1 AND id <> $2`, id, protectedOrgID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
+func gunzip(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func exportRequest(userID, home uuid.UUID, email string, orgID, exportID uuid.UUID) *http.Request {
+	ctx := middleware.WithPlatformAdmin(middleware.WithPrincipal(context.Background(), &auth.Claims{
+		UserID: userID,
+		OrgID:  home,
+		Role:   auth.RoleOwner,
+		Typ:    "member",
+		Email:  email,
+		Plat:   true,
+	}))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("orgId", orgID.String())
+	rctx.URLParams.Add("exportId", exportID.String())
+	ctx = context.WithValue(ctx, chi.RouteCtxKey, rctx)
+	req := httptest.NewRequest(http.MethodGet, "/v1/platform/orgs/"+orgID.String()+"/exports/"+exportID.String(), nil)
+	return req.WithContext(ctx)
+}
+
+type failWriter struct {
+	h    http.Header
+	code int
+}
+
+func (f *failWriter) Header() http.Header {
+	if f.h == nil {
+		f.h = http.Header{}
+	}
+	return f.h
+}
+
+func (f *failWriter) WriteHeader(code int) { f.code = code }
+
+func (f *failWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func platformDB(t *testing.T) (admin *pgxpool.Pool, app *pgxpool.Pool) {
+	t.Helper()
+	dsn := platformAdminDSN(t)
+	ctx := context.Background()
+	parent, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(parent.Close)
+	name := "pr6" + strings.ReplaceAll(uuid.NewString(), "-", "") + "_test"
+	if !strings.HasSuffix(name, "_test") {
+		t.Fatal("child database name must end in _test")
+	}
+	if _, err := parent.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = parent.Exec(context.Background(), "DROP DATABASE "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
+	})
+	adminURL, err := url.Parse(dsn)
+	if err != nil || adminURL.Scheme == "" {
+		t.Fatal("requires a postgres URL for a disposable _test database")
+	}
+	adminURL.Path = "/" + name
+	admin, err = pgxpool.New(ctx, adminURL.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+	ensureRole(t, admin, "syntropy_app", `CREATE ROLE syntropy_app NOLOGIN`)
+	ensureRole(t, admin, "syntropy_migrate", `CREATE ROLE syntropy_migrate NOLOGIN`)
+	ensureRole(t, admin, "syntropy_worker", `CREATE ROLE syntropy_worker BYPASSRLS NOLOGIN`)
+	if err := db.RunMigrations(adminURL.String(), migrations.FS, "."); err != nil {
+		t.Fatal(err)
+	}
+	appURL := *adminURL
+	q := appURL.Query()
+	q.Set("options", "-c role=syntropy_app")
+	appURL.RawQuery = q.Encode()
+	app, err = db.Connect(ctx, appURL.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	var who string
+	if err := app.QueryRow(ctx, `SELECT current_user`).Scan(&who); err != nil || who != "syntropy_app" {
+		t.Fatalf("connection user %s %v", who, err)
+	}
+	return admin, app
+}
+
+func platformAdminDSN(t *testing.T) string {
+	t.Helper()
+	for _, key := range []string{"CUSTOMER_ACCOUNTS_TEST_DATABASE_URL", "FINANCE_TEST_DATABASE_URL"} {
+		dsn := os.Getenv(key)
+		if dsn == "" {
+			continue
+		}
+		cfg, err := pgxpool.ParseConfig(dsn)
+		if err != nil || !strings.HasSuffix(cfg.ConnConfig.Database, "_test") {
+			t.Fatal("requires a disposable database whose name ends in _test")
+		}
+		return dsn
+	}
+	t.Skip("CUSTOMER_ACCOUNTS_TEST_DATABASE_URL and FINANCE_TEST_DATABASE_URL are unset")
+	return ""
+}
+
+func ensureRole(t *testing.T, pool *pgxpool.Pool, name, create string) {
+	t.Helper()
+	var exists bool
+	if err := pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname=$1)`, name).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		if _, err := pool.Exec(context.Background(), create); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

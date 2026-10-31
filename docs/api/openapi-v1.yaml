@@ -290,6 +290,337 @@ paths:
         "409":
           description: Code was not in the unused state
 
+  /v1/platform/orgs:
+    get:
+      tags: [Platform]
+      operationId: listPlatformOrgs
+      summary: List organizations
+      description: Platform administrator only. Returns id, name, status, and created_at. No secrets.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Organization directory
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  organizations:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PlatformOrg"
+        "403":
+          description: Not a platform administrator, including a support token
+
+  /v1/platform/orgs/{orgId}:
+    get:
+      tags: [Platform]
+      operationId: getPlatformOrg
+      summary: Read one organization
+      description: Platform administrator only. Same fields as the directory. No secrets.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      responses:
+        "200":
+          description: Organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformOrg"
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+
+  /v1/platform/orgs/{orgId}/suspend:
+    post:
+      tags: [Platform]
+      operationId: suspendPlatformOrg
+      summary: Suspend an organization
+      description: |
+        Requires the organization name. Sets status to suspended through
+        syntropy_platform_set_org_status and audits platform.org_suspend.
+        Login fails closed. RADIUS is unchanged. The production organization
+        is refused. A support token is refused.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformOrgConfirm"
+      responses:
+        "200":
+          description: Organization suspended
+        "400":
+          description: Invalid body
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+        "409":
+          description: Name does not match, or the production organization is protected
+
+  /v1/platform/orgs/{orgId}/restore:
+    post:
+      tags: [Platform]
+      operationId: restorePlatformOrg
+      summary: Restore an organization
+      description: Requires the organization name. Sets status to active and audits platform.org_restore.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformOrgConfirm"
+      responses:
+        "200":
+          description: Organization restored
+        "400":
+          description: Invalid body
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+        "409":
+          description: Name does not match
+
+  /v1/platform/orgs/{orgId}/delete:
+    post:
+      tags: [Platform]
+      operationId: deletePlatformOrg
+      summary: Mark an organization deleted
+      description: |
+        Requires the organization name and confirm equal to delete.
+        Sets status to deleted. Does not drop rows. The production
+        organization is refused.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PlatformOrgConfirm"
+                - type: object
+                  required: [confirm]
+                  properties:
+                    confirm:
+                      type: string
+                      const: delete
+      responses:
+        "200":
+          description: Organization marked deleted
+        "400":
+          description: Invalid body
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+        "409":
+          description: Name or confirm does not match, or the production organization is protected
+
+  /v1/platform/orgs/{orgId}/export:
+    post:
+      tags: [Platform]
+      operationId: exportPlatformOrg
+      summary: Store an organization export
+      description: |
+        Writes a gzip of org-scoped rows into platform_org_exports.payload.
+        Returns export_id and not the gzip. Secret columns are omitted.
+        The production organization is refused. Audits platform.org_export.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      responses:
+        "200":
+          description: Export stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [export_id]
+                properties:
+                  export_id:
+                    type: string
+                    format: uuid
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+        "409":
+          description: Production organization is protected
+
+  /v1/platform/orgs/{orgId}/exports/{exportId}:
+    get:
+      tags: [Platform]
+      operationId: downloadPlatformOrgExport
+      summary: Download an organization export once
+      description: |
+        Streams the gzip. Audits platform.org_export_download and deletes
+        the row only after the body is fully written. A second GET is 404.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+        - name: exportId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Gzip payload
+          content:
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Export not found
+
+  /v1/platform/orgs/{orgId}/support-session:
+    post:
+      tags: [Platform]
+      operationId: startPlatformSupportSession
+      summary: Open a read-only support session
+      description: |
+        Returns an access token with role viewer, typ member, plat false,
+        and sup true. It expires in 15 minutes. No refresh token is issued.
+        The token cannot call platform routes.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      responses:
+        "200":
+          description: Support access token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, expires_in, token_type]
+                properties:
+                  access_token:
+                    type: string
+                  expires_in:
+                    type: integer
+                  token_type:
+                    type: string
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+
+  /v1/platform/orgs/{orgId}/support-session/end:
+    post:
+      tags: [Platform]
+      operationId: endPlatformSupportSession
+      summary: End a support session
+      description: |
+        Called with the original platform token, not the support token.
+        Audits platform.support_exit.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      responses:
+        "200":
+          description: Exit audited
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+
+  /v1/platform/admins:
+    post:
+      tags: [Platform]
+      operationId: grantPlatformAdmin
+      summary: Grant platform administrator
+      description: |
+        Sets is_platform_admin on an existing active user who already has
+        an active membership. Does not create a user or an organization.
+        Audits platform.admin_grant.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "200":
+          description: Flag set
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id:
+                    type: string
+                    format: uuid
+                  is_platform_admin:
+                    type: boolean
+        "400":
+          description: Email missing
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: User not found
+        "409":
+          description: User is not active, or has no active membership
+
+  /v1/platform/admins/{userId}/revoke:
+    post:
+      tags: [Platform]
+      operationId: revokePlatformAdmin
+      summary: Revoke platform administrator
+      description: |
+        Clears is_platform_admin. Refuses when no platform administrator
+        would remain. Does not create a user or an organization.
+        Audits platform.admin_revoke.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Flag cleared
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: User is not a platform administrator
+        "409":
+          description: Last platform administrator
+
   /healthz:
     get:
       tags: [System]
@@ -3313,10 +3644,17 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Member JWT claims: sub, org_id, role, typ=member, exp.
+        Member JWT claims: sub, org_id, role, typ=member, exp. plat is a platform administrator. sup is a 15-minute read-only support session (role=viewer, plat=false). A token never carries both plat and sup.
         Agent JWT claims: sub=agent_id, org_id, typ=agent, exp.
 
   parameters:
+    PlatformOrgId:
+      name: orgId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     IdempotencyKeyRequired:
       name: Idempotency-Key
       in: header
@@ -3508,6 +3846,27 @@ components:
               message: Database not ready
 
   schemas:
+    PlatformOrg:
+      type: object
+      required: [id, name, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended, deleted]
+        created_at:
+          type: string
+          format: date-time
+    PlatformOrgConfirm:
+      type: object
+      required: [confirm_name]
+      properties:
+        confirm_name:
+          type: string
     ErrorEnvelope:
       type: object
       required: [error]

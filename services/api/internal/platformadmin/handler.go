@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
@@ -21,13 +22,17 @@ type setupFunc func(ctx context.Context, rawToken, password string) error
 // Handler serves platform-admin routes.
 type Handler struct {
 	setup setupFunc
+	svc   *Service
 }
 
 // NewHandler constructs the handler against the real service.
-func NewHandler(pool *pgxpool.Pool) *Handler {
-	return &Handler{setup: func(ctx context.Context, rawToken, password string) error {
-		return CompleteSetup(ctx, pool, rawToken, password)
-	}}
+func NewHandler(pool *pgxpool.Pool, tokens *auth.TokenService) *Handler {
+	return &Handler{
+		setup: func(ctx context.Context, rawToken, password string) error {
+			return CompleteSetup(ctx, pool, rawToken, password)
+		},
+		svc: NewService(pool, tokens),
+	}
 }
 
 // CompleteSetup handles POST /v1/platform/admin/setup (public, one-time token).

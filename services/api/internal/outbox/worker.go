@@ -21,6 +21,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/grace"
 	"github.com/salanium/syntropy/services/api/internal/metrics"
 	"github.com/salanium/syntropy/services/api/internal/payments"
+	"github.com/salanium/syntropy/services/api/internal/platformadmin"
 	"github.com/salanium/syntropy/services/api/internal/privacy"
 	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
@@ -171,6 +172,11 @@ func (r *Runner) Run(ctx context.Context) {
 					slog.Error("stale acct sweep", "error", err, "component", "worker")
 				} else if n > 0 {
 					slog.Info("stale acct sweep", "closed", n, "component", "worker")
+				}
+				if n, err := platformadmin.SweepExpiredExports(ctx, r.pool); err != nil {
+					slog.Error("platform export sweep", "error", err, "component", "worker")
+				} else if n > 0 {
+					slog.Info("platform export sweep", "deleted", n, "component", "worker")
 				}
 				r.lastSweep = time.Now()
 			}

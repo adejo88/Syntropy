@@ -21,8 +21,14 @@ type Claims struct {
 	// Plat marks a platform admin — an operator of the deployment itself,
 	// not a member role inside a tenant. Absent/false on every other token.
 	Plat bool `json:"plat,omitempty"`
+	// Sup marks a read-only support session. It is never set with Plat.
+	// Absent on older tokens, which are not support sessions.
+	Sup bool `json:"sup,omitempty"`
 	jwt.RegisteredClaims
 }
+
+// SupportAccessTTL is the lifetime of a support session. There is no refresh.
+const SupportAccessTTL = 15 * time.Minute
 
 // TokenService issues and parses member JWTs.
 type TokenService struct {
@@ -76,6 +82,7 @@ func (s *TokenService) IssueAccessTyped(userID, orgID uuid.UUID, role Role, emai
 }
 
 // IssueAccessFull creates a signed JWT with explicit typ and platform flag.
+// Support is not set here. A token never carries both plat and sup.
 func (s *TokenService) IssueAccessFull(userID, orgID uuid.UUID, role Role, email, typ string, plat bool) (string, time.Time, error) {
 	if typ == "" {
 		typ = "member"
@@ -88,6 +95,7 @@ func (s *TokenService) IssueAccessFull(userID, orgID uuid.UUID, role Role, email
 		Typ:    typ,
 		Email:  email,
 		Plat:   plat && typ == "member",
+		Sup:    false,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    s.issuer,
 			Subject:   userID.String(),
@@ -96,6 +104,49 @@ func (s *TokenService) IssueAccessFull(userID, orgID uuid.UUID, role Role, email
 			IssuedAt:  jwt.NewNumericDate(time.Now().UTC()),
 			ID:        uuid.NewString(),
 		},
+	}
+	return s.signAccess(claims)
+}
+
+// IssueSupportAccess mints a 15-minute viewer token for one organization.
+// plat is false, sup is true, and no refresh token is issued.
+func (s *TokenService) IssueSupportAccess(userID, orgID uuid.UUID, email string) (string, time.Time, error) {
+	if userID == uuid.Nil || orgID == uuid.Nil {
+		return "", time.Time{}, fmt.Errorf("support token requires user and org")
+	}
+	exp := time.Now().UTC().Add(SupportAccessTTL)
+	claims := Claims{
+		UserID: userID,
+		OrgID:  orgID,
+		Role:   SupportSessionRole(),
+		Typ:    "member",
+		Email:  email,
+		Plat:   false,
+		Sup:    true,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    s.issuer,
+			Subject:   userID.String(),
+			Audience:  jwt.ClaimStrings{s.audience},
+			ExpiresAt: jwt.NewNumericDate(exp),
+			IssuedAt:  jwt.NewNumericDate(time.Now().UTC()),
+			ID:        uuid.NewString(),
+		},
+	}
+	return s.signAccess(claims)
+}
+
+func (s *TokenService) signAccess(claims Claims) (string, time.Time, error) {
+	if claims.Plat && claims.Sup {
+		return "", time.Time{}, fmt.Errorf("plat and sup cannot both be set")
+	}
+	if claims.Sup {
+		claims.Plat = false
+		claims.Role = SupportSessionRole()
+		claims.Typ = "member"
+	}
+	exp := time.Time{}
+	if claims.ExpiresAt != nil {
+		exp = claims.ExpiresAt.Time
 	}
 	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := t.SignedString(s.accessSecret)
@@ -129,6 +180,12 @@ func (s *TokenService) ParseAccess(raw string) (*Claims, error) {
 	}
 	if claims.Typ != "member" && claims.Typ != "agent" {
 		return nil, fmt.Errorf("wrong token type")
+	}
+	if claims.Plat && claims.Sup {
+		return nil, fmt.Errorf("invalid token")
+	}
+	if claims.Sup && (claims.Role != RoleViewer || claims.Typ != "member") {
+		return nil, fmt.Errorf("invalid token")
 	}
 	return claims, nil
 }

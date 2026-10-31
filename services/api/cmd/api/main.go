@@ -159,7 +159,7 @@ func main() {
 	}
 	activationSvc := activation.NewService(pool, actHasher, onboardSvc)
 	activationH := activation.NewHandler(activationSvc)
-	platformAdminH := platformadmin.NewHandler(pool)
+	platformAdminH := platformadmin.NewHandler(pool, tokenSvc)
 	credSvc := credentials.NewService(pool, kmsProvider, cfg.PublicAPIBase)
 	hubClient := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
 	fleetSvc := fleet.NewService(pool, kmsProvider, hubClient, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).
@@ -585,7 +585,7 @@ func main() {
 		})
 
 		// Platform routes still accept plat. Not mounted with ForbidPlat.
-		// There is no support-session route yet.
+		// The platform GUC is set only when the path is /v1/platform/*.
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Authenticate(tokenSvc))
 			r.Use(middleware.RequireTyp("member"))
@@ -593,6 +593,18 @@ func main() {
 			r.Post("/activation/codes", activationH.Mint)
 			r.Get("/activation/codes", activationH.List)
 			r.Post("/activation/codes/{codeId}/void", activationH.Void)
+
+			r.Get("/platform/orgs", platformAdminH.ListOrgs)
+			r.Get("/platform/orgs/{orgId}", platformAdminH.GetOrg)
+			r.Post("/platform/orgs/{orgId}/suspend", platformAdminH.Suspend)
+			r.Post("/platform/orgs/{orgId}/restore", platformAdminH.Restore)
+			r.Post("/platform/orgs/{orgId}/delete", platformAdminH.Delete)
+			r.Post("/platform/orgs/{orgId}/support-session", platformAdminH.StartSupport)
+			r.Post("/platform/orgs/{orgId}/support-session/end", platformAdminH.EndSupport)
+			r.Post("/platform/orgs/{orgId}/export", platformAdminH.Export)
+			r.Get("/platform/orgs/{orgId}/exports/{exportId}", platformAdminH.DownloadExport)
+			r.Post("/platform/admins", platformAdminH.GrantAdmin)
+			r.Post("/platform/admins/{userId}/revoke", platformAdminH.RevokeAdmin)
 		})
 	})
 

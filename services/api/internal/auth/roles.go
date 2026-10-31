@@ -25,6 +25,11 @@ func CanWriteOrg(r Role) bool {
 	return r == RoleOwner || r == RoleAdmin
 }
 
+// SupportSessionRole is the only role on a platform support token.
+// It is viewer, so CanWriteOrg, CanManageMembers, and CanManageCredentials
+// stay false. Support is not a membership and not a platform administrator.
+func SupportSessionRole() Role { return RoleViewer }
+
 // ParseInviteRole accepts only assignable member roles (not owner, not manager).
 func ParseInviteRole(raw string) (Role, bool) {
 	switch Role(raw) {
