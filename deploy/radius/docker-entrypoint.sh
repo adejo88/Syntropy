@@ -363,7 +363,39 @@ if [ -n "$RADIUS_SECRET" ]; then
     exit 1
   fi
   echo "syntropy-radius: client syntropy-cgnat loaded" >&2
+  if ! grep -q 'client dynamic_tunnel' "$CLIENTS_CONF"; then
+    echo "FATAL: client dynamic_tunnel missing from ${CLIENTS_CONF}." >&2
+    exit 1
+  fi
+  # 10.0.0.0/24 beside the static catch-all is the rollout. A dynamic
+  # 0.0.0.0/0 never runs while syntropy-cgnat exists, so refuse that pair.
+  if ! awk '
+    /^client[[:space:]]/ { in_c = 1; ip = 0; dyn = 0; next }
+    in_c && /^}/ {
+      if (ip && dyn) bad = 1
+      in_c = 0
+      next
+    }
+    in_c && /ipaddr[[:space:]]*=[[:space:]]*0\.0\.0\.0\/0/ { ip = 1 }
+    in_c && /dynamic_clients[[:space:]]*=/ { dyn = 1 }
+    END { exit bad ? 1 : 0 }
+  ' "$CLIENTS_CONF"; then
+    echo "FATAL: a dynamic 0.0.0.0/0 client cannot sit beside syntropy-cgnat." >&2
+    exit 1
+  fi
 fi
+
+for dyn in /etc/raddb/sites-available/dynamic_clients /etc/raddb/sites-enabled/dynamic_clients; do
+  if [ ! -e "$dyn" ]; then
+    echo "FATAL: missing virtual server ${dyn}." >&2
+    exit 1
+  fi
+  if grep -q 'testing123' "$dyn"; then
+    echo "FATAL: ${dyn} contains testing123." >&2
+    exit 1
+  fi
+done
+echo "syntropy-radius: dynamic_clients virtual server enabled" >&2
 
 # Official 3.2 image user is freerad; /etc/raddb → /etc/freeradius.
 # freeradius -XC runs after the patches and the chown, before exec.

@@ -96,7 +96,7 @@ if ! run_radius shadow "$fr"; then
   exit 1
 fi
 docker logs "$fr" > "$tmp/ok.log" 2>&1 || true
-for needle in "freeradius -XC ok" "client syntropy-cgnat loaded" "site authz shadow"; do
+for needle in "freeradius -XC ok" "client syntropy-cgnat loaded" "site authz shadow" "dynamic_clients virtual server enabled"; do
   if ! grep -q "$needle" "$tmp/ok.log"; then
     filter_logs "$tmp/ok.log" "$tmp/ok.filtered"
     cat "$tmp/ok.filtered" >&2
@@ -109,6 +109,7 @@ rm -f "$tmp/ok.log"
 echo "freeradius -XC ok"
 echo "client syntropy-cgnat loaded"
 echo "site authz shadow"
+echo "dynamic_clients virtual server enabled"
 
 if ! run_radius enforce "$enf"; then
   fail_logs "$enf"

@@ -139,6 +139,7 @@ jobs:
           sh deploy/radius/patch-sql-queries.test.sh
           sh deploy/radius/site-authz.test.sh
           sh deploy/radius/clients.conf.test.sh
+          sh deploy/openship/tunnel-radius.test.sh
       - name: freeradius -XC
         env:
           SYNTROPY_REQUIRE_RADIUS_XC: "1"
