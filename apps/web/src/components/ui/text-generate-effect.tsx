@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
+import { useEnterTransition } from "@/lib/use-mounted";
 
 type TextGenerateEffectProps = {
   words: string;
@@ -16,12 +16,8 @@ export function TextGenerateEffect({
   filter = true,
   duration = 0.05,
 }: TextGenerateEffectProps) {
-  const [mounted, setMounted] = useState(false);
+  const mounted = useEnterTransition();
   const wordsArray = words.split(" ");
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   return (
     <span className={cn("inline-block", className)}>

@@ -145,10 +145,11 @@ export default function PortalVoucherPage() {
     }
   }, [search, buyHref, router]);
 
-  const loadCatalog = useCallback(async () => {
-    if (!slug) return;
-    try {
-      const data = await fetchPackages(slug);
+  const loadCatalog = useCallback(() => {
+    if (!slug) return Promise.resolve();
+    // Promise chain (not try/catch) so no state update can run synchronously
+    // inside the effect that triggers the load.
+    return fetchPackages(slug).then((data) => {
       if (data.router_slug && data.router_slug !== slug) {
         const q = search.toString();
         router.replace(
@@ -174,10 +175,10 @@ export default function PortalVoucherPage() {
           router.replace(buyHref);
         }
       }
-    } catch {
+    }, () => {
       setSite("");
       setBranding(null);
-    }
+    });
   }, [slug, forcedVoucher, qrCode, search, buyHref, router]);
 
   useEffect(() => {

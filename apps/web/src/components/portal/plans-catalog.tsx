@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import {
   ChevronDown,
@@ -54,6 +54,17 @@ export type PlansCatalogProps = {
   onSelectVoucherTab?: () => void;
 };
 
+const noopSubscribe = () => () => {};
+
+function readSavedPhone(): string {
+  try {
+    const saved = localStorage.getItem(PHONE_STORAGE_KEY);
+    return saved && saved.length === 11 ? saved : "";
+  } catch {
+    return ""; /* private mode */
+  }
+}
+
 export function PlansCatalog({
   slug,
   items,
@@ -73,30 +84,21 @@ export function PlansCatalog({
 
   const [selected, setSelected] = useState<PortalPackage | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [phone, setPhone] = useState("");
+  // null = not edited yet; fall back to the number saved on this device
+  // (read as an external store so SSR renders "" without an effect).
+  const [phoneInput, setPhone] = useState<string | null>(null);
+  const savedPhone = useSyncExternalStore(noopSubscribe, readSavedPhone, () => "");
+  const phone = phoneInput ?? savedPhone;
   const [phoneTouched, setPhoneTouched] = useState(false);
   const [fulfillment, setFulfillment] = useState<"session" | "voucher">("session");
-  const [provider, setProvider] = useState("");
+  const [chosenProvider, setProvider] = useState("");
+  // Default to the first payment method until the user picks one.
+  const provider = chosenProvider || methods[0]?.provider || "";
   const [promoOpen, setPromoOpen] = useState(false);
   const [promoCode, setPromoCode] = useState("");
   const [buying, setBuying] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<string>("all");
-
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(PHONE_STORAGE_KEY);
-      if (saved && saved.length === 11) setPhone(saved);
-    } catch {
-      /* private mode */
-    }
-  }, []);
-
-  useEffect(() => {
-    if (methods.length > 0 && !provider) {
-      setProvider(methods[0].provider);
-    }
-  }, [methods, provider]);
 
   const groups = useMemo(() => groupPackages(items), [items]);
 
