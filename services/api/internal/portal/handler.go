@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/acctsync"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
@@ -21,6 +22,8 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"github.com/salanium/syntropy/services/api/internal/restore"
 )
 
@@ -101,6 +104,7 @@ func (h *Handler) ListPaymentMethods(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "lookup failed")
 		return
 	}
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), rt.OrgID))
 	enabled, err := h.creds.ListEnabledProvidersForOrg(r.Context(), rt.OrgID)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list methods failed")
@@ -151,7 +155,8 @@ func (h *Handler) ListPackages(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "lookup failed")
 		return
 	}
-	items, err := h.pkgs.ListActiveForOrg(r.Context(), rt.OrgID)
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), rt.OrgID))
+	items, err := h.pkgs.ListActiveForOrg(r.Context(), rt.OrgID, rt.SiteID)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "list packages failed")
 		return
@@ -209,6 +214,12 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
 		return
 	}
+	// 30 per hour per observed client IP. The per-org cap is applied inside
+	// CreateIntent after the slug resolves the organization.
+	if !ratelimit.AllowIntentIP(httpx.ClientIP(r)) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+		return
+	}
 	var req struct {
 		PackageID         string `json:"package_id"`
 		RouterSlug        string `json:"router_slug"`
@@ -247,6 +258,9 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 		if customeraccounts.WritePublicError(w, err) {
 			return
 		}
+		if platformbilling.WriteHTTP(w, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, payments.ErrNoPaystack), errors.Is(err, payments.ErrNoProvider):
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "PAY_NOT_CONFIGURED", "Selected payment method is not configured")
@@ -262,6 +276,8 @@ func (h *Handler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "PROMO_INVALID", "That promo code is not valid for this plan")
 		case errors.Is(err, payments.ErrInvalidInput) && strings.Contains(err.Error(), "minimum"):
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "PROMO_INVALID", "That promo code drops the price below the minimum")
+		case errors.Is(err, payments.ErrRateLimited):
+			httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
 		case errors.Is(err, payments.ErrInvalidInput), errors.Is(err, fleet.ErrNotFound), errors.Is(err, packages.ErrNotFound):
 			httpx.WriteError(w, http.StatusBadRequest, "PORTAL_INVALID_REQUEST", "invalid package, router, or provider")
 		default:

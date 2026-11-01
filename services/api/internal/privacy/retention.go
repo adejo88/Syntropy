@@ -14,6 +14,24 @@ import (
 
 const DefaultRetentionDays = 90
 
+// stoppedRadacctBatch is the LIMIT in deleteStoppedRadacctSQL. PostgreSQL
+// DELETE has no LIMIT, so the worker repeats the statement until a batch is
+// shorter than this. Do not raise the FreeRADIUS SQL pool to make the
+// deletes cheaper; the pool stays 24. If a run cannot keep up, shorten the
+// sweep interval.
+const stoppedRadacctBatch = 1000
+
+// deleteStoppedRadacctSQL removes stopped rows older than 90 days. Open rows
+// (acctstoptime IS NULL) stay. This statement does not touch radcheck.
+const deleteStoppedRadacctSQL = `
+DELETE FROM radacct
+WHERE ctid IN (
+    SELECT ctid FROM radacct
+    WHERE acctstoptime IS NOT NULL
+      AND acctstoptime < now() - interval '90 days'
+    LIMIT 1000
+)`
+
 // evidenceKeyMac is the audit_evidence_keys purpose for MAC pseudonymisation.
 const evidenceKeyMac = "mac"
 
@@ -61,6 +79,27 @@ func SweepExpiredIdentifiers(ctx context.Context, pool *pgxpool.Pool, retentionD
 		return n, err
 	}
 	return n + tag.RowsAffected(), nil
+}
+
+// DeleteStoppedRadacct deletes stopped radacct rows older than 90 days, in
+// batches of 1000, until a batch is short. An open row has no stop time and
+// is not deleted. radcheck is not modified.
+func DeleteStoppedRadacct(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		tag, err := pool.Exec(ctx, deleteStoppedRadacctSQL)
+		if err != nil {
+			return total, err
+		}
+		n := tag.RowsAffected()
+		total += n
+		if n < stoppedRadacctBatch {
+			return total, nil
+		}
+	}
 }
 
 // EnsureEvidenceKey returns the hex key for a pseudonymisation purpose,

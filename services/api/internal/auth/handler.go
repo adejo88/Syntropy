@@ -2,7 +2,9 @@ package auth
 
 import (
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
@@ -52,14 +54,17 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "email and password are required")
 		return
 	}
-	pair, err := h.svc.Login(r.Context(), req.Email, req.Password)
+	// plat only when this login comes from the platform origin.
+	allowPlat := AdminOriginRequest(r)
+	pair, err := h.svc.Login(r.Context(), req.Email, req.Password, allowPlat)
 	if err != nil {
 		switch {
-		case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrUserDisabled), errors.Is(err, ErrMemberInactive):
+		case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrUserDisabled), errors.Is(err, ErrMemberInactive), errors.Is(err, ErrOrgNotActive):
 			// Failed logins are written outside any transaction and before
 			// the response, so the evidence survives even though nothing
 			// else happened (PCI DSS 10.2.1.4). No org is attributable on
-			// a failed login — the row is platform-scope.
+			// a failed login — the row is platform-scope. ORG_NOT_ACTIVE
+			// stays in the audit reason and is not the client code.
 			h.svc.RecordAudit(r.Context(), auditlog.Event{
 				Action:   "auth.login",
 				Outcome:  auditlog.OutcomeFailure,
@@ -74,19 +79,14 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	orgID := pair.Member.OrgID
 	userID := pair.Member.UserID
-	h.svc.RecordAudit(r.Context(), auditlog.Event{
+	h.svc.RecordAudit(WithResolvedOrg(r.Context(), orgID), auditlog.Event{
 		OrgID:       &orgID,
 		ActorUserID: &userID,
 		Action:      "auth.login",
 		Metadata:    map[string]any{"email": req.Email},
 	})
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"access_token":  pair.AccessToken,
-		"token_type":    "Bearer",
-		"expires_in":    pair.ExpiresIn,
-		"refresh_token": pair.RefreshToken,
-		"member":        pair.Member,
-	})
+	// Admin-origin login omits refresh_token. The cookie is the credential.
+	h.writeTokens(w, r, pair, allowPlat)
 }
 
 // loginFailReason maps a login sentinel to its audit reason code.
@@ -96,6 +96,8 @@ func loginFailReason(err error) string {
 		return "AUTH_USER_DISABLED"
 	case errors.Is(err, ErrMemberInactive):
 		return "AUTH_MEMBER_INACTIVE"
+	case errors.Is(err, ErrOrgNotActive):
+		return "ORG_NOT_ACTIVE"
 	default:
 		return "AUTH_INVALID_CREDENTIALS"
 	}
@@ -108,19 +110,48 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req refreshRequest
-	if err := httpx.DecodeJSON(r, &req); err != nil || req.RefreshToken == "" {
+	if err := decodeOptionalJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "refresh_token is required")
 		return
 	}
-	pair, err := h.svc.Refresh(r.Context(), req.RefreshToken)
+	// A JSON refresh_token wins over the cookie and does not need the header.
+	// plat stays false on that path so it cannot be replayed as the platform role.
+	raw := strings.TrimSpace(req.RefreshToken)
+	fromBody := raw != ""
+	if !fromBody {
+		c, err := r.Cookie(RefreshCookieName)
+		if err != nil || strings.TrimSpace(c.Value) == "" {
+			httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "refresh_token is required")
+			return
+		}
+		if strings.TrimSpace(r.Header.Get(ClientHeader)) == "" {
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Platform client header required")
+			return
+		}
+		// A non-admin Origin cannot store the replacement. Rotating now would
+		// drop the new refresh token and hand the caller an access token.
+		if !WantsRefreshCookie(r) {
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Cookie refresh is not available for this origin")
+			return
+		}
+		raw = c.Value
+	}
+	allowPlat := !fromBody && AdminOriginRequest(r)
+	pair, err := h.svc.Refresh(r.Context(), raw, allowPlat)
 	if err != nil {
-		if errors.Is(err, ErrInvalidRefresh) {
+		if errors.Is(err, ErrInvalidRefresh) || errors.Is(err, ErrOrgNotActive) {
 			// A rejected refresh token is replay or theft evidence; never
-			// log the token itself, only the rejection.
+			// log the token itself, only the rejection. A non-active org
+			// uses the same client response. ORG_NOT_ACTIVE is the audit
+			// reason only.
+			reason := "AUTH_INVALID_REFRESH"
+			if errors.Is(err, ErrOrgNotActive) {
+				reason = "ORG_NOT_ACTIVE"
+			}
 			h.svc.RecordAudit(r.Context(), auditlog.Event{
 				Action:   "auth.refresh",
 				Outcome:  auditlog.OutcomeFailure,
-				Reason:   "AUTH_INVALID_REFRESH",
+				Reason:   reason,
 				Metadata: map[string]any{},
 			})
 			httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Invalid refresh token")
@@ -129,27 +160,36 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Refresh failed")
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"access_token":  pair.AccessToken,
-		"token_type":    "Bearer",
-		"expires_in":    pair.ExpiresIn,
-		"refresh_token": pair.RefreshToken,
-		"member":        pair.Member,
-	})
+	// Cookie refresh omits refresh_token. JSON refresh still returns it.
+	h.writeTokens(w, r, pair, !fromBody)
 }
 
-// Logout handles POST /v1/auth/logout.
+// Logout handles POST /v1/auth/logout. Bearer is optional. The cookie is
+// cleared on an allowed call even when no access token is presented.
+// Revoking the cookie requires the admin origin or X-Syntropy-Client.
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	var req logoutRequest
-	_ = httpx.DecodeJSON(r, &req) // body optional
-	if err := h.svc.Logout(r.Context(), req.RefreshToken); err != nil {
+	_ = decodeOptionalJSON(r, &req) // body optional
+	raw := strings.TrimSpace(req.RefreshToken)
+	fromBody := raw != ""
+	if !fromBody {
+		if c, err := r.Cookie(RefreshCookieName); err == nil {
+			raw = strings.TrimSpace(c.Value)
+		}
+		if raw != "" && !PlatformClientRequest(r) {
+			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Platform client header required")
+			return
+		}
+	}
+	if err := h.svc.Logout(r.Context(), raw); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Logout failed")
 		return
 	}
-	if req.RefreshToken != "" {
-		// Only a logout that actually revoked something is an event; an
-		// access-only logout changed no server state.
-		if c, ok := ClaimsFrom(r.Context()); ok {
+	ClearRefreshCookie(w)
+	if raw != "" {
+		// Audit only when the caller presented a Bearer token we can parse.
+		// A cookie-only logout still returns 204.
+		if c, ok := bearerClaims(r, h.svc.Tokens()); ok {
 			orgID, userID := c.OrgID, c.UserID
 			h.svc.RecordAudit(r.Context(), auditlog.Event{
 				OrgID:       &orgID,
@@ -159,4 +199,49 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// writeTokens sets syntropy_refresh for the admin origin, or when Origin is
+// absent and X-Syntropy-Client is set. It drops refresh_token when omitRefresh.
+func (h *Handler) writeTokens(w http.ResponseWriter, r *http.Request, pair TokenPair, omitRefresh bool) {
+	if WantsRefreshCookie(r) {
+		SetRefreshCookie(w, pair.RefreshToken, h.svc.Tokens().RefreshTTL())
+	}
+	body := map[string]any{
+		"access_token": pair.AccessToken,
+		"token_type":   "Bearer",
+		"expires_in":   pair.ExpiresIn,
+		"member":       pair.Member,
+	}
+	if !omitRefresh {
+		body["refresh_token"] = pair.RefreshToken
+	}
+	httpx.WriteJSON(w, http.StatusOK, body)
+}
+
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil {
+		return nil
+	}
+	err := httpx.DecodeJSON(r, dst)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+func bearerClaims(r *http.Request, tokens *TokenService) (*Claims, bool) {
+	header := r.Header.Get("Authorization")
+	if !strings.HasPrefix(header, "Bearer ") {
+		return nil, false
+	}
+	raw := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+	if raw == "" || tokens == nil {
+		return nil, false
+	}
+	claims, err := tokens.ParseAccess(raw)
+	if err != nil {
+		return nil, false
+	}
+	return claims, true
 }

@@ -19,7 +19,10 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
 	"github.com/salanium/syntropy/services/api/internal/grace"
+	"github.com/salanium/syntropy/services/api/internal/metrics"
 	"github.com/salanium/syntropy/services/api/internal/payments"
+	"github.com/salanium/syntropy/services/api/internal/platformadmin"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/privacy"
 	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
@@ -28,40 +31,44 @@ import (
 
 // Runner claims outbox events and runs periodic sweepers.
 type Runner struct {
-	pool           *pgxpool.Pool
-	provision      *radiuswriter.Provisioner
-	hub            *fleet.HubClient
-	fleet          *fleet.Service
-	comms          *comms.Service
-	grace          *grace.Service
-	pay            *payments.Service
-	radiusSecret   string
-	interval       time.Duration
-	acctEvery      time.Duration
-	sweepEvery     time.Duration
-	handshakeEvery time.Duration
-	reconcileEvery time.Duration
-	lastAcct       time.Time
-	lastSweep      time.Time
-	lastHandshake  time.Time
-	lastReconcile  time.Time
-	lastPrivacy    time.Time
-	privacyEvery   time.Duration
-	comp           *compensation.Service
-	compEvery      time.Duration
-	lastComp       time.Time
-	ghostEvery     time.Duration
-	lastGhost      time.Time
-	retention      *retention.Service
-	remindEvery    time.Duration
-	lastRemind     time.Time
-	renewEvery     time.Duration
-	lastRenew      time.Time
-	auditEvery     time.Duration
-	lastAudit      time.Time
-	archiveEvery   time.Duration
-	lastArchive    time.Time
-	lastFinance    time.Time
+	pool                *pgxpool.Pool
+	provision           *radiuswriter.Provisioner
+	hub                 *fleet.HubClient
+	fleet               *fleet.Service
+	comms               *comms.Service
+	grace               *grace.Service
+	pay                 *payments.Service
+	radiusSecret        string
+	interval            time.Duration
+	acctEvery           time.Duration
+	sweepEvery          time.Duration
+	handshakeEvery      time.Duration
+	reconcileEvery      time.Duration
+	lastAcct            time.Time
+	lastSweep           time.Time
+	lastHandshake       time.Time
+	lastReconcile       time.Time
+	lastPrivacy         time.Time
+	privacyEvery        time.Duration
+	zeroSince           time.Time
+	acctBase            float64
+	comp                *compensation.Service
+	compEvery           time.Duration
+	lastComp            time.Time
+	ghostEvery          time.Duration
+	lastGhost           time.Time
+	retention           *retention.Service
+	remindEvery         time.Duration
+	lastRemind          time.Time
+	renewEvery          time.Duration
+	lastRenew           time.Time
+	auditEvery          time.Duration
+	lastAudit           time.Time
+	archiveEvery        time.Duration
+	lastArchive         time.Time
+	lastFinance         time.Time
+	platformSweep       bool
+	platformPastDueDays int
 	// drainPerTick bounds how many outbox events are drained back-to-back
 	// within one ticker interval so bursts (e.g. a 200-event CoA sweep) do not
 	// sit at 30 events/min behind head-of-line blocking.
@@ -126,6 +133,17 @@ func (r *Runner) WithRadiusSecret(secret string) *Runner {
 	return r
 }
 
+// WithPlatformSweep runs the subscription sweep beside the minute finance loop.
+// Operator rows are skipped inside the sweep. Off unless the billing flag is on.
+func (r *Runner) WithPlatformSweep(pastDueDays int) *Runner {
+	r.platformSweep = true
+	if pastDueDays <= 0 {
+		pastDueDays = 7
+	}
+	r.platformPastDueDays = pastDueDays
+	return r
+}
+
 // Run loops until context cancel.
 func (r *Runner) Run(ctx context.Context) {
 	t := time.NewTicker(r.interval)
@@ -168,6 +186,11 @@ func (r *Runner) Run(ctx context.Context) {
 					slog.Error("stale acct sweep", "error", err, "component", "worker")
 				} else if n > 0 {
 					slog.Info("stale acct sweep", "closed", n, "component", "worker")
+				}
+				if n, err := platformadmin.SweepExpiredExports(ctx, r.pool); err != nil {
+					slog.Error("platform export sweep", "error", err, "component", "worker")
+				} else if n > 0 {
+					slog.Info("platform export sweep", "deleted", n, "component", "worker")
 				}
 				r.lastSweep = time.Now()
 			}
@@ -217,6 +240,13 @@ func (r *Runner) Run(ctx context.Context) {
 					}
 				}
 				r.lastFinance = time.Now()
+				if r.platformSweep {
+					if n, err := platformbilling.Sweep(ctx, r.pool, r.platformPastDueDays); err != nil {
+						slog.Error("platform subscription sweep", "error", err, "component", "worker")
+					} else if n > 0 {
+						slog.Info("platform subscription sweep", "updated", n, "component", "worker")
+					}
+				}
 			}
 
 			// Allowance re-injection: heartbeat loss credits each entitlement
@@ -256,6 +286,13 @@ func (r *Runner) Run(ctx context.Context) {
 				} else if n > 0 {
 					slog.Info("privacy retention", "cleared", n, "component", "worker")
 				}
+				// Same sweep as the MAC scrub. Deletes stopped rows only.
+				if n, err := privacy.DeleteStoppedRadacct(ctx, r.pool); err != nil {
+					slog.Error("radacct retention", "error", err, "component", "worker")
+				} else {
+					metrics.AddRadacctRowsDeleted(n)
+					r.noteRadacctRetention(ctx, n)
+				}
 				r.lastPrivacy = time.Now()
 			}
 			// Audit integrity (000047): verify the hash chain on a schedule —
@@ -274,6 +311,53 @@ func (r *Runner) Run(ctx context.Context) {
 				r.lastArchive = time.Now()
 			}
 		}
+	}
+}
+
+// radacctAlertWindow is how long a zero-delete streak may climb before the
+// retention job logs an alert. A worker restart clears the streak.
+const radacctAlertWindow = 7 * 24 * time.Hour
+
+// noteRadacctRetention logs radacct_rows_deleted for this run and the
+// planner's row estimate. If that estimate climbs for seven days while
+// every run deletes nothing, log an alert. Do not raise the SQL pool.
+func (r *Runner) noteRadacctRetention(ctx context.Context, deleted int64) {
+	var estimate float64
+	err := r.pool.QueryRow(ctx, `
+		SELECT COALESCE(c.reltuples, -1)::float8
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname = 'radacct' AND n.nspname = 'public'
+	`).Scan(&estimate)
+	if err != nil {
+		slog.Error("radacct retention estimate", "error", err, "component", "worker")
+		estimate = -1
+	}
+	slog.Info("radacct_rows_deleted",
+		"count", deleted,
+		"total", metrics.RadacctRowsDeleted.Load(),
+		"estimate", estimate,
+		"component", "worker",
+	)
+	// A delete, or no estimate, ends the streak. Zero deletes remember the
+	// estimate at the start of the streak. Flat samples do not reset it.
+	if deleted > 0 || estimate < 0 {
+		r.zeroSince = time.Time{}
+		return
+	}
+	now := time.Now()
+	if r.zeroSince.IsZero() {
+		r.zeroSince = now
+		r.acctBase = estimate
+		return
+	}
+	if estimate > r.acctBase && now.Sub(r.zeroSince) >= radacctAlertWindow {
+		slog.Error("radacct retention alert",
+			"alert", "radacct_rows_deleted zero for seven days while row estimate climbed",
+			"radacct_rows_deleted", deleted,
+			"radacct_rows_estimate", estimate,
+			"component", "worker",
+		)
 	}
 }
 
@@ -557,7 +641,7 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 	if acct != nil {
 		sess = *acct
 	}
-	secret := r.packetSecret(ctx)
+	secret := r.secretForNAS(ctx, target)
 	sessionOpen := false
 	if action != "upgrade" {
 		// Keep radcheck on time expiry so Expiration/Session-Timeout still
@@ -668,18 +752,33 @@ func sessionStillOpen(ctx context.Context, r *Runner, username string) bool {
 	return open > 0
 }
 
-func (r *Runner) packetSecret(ctx context.Context) string {
-	if r.radiusSecret != "" {
-		return r.radiusSecret
+// packetSecret is the platform env secret. syntropy_worker cannot read
+// nas.secret; the old SELECT fallback is gone. An empty env stays empty.
+func (r *Runner) packetSecret(_ context.Context) string {
+	return r.radiusSecret
+}
+
+// secretForNAS returns the org secret only after radius_client_seen shows this
+// peer used the secret on its nas row. Until that observation, CoA stays on
+// the platform secret. This process does not insert radius_client_seen.
+func (r *Runner) secretForNAS(ctx context.Context, nasname string) string {
+	platform := r.packetSecret(ctx)
+	if r.pool == nil {
+		return platform
 	}
-	var secret string
-	err := r.pool.QueryRow(ctx, `
-		SELECT secret FROM nas WHERE nasname = '0.0.0.0/0' ORDER BY id DESC LIMIT 1
-	`).Scan(&secret)
-	if err == nil && secret != "" {
-		return secret
+	host := strings.TrimSpace(nasname)
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		host = host[:i]
 	}
-	return ""
+	if host == "" || host == "0.0.0.0" {
+		return platform
+	}
+	var secret *string
+	err := r.pool.QueryRow(ctx, `SELECT syntropy_coa_secret($1)`, host).Scan(&secret)
+	if err != nil || secret == nil || *secret == "" {
+		return platform
+	}
+	return *secret
 }
 
 // sweepExpiredEntitlements hard-stops packages past expires_at (time exhaustion).

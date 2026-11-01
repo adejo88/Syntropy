@@ -137,6 +137,7 @@ func (h *Handler) completeRecovery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), org))
 	if len(in.Token) != 43 {
 		writeError(w, errCredentials)
 		return

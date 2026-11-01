@@ -18,6 +18,9 @@ var (
 	ErrUserDisabled       = errors.New("user disabled")
 	ErrMemberInactive     = errors.New("member inactive")
 	ErrInvalidRefresh     = errors.New("invalid refresh token")
+	// ErrOrgNotActive is organizations.status other than active. Callers keep
+	// today's client response; ORG_NOT_ACTIVE is the audit reason only.
+	ErrOrgNotActive = errors.New("organization not active")
 )
 
 // Service handles member authentication against Postgres.
@@ -48,8 +51,9 @@ type MemberInfo struct {
 	OrgID  uuid.UUID `json:"org_id"`
 	Role   Role      `json:"role"`
 	Email  string    `json:"email"`
-	// IsPlatformAdmin mirrors users.is_platform_admin so the web UI can show
-	// platform-only surfaces; the access JWT carries the same flag.
+	// IsPlatformAdmin matches the plat claim on this access token. It is true
+	// only when the token was minted for the admin origin. The users column
+	// can still be true on a syntropy.com.ng login; that login stays plat=false.
 	IsPlatformAdmin bool `json:"is_platform_admin"`
 }
 
@@ -72,11 +76,7 @@ type OrgMembership struct {
 // ListMemberships returns active org memberships for a user.
 func (s *Service) ListMemberships(ctx context.Context, userID uuid.UUID) ([]OrgMembership, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT om.org_id, o.name, om.role, om.status
-		FROM org_members om
-		JOIN organizations o ON o.id = om.org_id
-		WHERE om.user_id = $1 AND om.status = 'active' AND o.status = 'active'
-		ORDER BY o.name
+		SELECT org_id, org_name, role, status FROM syntropy_list_memberships($1)
 	`, userID)
 	if err != nil {
 		return nil, err
@@ -94,29 +94,37 @@ func (s *Service) ListMemberships(ctx context.Context, userID uuid.UUID) ([]OrgM
 }
 
 // IssueForMember issues access+refresh for a known membership (post-onboarding).
+// Onboarding is not the admin origin, so plat stays false.
 func (s *Service) IssueForMember(ctx context.Context, userID, orgID uuid.UUID, role Role, email string) (TokenPair, error) {
-	return s.issuePair(ctx, userID, orgID, role, email)
+	return s.issuePair(ctx, userID, orgID, role, email, false)
 }
 
 // SwitchOrg re-issues tokens scoped to another org the user belongs to.
+// The target organization must be active. A non-active org is ErrOrgNotActive,
+// not a new client code.
 func (s *Service) SwitchOrg(ctx context.Context, userID, targetOrgID uuid.UUID, email string) (TokenPair, error) {
 	var role Role
+	var orgStatus string
 	err := s.pool.QueryRow(ctx, `
-		SELECT role FROM org_members
-		WHERE user_id = $1 AND org_id = $2 AND status = 'active'
-	`, userID, targetOrgID).Scan(&role)
+		SELECT role, org_status FROM syntropy_switch_member($1, $2)
+	`, userID, targetOrgID).Scan(&role, &orgStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TokenPair{}, ErrMemberInactive
 	}
 	if err != nil {
 		return TokenPair{}, err
 	}
-	return s.issuePair(ctx, userID, targetOrgID, role, email)
+	if orgStatus != "active" {
+		return TokenPair{}, ErrOrgNotActive
+	}
+	return s.issuePair(ctx, userID, targetOrgID, role, email, false)
 }
 
 // Login authenticates email/password and returns tokens for the user's primary active membership.
 // If multiple orgs, prefers the most recently joined; Phase 0 assumes single-org onboarding.
-func (s *Service) Login(ctx context.Context, email, password string) (TokenPair, error) {
+// allowPlat mints plat from users.is_platform_admin. Callers pass true only for
+// the admin origin. A syntropy.com.ng login passes false.
+func (s *Service) Login(ctx context.Context, email, password string, allowPlat bool) (TokenPair, error) {
 	var (
 		userID       uuid.UUID
 		passwordHash string
@@ -139,30 +147,35 @@ func (s *Service) Login(ctx context.Context, email, password string) (TokenPair,
 	}
 
 	var (
-		orgID uuid.UUID
-		role  Role
+		orgID   *uuid.UUID
+		role    *string
+		outcome string
 	)
 	err = s.pool.QueryRow(ctx, `
-		SELECT org_id, role FROM org_members
-		WHERE user_id = $1 AND status = 'active'
-		ORDER BY COALESCE(joined_at, created_at) DESC
-		LIMIT 1
-	`, userID).Scan(&orgID, &role)
+		SELECT org_id, role, outcome FROM syntropy_login_membership($1)
+	`, userID).Scan(&orgID, &role, &outcome)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		return TokenPair{}, err
+	}
+	switch outcome {
+	case "ok":
+		if orgID == nil || role == nil {
 			return TokenPair{}, ErrMemberInactive
 		}
-		return TokenPair{}, err
+		return s.issuePair(ctx, userID, *orgID, Role(*role), email, allowPlat)
+	case "org_not_active":
+		return TokenPair{}, ErrOrgNotActive
+	default:
+		return TokenPair{}, ErrMemberInactive
 	}
-
-	return s.issuePair(ctx, userID, orgID, role, email)
 }
 
-func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role Role, email string) (TokenPair, error) {
-	var plat bool
-	if err := s.pool.QueryRow(ctx, `SELECT is_platform_admin FROM users WHERE id = $1`, userID).Scan(&plat); err != nil {
+func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role Role, email string, allowPlat bool) (TokenPair, error) {
+	var flag bool
+	if err := s.pool.QueryRow(ctx, `SELECT is_platform_admin FROM users WHERE id = $1`, userID).Scan(&flag); err != nil {
 		return TokenPair{}, err
 	}
+	plat := allowPlat && flag
 	access, exp, err := s.tokens.IssueAccessFull(userID, orgID, role, email, "member", plat)
 	if err != nil {
 		return TokenPair{}, err
@@ -194,7 +207,9 @@ func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role R
 }
 
 // Refresh rotates refresh token and issues a new access token.
-func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, error) {
+// allowPlat mints plat from users.is_platform_admin. JSON-body refresh passes
+// false. Cookie refresh passes true only for the admin origin.
+func (s *Service) Refresh(ctx context.Context, refreshRaw string, allowPlat bool) (TokenPair, error) {
 	hash := HashRefreshToken(refreshRaw)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -225,30 +240,33 @@ func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, er
 	}
 
 	var (
-		email  string
-		role   Role
-		status string
-		uStat  string
-		plat   bool
+		email     string
+		role      Role
+		status    string
+		uStat     string
+		plat      bool
+		orgStatus string
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT u.email, u.status, u.is_platform_admin, m.role, m.status
-		FROM users u
-		JOIN org_members m ON m.user_id = u.id AND m.org_id = $2
-		WHERE u.id = $1
-	`, userID, orgID).Scan(&email, &uStat, &plat, &role, &status)
+		SELECT email, user_status, is_platform_admin, role, member_status, org_status
+		FROM syntropy_refresh_member($1, $2)
+	`, userID, orgID).Scan(&email, &uStat, &plat, &role, &status, &orgStatus)
 	if err != nil {
 		return TokenPair{}, ErrInvalidRefresh
 	}
 	if uStat != "active" || status != "active" {
 		return TokenPair{}, ErrInvalidRefresh
 	}
+	if orgStatus != "active" {
+		return TokenPair{}, ErrOrgNotActive
+	}
 
 	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, id); err != nil {
 		return TokenPair{}, err
 	}
 
-	access, aexp, err := s.tokens.IssueAccessFull(userID, orgID, role, email, "member", plat)
+	mint := allowPlat && plat
+	access, aexp, err := s.tokens.IssueAccessFull(userID, orgID, role, email, "member", mint)
 	if err != nil {
 		return TokenPair{}, err
 	}
@@ -275,7 +293,7 @@ func (s *Service) Refresh(ctx context.Context, refreshRaw string) (TokenPair, er
 			OrgID:           orgID,
 			Role:            role,
 			Email:           email,
-			IsPlatformAdmin: plat,
+			IsPlatformAdmin: mint,
 		},
 	}, nil
 }

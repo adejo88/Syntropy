@@ -211,5 +211,120 @@ EOS
   systemctl enable --now syntropy-radius-publish.service
 fi
 
+# Tunnel RADIUS. 10.0.0.1 is in the wireguard netns and FreeRADIUS is the
+# radius container. Destination NAT only, so Packet-Src-IP-Address stays
+# 10.0.0.x. route_localnet above is the public 127.0.0.1 path and is not
+# used here. No default route. ALLOWEDIPS=0.0.0.0/0 stays the unused-slot
+# template; peer AllowedIPs stay the /32 from the API. Docker DNS "radius"
+# is re-resolved on every run and by syntropy-tunnel-radius.service on boot.
+echo "forwarding tunnel RADIUS 10.0.0.1:1812/1813 without source rewrite"
+docker run --rm -i --privileged --pid=host alpine:3.21 \
+  sh -c 'apk add --no-cache util-linux >/dev/null && nsenter -t 1 -m -p -- /bin/sh -s' <<'EOS'
+set -eu
+cat > /usr/local/bin/syntropy-tunnel-radius.sh <<'SCRIPT'
+#!/bin/sh
+# Destination NAT for tunnel RADIUS. Re-resolved on every ExecStart.
+# Do not rewrite the source address. Do not add a default route.
+set -eu
+
+ipv4() {
+  printf '%s\n' "$1" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+}
+
+echo "tunnel radius: waiting for radius and wireguard"
+net=""
+radius_id=""
+i=0
+while [ "$i" -lt 90 ]; do
+  net=""
+  radius_id=""
+  if docker inspect syntropy-os-wireguard >/dev/null 2>&1; then
+    for id in $(docker ps -q --filter label=openship.service=radius); do
+      rnet=$(docker inspect "$id" --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' | grep '^openship-' | head -n 1 || true)
+      [ -n "$rnet" ] || continue
+      on_wg=$(docker inspect syntropy-os-wireguard --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' | grep -Fx "$rnet" || true)
+      if [ -n "$on_wg" ]; then
+        net=$rnet
+        radius_id=$id
+        break
+      fi
+    done
+  fi
+  if [ -n "$radius_id" ]; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 2
+done
+if [ -z "$radius_id" ] || [ -z "$net" ]; then
+  echo "tunnel radius: radius is not on the wireguard project network" >&2
+  exit 1
+fi
+
+radius_ip=$(docker run --rm --network "$net" alpine:3.21 getent hosts radius | awk '$1 ~ /^[0-9.]+$/ {print $1; exit}')
+wg_ip=$(docker run --rm --network "$net" alpine:3.21 getent hosts wireguard | awk '$1 ~ /^[0-9.]+$/ {print $1; exit}')
+ipv4 "$radius_ip" || { echo "tunnel radius: Docker DNS did not resolve radius" >&2; exit 1; }
+ipv4 "$wg_ip" || { echo "tunnel radius: Docker DNS did not resolve wireguard" >&2; exit 1; }
+
+wg_pid=$(docker inspect -f '{{.State.Pid}}' syntropy-os-wireguard)
+radius_pid=$(docker inspect -f '{{.State.Pid}}' "$radius_id")
+if [ -z "$wg_pid" ] || [ "$wg_pid" = "0" ] || [ -z "$radius_pid" ] || [ "$radius_pid" = "0" ]; then
+  echo "tunnel radius: missing network namespace" >&2
+  exit 1
+fi
+
+bridge_if=$(docker network inspect "$net" --format '{{index .Options "com.docker.network.bridge.name"}}')
+if [ -z "$bridge_if" ] || [ "$bridge_if" = "<no value>" ]; then
+  bridge_id=$(docker network inspect "$net" --format '{{.Id}}')
+  bridge_if=$(printf 'br-%.12s' "$bridge_id")
+fi
+
+docker run --rm -i --privileged --pid=host \
+  -e WG_PID="$wg_pid" \
+  -e RADIUS_PID="$radius_pid" \
+  -e RADIUS_IP="$radius_ip" \
+  -e WG_IP="$wg_ip" \
+  -e BRIDGE_IF="$bridge_if" \
+  alpine:3.21 \
+  sh -s <<'ALPINE'
+set -eu
+apk add --no-cache iptables iproute2 >/dev/null
+cat > /tmp/tunnel-dnat.sh <<'INNER'
+set -eu
+iptables -t nat -N SYNTROPY_TUNNEL_RADIUS 2>/dev/null || true
+iptables -t nat -F SYNTROPY_TUNNEL_RADIUS
+for port in 1812 1813; do
+  iptables -t nat -C PREROUTING -d 10.0.0.1/32 -p udp --dport "$port" -j SYNTROPY_TUNNEL_RADIUS 2>/dev/null \
+    || iptables -t nat -A PREROUTING -d 10.0.0.1/32 -p udp --dport "$port" -j SYNTROPY_TUNNEL_RADIUS
+  iptables -t nat -A SYNTROPY_TUNNEL_RADIUS -p udp --dport "$port" -j DNAT --to-destination "${RADIUS_IP}:${port}"
+done
+INNER
+nsenter -t "$WG_PID" -n -- sh /tmp/tunnel-dnat.sh
+nsenter -t "$RADIUS_PID" -n -- ip route replace 10.0.0.0/24 via "$WG_IP"
+nsenter -t 1 -n -- ip route replace 10.0.0.0/24 via "$WG_IP" dev "$BRIDGE_IF"
+ALPINE
+
+echo "tunnel radius: destination NAT for 10.0.0.1:1812/1813 installed"
+SCRIPT
+chmod 0755 /usr/local/bin/syntropy-tunnel-radius.sh
+cat > /etc/systemd/system/syntropy-tunnel-radius.service <<'UNIT'
+[Unit]
+Description=Syntropy: DNAT tunnel RADIUS without source rewrite
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/syntropy-tunnel-radius.sh
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable syntropy-tunnel-radius.service
+systemctl restart syntropy-tunnel-radius.service
+EOS
+
 docker stop "$image_container" >/dev/null 2>&1 || true
 echo "wireguard and hub-agent are up on ${net}"

@@ -30,7 +30,7 @@ type fakePkgs struct {
 	err   error
 }
 
-func (f fakePkgs) ListActiveForOrg(_ context.Context, _ uuid.UUID) ([]packages.Package, error) {
+func (f fakePkgs) ListActiveForOrg(_ context.Context, _, _ uuid.UUID) ([]packages.Package, error) {
 	return f.items, f.err
 }
 

@@ -1,11 +1,20 @@
 #!/bin/sh
 # Healthy only while FreeRADIUS is actually running (bad config = crash loop = fail)
 # AND the AAA authorize path is readable by the radius role.
+# Config is gated by `freeradius -XC` in the entrypoint, not by an HTTP probe.
 #
 # The process check alone was not enough: a missing SELECT grant on
 # radreply_auth left the daemon running, parsing config cleanly, and rejecting
 # every single user (audit AAA-01). See aaa-grant-probe.sh.
 set -eu
+
+# Refresh the mode file before the grant-probe cache can return early.
+mode="${SYNTROPY_SITE_AUTHZ:-off}"
+case "$mode" in
+  off|shadow|enforce) ;;
+  *) mode=off ;;
+esac
+printf '%s\n' "$mode" > /tmp/syntropy-site-authz
 
 alive=0
 if command -v pidof >/dev/null 2>&1; then

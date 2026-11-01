@@ -243,16 +243,23 @@ func (h *Handler) SwitchOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	pair, err := h.auth.SwitchOrg(r.Context(), c.UserID, orgID, c.Email)
 	if err != nil {
-		if errors.Is(err, auth.ErrMemberInactive) {
-			// A member probing an org they do not belong to is cross-tenant
-			// access evidence — denied, recorded against the target org.
+		if errors.Is(err, auth.ErrMemberInactive) || errors.Is(err, auth.ErrOrgNotActive) {
+			// Missing membership and a non-active org share the client
+			// response. The audit reason differs. The row stays on the
+			// caller's org; the target id is metadata. ORG_NOT_ACTIVE is
+			// not an HTTP code.
+			reason := "ORG_NOT_MEMBER"
+			if errors.Is(err, auth.ErrOrgNotActive) {
+				reason = "ORG_NOT_ACTIVE"
+			}
+			caller := c.OrgID
 			h.auth.RecordAudit(r.Context(), auditlog.Event{
-				OrgID:       &orgID,
+				OrgID:       &caller,
 				ActorUserID: &c.UserID,
 				Action:      "auth.org_switch",
 				Outcome:     auditlog.OutcomeDenied,
-				Reason:      "ORG_NOT_MEMBER",
-				Metadata:    map[string]any{"from_org_id": c.OrgID, "email": c.Email},
+				Reason:      reason,
+				Metadata:    map[string]any{"from_org_id": c.OrgID, "target_org_id": orgID, "email": c.Email},
 			})
 			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Not a member of that organization")
 			return
@@ -260,12 +267,17 @@ func (h *Handler) SwitchOrg(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "switch org failed")
 		return
 	}
-	h.auth.RecordAudit(r.Context(), auditlog.Event{
+	h.auth.RecordAudit(auth.WithResolvedOrg(r.Context(), orgID), auditlog.Event{
 		OrgID:       &orgID,
 		ActorUserID: &c.UserID,
 		Action:      "auth.org_switch",
 		Metadata:    map[string]any{"from_org_id": c.OrgID, "email": c.Email},
 	})
+	// switch-org always mints plat=false. The cookie follows WantsRefreshCookie.
+	// The JSON refresh token stays.
+	if auth.WantsRefreshCookie(r) {
+		auth.SetRefreshCookie(w, pair.RefreshToken, h.auth.Tokens().RefreshTTL())
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"access_token":  pair.AccessToken,
 		"token_type":    "Bearer",

@@ -17,7 +17,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/orgs"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
 
 // Enrollment onboarding (EN-13/14): a seed script carries a single-use,
@@ -116,6 +120,15 @@ func validateEnrollPubkey(s string) error {
 // that embeds it is always the latest artifact, which already revokes its
 // predecessors).
 func (s *Service) IssueEnrollToken(ctx context.Context, orgID, routerID uuid.UUID) (EnrollIssue, error) {
+	if bootstrapFrozen(routerID) {
+		return EnrollIssue{}, ErrBootstrapFrozen
+	}
+	if err := s.requireOrgActive(ctx, orgID); err != nil {
+		return EnrollIssue{}, err
+	}
+	if err := s.gate(ctx, orgID, platformbilling.ActEnroll); err != nil {
+		return EnrollIssue{}, err
+	}
 	var one bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM routers WHERE id = $1 AND org_id = $2)`,
 		routerID, orgID).Scan(&one); err != nil {
@@ -140,8 +153,8 @@ func (s *Service) IssueEnrollToken(ctx context.Context, orgID, routerID uuid.UUI
 		return EnrollIssue{}, err
 	}
 	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO enrollment_tokens (router_id, token_hash, expires_at) VALUES ($1, $2, $3)
-	`, routerID, hash, expires); err != nil {
+		INSERT INTO enrollment_tokens (org_id, router_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)
+	`, orgID, routerID, hash, expires); err != nil {
 		return EnrollIssue{}, err
 	}
 	slog.Info("enrollment token issued", "router_id", routerID, "component", "fleet")
@@ -161,7 +174,7 @@ type enrollNetContext struct {
 	radiusHost      string // resolved to an IP (RouterOS rejects hostnames)
 	radiusAuthPort  int
 	radiusAcctPort  int
-	radiusSecret    string
+	orgSecret       string // script and tier-A nas secret; never the platform secret
 	profileReady    bool
 }
 
@@ -189,13 +202,8 @@ func (s *Service) enrollNetContext(ctx context.Context, orgID uuid.UUID) (enroll
 	if err != nil {
 		return nc, err
 	}
-	nc.radiusSecret = strings.TrimSpace(s.radiusSecret)
-	if !ShouldUsePlatformRADIUS(nc.radiusSecret) {
-		nc.radiusSecret = base64.RawURLEncoding.EncodeToString(secretBytes)
-		if len(nc.radiusSecret) > 64 {
-			nc.radiusSecret = nc.radiusSecret[:64]
-		}
-	}
+	// ShouldUsePlatformRADIUS is not a tier. The script gets the org secret.
+	nc.orgSecret = orgRADIUSSecret(secretBytes)
 
 	var profHost, profWGKey, profRadius, profSubnet *string
 	var profWGPort, profAuth, profAcct *int
@@ -279,7 +287,7 @@ func (s *Service) enrollNetContext(ctx context.Context, orgID uuid.UUID) (enroll
 func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, error) {
 	raw := strings.TrimSpace(req.Token)
 	if raw == "" || len(raw) > 128 {
-		return "", s.reject("missing or oversized token", uuid.Nil, uuid.Nil)
+		return "", s.reject(ctx, "missing or oversized token", uuid.Nil, uuid.Nil)
 	}
 	var (
 		tokenID    uuid.UUID
@@ -291,39 +299,59 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 		revokedAt  *time.Time
 	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT t.id, t.router_id, r.org_id, r.nas_identifier, t.expires_at, t.consumed_at, t.revoked_at
-		FROM enrollment_tokens t JOIN routers r ON r.id = t.router_id
-		WHERE t.token_hash = $1
+		SELECT id, router_id, org_id, nas_identifier, expires_at, consumed_at, revoked_at
+		FROM syntropy_enrollment_org($1)
 	`, hashEnrollToken(raw)).Scan(&tokenID, &routerID, &orgID, &nasID, &expiresAt, &consumedAt, &revokedAt)
 	if err != nil {
-		return "", s.reject("unknown token", uuid.Nil, uuid.Nil)
+		return "", s.reject(ctx, "unknown token", uuid.Nil, uuid.Nil)
+	}
+	// After the router id is known, before consumed_at and before any script body.
+	if bootstrapFrozen(routerID) {
+		slog.Warn("bootstrap frozen", "router_id", routerID, "component", "fleet")
+		return "", ErrBootstrapFrozen
+	}
+	ctx = auth.WithResolvedOrg(ctx, orgID)
+	if err := orgs.NewService(s.pool, nil).RequireActive(ctx, orgID); err != nil {
+		if errors.Is(err, orgs.ErrNotActive) || errors.Is(err, orgs.ErrNotFound) {
+			return "", s.reject(ctx, "organization not active", routerID, orgID)
+		}
+		return "", s.reject(ctx, "organization status unavailable", routerID, orgID)
+	}
+	// 30 per hour per org, only after the token row resolved an organization.
+	// The per-IP 30/minute limiter already ran in the route. A denial does
+	// not consume the token.
+	if !ratelimit.AllowEnrollOrg(orgID) {
+		return "", s.reject(ctx, "org rate limit", routerID, orgID)
+	}
+	if err := s.gate(ctx, orgID, platformbilling.ActEnroll); err != nil {
+		return "", s.reject(ctx, "subscription", routerID, orgID)
 	}
 	now := time.Now()
 	switch {
 	case revokedAt != nil:
-		return "", s.reject("token revoked", routerID, orgID)
+		return "", s.reject(ctx, "token revoked", routerID, orgID)
 	case consumedAt != nil:
-		return "", s.reject("token already consumed", routerID, orgID)
+		return "", s.reject(ctx, "token already consumed", routerID, orgID)
 	case now.After(expiresAt.Add(5 * time.Minute)): // small skew window (EN-13)
-		return "", s.reject("token expired", routerID, orgID)
+		return "", s.reject(ctx, "token expired", routerID, orgID)
 	}
 	// Lookup is by sha256 hash equality — the raw token never reaches a
 	// comparison, which is the timing-safe shape for a DB-backed capability
 	// token (EN-19).
 	if strings.TrimSpace(req.UUID) != nasID {
-		return "", s.reject("router mismatch", routerID, orgID)
+		return "", s.reject(ctx, "router mismatch", routerID, orgID)
 	}
 	if err := validateEnrollPubkey(strings.TrimSpace(req.PubKey)); err != nil {
-		return "", s.reject("invalid pubkey: "+err.Error(), routerID, orgID)
+		return "", s.reject(ctx, "invalid pubkey: "+err.Error(), routerID, orgID)
 	}
 
 	r, err := s.GetRouter(ctx, orgID, routerID)
 	if err != nil {
-		return "", s.reject("router lookup failed", routerID, orgID)
+		return "", s.reject(ctx, "router lookup failed", routerID, orgID)
 	}
 	nc, err := s.enrollNetContext(ctx, orgID)
 	if err != nil {
-		return "", s.reject("network context unavailable", routerID, orgID)
+		return "", s.reject(ctx, "network context unavailable", routerID, orgID)
 	}
 
 	// Deliver-once semantics for the named admin password: it rides the
@@ -333,7 +361,7 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	if err := s.pool.QueryRow(ctx,
 		`SELECT bootstrap_secrets_delivered_at IS NOT NULL FROM routers WHERE id = $1`, routerID,
 	).Scan(&preDelivered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", s.reject("router lookup failed", routerID, orgID)
+		return "", s.reject(ctx, "router lookup failed", routerID, orgID)
 	}
 	adminUser, adminPass, adminErr := s.EnsureRouterAdminCredential(ctx, orgID, routerID)
 	if adminErr != nil {
@@ -345,11 +373,11 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	}
 	edgeUser, edgePass, edgeErr := s.EnsureROSAPICredentials(ctx, routerID)
 	if edgeErr != nil {
-		return "", s.reject("edge credentials unavailable", routerID, orgID)
+		return "", s.reject(ctx, "edge credentials unavailable", routerID, orgID)
 	}
 	macAuthPass, _ := s.EnsureMACAuthPassword(ctx, orgID, routerID)
 	if !usableHubPublicKey(nc.hubPubKey) {
-		return "", s.reject("hub public key unavailable", routerID, orgID)
+		return "", s.reject(ctx, "hub public key unavailable", routerID, orgID)
 	}
 
 	allowedIP := ""
@@ -369,7 +397,7 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	if allowedIP == "" {
 		base := nc.subnetBase
 		if allowedIP, err = s.allocatePeerIPTx(ctx, tx, base); err != nil {
-			return "", s.reject("tunnel IP allocation failed", routerID, orgID)
+			return "", s.reject(ctx, "tunnel IP allocation failed", routerID, orgID)
 		}
 	}
 	ipOnly := strings.Split(allowedIP, "/")[0]
@@ -383,7 +411,7 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 		return "", err
 	}
 	if tag.RowsAffected() != 1 {
-		return "", s.reject("token already consumed", routerID, orgID)
+		return "", s.reject(ctx, "token already consumed", routerID, orgID)
 	}
 
 	if _, err = tx.Exec(ctx, `
@@ -420,7 +448,11 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	`, routerID, orgID, strings.TrimSpace(req.PubKey), ipOnly, s.wgEndpoint); err != nil {
 		return "", err
 	}
-	if err := s.upsertPlatformNAS(ctx, tx, nc.radiusSecret); err != nil {
+	// Catch-all argument is s.radiusSecret only. The org secret is not passed in.
+	if err := s.writePlatformCatchAll(ctx, tx); err != nil {
+		return "", err
+	}
+	if err := s.upsertTierANAS(ctx, tx, orgID, routerID, ipOnly, nasID, nc.orgSecret); err != nil {
 		return "", err
 	}
 	auditlog.RecordBestEffort(ctx, tx, auditlog.Event{
@@ -447,6 +479,10 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 		slog.Error("enroll hub peer registration failed", "router_id", routerID, "error", err, "component", "fleet")
 	}
 
+	radiusHost := strings.TrimSpace(s.hubWGAddress())
+	if radiusHost == "" {
+		radiusHost = nc.radiusHost
+	}
 	resp := enrollResponseData{
 		TunnelIP:        ipOnly,
 		TunnelSubnet:    nc.mgmtSubnet,
@@ -454,10 +490,10 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 		HubEndpointPort: nc.hubEndpointPort,
 		HubPubKey:       nc.hubPubKey,
 		HubCoaIP:        nc.hubCoaIP,
-		RadiusHost:      nc.radiusHost,
+		RadiusHost:      radiusHost,
 		RadiusAuthPort:  nc.radiusAuthPort,
 		RadiusAcctPort:  nc.radiusAcctPort,
-		RadiusSecret:    nc.radiusSecret,
+		RadiusSecret:    nc.orgSecret,
 		EdgeUser:        edgeUser,
 		EdgePassword:    edgePass,
 		MacAuthPassword: macAuthPass,
@@ -541,7 +577,7 @@ func buildEnrollResponse(d enrollResponseData) string {
 
 // reject collapses every internal failure to ErrEnrollRejected (the device
 // never learns why) while logging and auditing the specific reason.
-func (s *Service) reject(reason string, routerID, orgID uuid.UUID) error {
+func (s *Service) reject(ctx context.Context, reason string, routerID, orgID uuid.UUID) error {
 	slog.Warn("enrollment rejected", "reason", reason, "router_id", routerID, "component", "fleet")
 	code := "ENROLL_REJECTED"
 	switch {
@@ -559,9 +595,11 @@ func (s *Service) reject(reason string, routerID, orgID uuid.UUID) error {
 		code = "ROUTER_MISMATCH"
 	case strings.Contains(reason, "pubkey"):
 		code = "PUBKEY_INVALID"
+	case strings.Contains(reason, "rate limit"):
+		code = "RATE_LIMITED"
 	}
 	if routerID != uuid.Nil && orgID != uuid.Nil {
-		auditlog.RecordStandalone(context.Background(), s.pool, auditlog.Event{
+		auditlog.RecordStandalone(auth.WithResolvedOrg(ctx, orgID), s.pool, auditlog.Event{
 			OrgID:         &orgID,
 			ActorType:     auditlog.ActorDevice,
 			ActorDeviceID: &routerID,

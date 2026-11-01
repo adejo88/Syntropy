@@ -210,7 +210,7 @@
 # RADIUS client - enable it (and server-side require_message_authenticator=yes)
 # once no pre-7.15 device remains on the platform. See docs/research/2026-10-08-radius-aaa-accounting.md
 :do { /radius remove [find comment~"syntropy"] } on-error={}
-/radius add service=hotspot,ppp address="radius.syntropy.io" secret="secret" authentication-port=1812 accounting-port=1813 timeout=3s comment=syntropy-radius
+/radius add service=hotspot,ppp address="radius.syntropy.io" secret="secret" authentication-port=1812 accounting-port=1813 timeout=3s src-address=10.66.0.5 comment=syntropy-radius
 /radius incoming set accept=yes port=3799
 
 :put "SYNTROPY: [6/10] Configuring MikroTik Hotspot server with RADIUS authentication"

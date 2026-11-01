@@ -44,6 +44,8 @@ type InitRequest struct {
 	Callback    string
 	Description string
 	Metadata    map[string]any
+	// Plan is a Paystack plan code. Empty is omitted. A price change is a new plan row.
+	Plan string
 }
 
 // InitResponse is subset of Paystack initialize response.
@@ -97,6 +99,9 @@ func (c *Client) Initialize(ctx context.Context, secretKey string, req InitReque
 	if req.Metadata != nil {
 		body["metadata"] = req.Metadata
 	}
+	if req.Plan != "" {
+		body["plan"] = req.Plan
+	}
 	b, _ := json.Marshal(body)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/transaction/initialize", bytes.NewReader(b))
 	if err != nil {
@@ -133,6 +138,53 @@ func (c *Client) Initialize(ctx context.Context, secretKey string, req InitReque
 		AccessCode:       parsed.Data.AccessCode,
 		Reference:        firstNonEmpty(parsed.Data.Reference, req.Reference),
 	}, nil
+}
+
+// CreatePlan posts POST /plan and returns data.plan_code. The body is name,
+// interval, amount, and currency only.
+func (c *Client) CreatePlan(ctx context.Context, secretKey, name, interval string, amountKobo int64) (string, error) {
+	if c.mock {
+		return "PLN_mock", nil
+	}
+	if secretKey == "" {
+		return "", fmt.Errorf("paystack secret key is required")
+	}
+	body := map[string]any{
+		"name":     name,
+		"interval": interval,
+		"amount":   amountKobo,
+		"currency": "NGN",
+	}
+	b, _ := json.Marshal(body)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/plan", bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+secretKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode >= 300 {
+		return "", fmt.Errorf("paystack plan %d: %s", res.StatusCode, truncate(raw, 400))
+	}
+	var parsed struct {
+		Status  bool   `json:"status"`
+		Message string `json:"message"`
+		Data    struct {
+			PlanCode string `json:"plan_code"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return "", err
+	}
+	if !parsed.Status || parsed.Data.PlanCode == "" {
+		return "", fmt.Errorf("paystack plan: %s", firstNonEmpty(parsed.Message, "plan_code missing"))
+	}
+	return parsed.Data.PlanCode, nil
 }
 
 // Verify confirms a transaction server-side. Never trust the browser redirect.

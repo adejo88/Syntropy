@@ -65,6 +65,20 @@ func syncAppPermissions(databaseURL string) error {
 				ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO syntropy_app;
 			END IF;
 		END $$;
+		DO $$
+		DECLARE r text;
+		BEGIN
+			IF to_regclass('public.nas') IS NULL THEN
+				RETURN;
+			END IF;
+			FOREACH r IN ARRAY ARRAY['syntropy_app', 'syntropy_worker', 'syntropy_radius']
+			LOOP
+				IF EXISTS (SELECT FROM pg_roles WHERE rolname = r) THEN
+					EXECUTE format('REVOKE SELECT ON TABLE public.nas FROM %I', r);
+					EXECUTE format('GRANT SELECT (id, nasname, shortname, type, ports, server, community, description, org_id, router_id) ON TABLE public.nas TO %I', r);
+				END IF;
+			END LOOP;
+		END $$;
 	`)
 	return err
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/agents"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
@@ -20,7 +21,9 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
 
 var (
@@ -37,6 +40,7 @@ var (
 	ErrProvisionPending = errors.New("provision pending")
 	ErrSessionExpired   = errors.New("session expired")
 	ErrPromo            = errors.New("promo code is not valid")
+	ErrRateLimited      = errors.New("rate limited")
 )
 
 // PaidLogin is a checkout-phone recovery of an already-paid session or voucher.
@@ -52,15 +56,16 @@ type PaidLogin struct {
 
 // Service creates payment intents and handles paid transitions.
 type Service struct {
-	pool      *pgxpool.Pool
-	fleet     *fleet.Service
-	pkgs      *packages.Service
-	creds     *credentials.Service
-	paystack  *paystack.Client
-	gateways  gateway.Registry
-	portal    string
-	vouchers  *agents.Service
-	customers *customers.Service
+	pool            *pgxpool.Pool
+	fleet           *fleet.Service
+	pkgs            *packages.Service
+	creds           *credentials.Service
+	paystack        *paystack.Client
+	gateways        gateway.Registry
+	portal          string
+	vouchers        *agents.Service
+	customers       *customers.Service
+	platformBilling bool
 }
 
 // NewService constructs payments Service.
@@ -83,6 +88,12 @@ func (s *Service) WithVouchers(a *agents.Service) *Service {
 // WithCustomers enables blocked-phone checks and lazy customer attach.
 func (s *Service) WithCustomers(c *customers.Service) *Service {
 	s.customers = c
+	return s
+}
+
+// WithPlatformBilling turns on the sell gate. Off by default.
+func (s *Service) WithPlatformBilling(on bool) *Service {
+	s.platformBilling = on
 	return s
 }
 
@@ -185,6 +196,17 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	rt, _, err := s.fleet.ResolveRouterBySlug(ctx, req.RouterSlug)
 	if err != nil {
 		return IntentView{}, err
+	}
+	// Org id comes from the slug lookup, not the request body. Counted before
+	// the provider call so a capped venue does not open another checkout.
+	if !ratelimit.AllowIntentOrg(rt.OrgID) {
+		return IntentView{}, ErrRateLimited
+	}
+	ctx = auth.WithResolvedOrg(ctx, rt.OrgID)
+	if s.platformBilling {
+		if err := platformbilling.Allow(ctx, s.pool, rt.OrgID, platformbilling.ActSell); err != nil {
+			return IntentView{}, err
+		}
 	}
 	owner, err := customeraccounts.PurchaseOwner(ctx, s.pool, rt.OrgID)
 	if err != nil {
@@ -479,6 +501,15 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 
 // GetIntent loads intent by id (public portal). Secrets require a valid handoff token.
 func (s *Service) GetIntent(ctx context.Context, intentID uuid.UUID, handoff string) (IntentView, error) {
+	var orgID uuid.UUID
+	err := s.pool.QueryRow(ctx, `SELECT org_id FROM syntropy_payment_intent_org($1)`, intentID).Scan(&orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return IntentView{}, customeraccess.ErrDenied
+	}
+	if err != nil {
+		return IntentView{}, err
+	}
+	ctx = auth.WithResolvedOrg(ctx, orgID)
 	if err := customeraccess.Check(ctx, s.pool, "intent", intentID); err != nil {
 		return IntentView{}, err
 	}

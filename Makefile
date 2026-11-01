@@ -124,6 +124,8 @@ test-radius:
 	sh $(ROOT)/deploy/radius/patch-sql-queries.test.sh
 	sh $(ROOT)/deploy/radius/aaa-grant-probe.test.sh
 	sh $(ROOT)/deploy/radius/clients.conf.test.sh
+	sh $(ROOT)/deploy/radius/site-authz.test.sh
+	sh $(ROOT)/deploy/openship/tunnel-radius.test.sh
 	grep -q 'read_clients = no' $(ROOT)/deploy/radius/raddb/mods-available/sql
 	grep -q 'FROM freeradius/freeradius-server:3.2' $(ROOT)/deploy/radius/Dockerfile
 	! grep -q 'freeradius-server:latest' $(ROOT)/deploy/radius/Dockerfile

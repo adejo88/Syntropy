@@ -1,0 +1,22 @@
+# Dynamic clients for tunnel peers. An empty syntropy_radius_client result
+# must not define a client and must not fall through to syntropy-cgnat.
+server dynamic_clients {
+	authorize {
+		if (&Packet-Src-IP-Address !~ /^10\.0\.0\.[0-9]+$/) {
+			reject
+		}
+		update control {
+			&FreeRADIUS-Client-Secret := "%{sql:SELECT syntropy_radius_client('%{Packet-Src-IP-Address}')}"
+		}
+		if (!&control:FreeRADIUS-Client-Secret) {
+			reject
+		}
+		update control {
+			&FreeRADIUS-Client-IP-Address := "%{Packet-Src-IP-Address}"
+			&FreeRADIUS-Client-Shortname := "%{Packet-Src-IP-Address}"
+			&FreeRADIUS-Client-NAS-Type := "other"
+			&FreeRADIUS-Client-Require-MA := yes
+		}
+		ok
+	}
+}

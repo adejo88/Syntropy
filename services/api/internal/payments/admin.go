@@ -17,7 +17,8 @@ type AdminHandler struct {
 // NewAdminHandler constructs AdminHandler.
 func NewAdminHandler(svc *Service) *AdminHandler { return &AdminHandler{svc: svc} }
 
-// ListRecent GET /v1/payments/recent
+// ListRecent GET /v1/payments/recent.
+// Cashier and viewer may read recent payments. Finance journals do not.
 func (h *AdminHandler) ListRecent(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {

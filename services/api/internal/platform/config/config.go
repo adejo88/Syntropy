@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -83,6 +84,14 @@ type Config struct {
 
 	// Env is lab | staging | production (optional; public hosts also imply prod).
 	Env string
+
+	// Platform subscription (Syntropy's fee). Off unless SYNTROPY_PLATFORM_BILLING=1.
+	// The Paystack secret is the platform account, never a tenant credential.
+	PlatformBilling        bool
+	PlatformPaystackSecret string
+	PlatformPlanAmountKobo int64
+	PlatformPastDueDays    int
+	PlatformTrialDays      int
 }
 
 // Load reads SYNTROPY_* environment variables.
@@ -206,6 +215,12 @@ func Load() (Config, error) {
 	// deliberately (SYNTROPY_ALLOW_SIGNUP=1) without a code change.
 	cfg.AllowSignup = getenvBool("SYNTROPY_ALLOW_SIGNUP", !ProductionLocked(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase))
 
+	cfg.PlatformBilling = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_BILLING")) == "1"
+	cfg.PlatformPaystackSecret = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_PAYSTACK_SECRET_KEY"))
+	cfg.PlatformPlanAmountKobo = getenvKobo("SYNTROPY_PLATFORM_PLAN_AMOUNT_KOBO")
+	cfg.PlatformPastDueDays = getenvInt("SYNTROPY_PLATFORM_PAST_DUE_DAYS", 7)
+	cfg.PlatformTrialDays = getenvInt("SYNTROPY_PLATFORM_TRIAL_DAYS", 14)
+
 	cfg.SeedAdminEmail = strings.TrimSpace(os.Getenv("SYNTROPY_SEED_ADMIN_EMAIL"))
 	cfg.SeedAdminPassword = os.Getenv("SYNTROPY_SEED_ADMIN_PASSWORD")
 	cfg.SeedAdminOrgName = getenv("SYNTROPY_SEED_ADMIN_ORG", "Lab WISP")
@@ -270,6 +285,20 @@ func getenvBool(k string, def bool) bool {
 		return def
 	}
 	return v == "1"
+}
+
+// getenvKobo parses a kobo amount. Empty or non-positive means unset.
+// Amounts are not capped at 65535 the way port-sized getenvInt values are.
+func getenvKobo(k string) int64 {
+	v := strings.TrimSpace(os.Getenv(k))
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 func getenvInt(k string, def int) int {
@@ -372,6 +401,35 @@ func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if v != "" {
 			return v
+		}
+	}
+	return ""
+}
+
+// RejectWorkerDatabaseURL refuses an API process whose database user is the
+// BYPASSRLS worker. Load does not call this: the worker process uses Load too.
+func RejectWorkerDatabaseURL(databaseURL string) error {
+	if strings.EqualFold(databaseUser(databaseURL), "syntropy_worker") {
+		return fmt.Errorf("API database user must not be syntropy_worker")
+	}
+	return nil
+}
+
+func databaseUser(dsn string) string {
+	if strings.Contains(dsn, "://") {
+		u, err := url.Parse(dsn)
+		if err == nil {
+			if u.User != nil && u.User.Username() != "" {
+				return u.User.Username()
+			}
+			if q := u.Query().Get("user"); q != "" {
+				return q
+			}
+		}
+	}
+	for _, part := range strings.Fields(dsn) {
+		if strings.HasPrefix(strings.ToLower(part), "user=") {
+			return part[len("user="):]
 		}
 	}
 	return ""

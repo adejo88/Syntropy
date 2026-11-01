@@ -172,6 +172,7 @@ func (s *Service) CreateOrganization(ctx context.Context, req CreateRequest) (Cr
 		}
 		return CreateResult{}, err
 	}
+	ctx = auth.WithResolvedOrg(ctx, org.ID)
 
 	if name := strings.TrimSpace(req.FirstSite); name != "" {
 		_, _ = s.pool.Exec(ctx, `
