@@ -238,3 +238,17 @@ func TestNetworkConfigOpsNoServerProfileStatusPage(t *testing.T) {
 		t.Fatal("expected hotspot profile ops")
 	}
 }
+
+// RouterOS API has no /ip/hotspot/user-profile ("no such command prefix").
+func TestNoLegacyUserProfileMenu(t *testing.T) {
+	req := NetworkConfigRequest{}
+	req.Services.Hotspot = true
+	req.Hotspot.GatewayCIDR = "10.10.0.1/24"
+	req.Bridge.Ports = []string{"ether2"}
+	req.WANInterface = "ether1"
+	for _, op := range NetworkConfigOps(req, "syn-test") {
+		if op.Menu == "/ip/hotspot/user-profile" {
+			t.Fatalf("legacy menu in op %+v", op)
+		}
+	}
+}
