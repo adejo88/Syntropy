@@ -668,3 +668,32 @@ func TestExecOpSetRetriesLegacyAddress(t *testing.T) {
 		t.Fatalf("ok=%v err=%q sets=%v", ok, errMsg, sets)
 	}
 }
+
+func TestAlignTunnelRadiusPorts(t *testing.T) {
+	var sets [][]string
+	f := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/radius/print":
+			return [][]string{
+				{"!re", "=.id=*1", "=address=10.0.0.1", "=authentication-port=1812", "=accounting-port=1823"},
+				{"!re", "=.id=*2", "=address=192.168.1.177", "=authentication-port=1822", "=accounting-port=1823"},
+				{"!re", "=.id=*3", "=address=10.0.0.1", "=authentication-port=1812", "=accounting-port=1813"},
+				{"!done"}}
+		case "/radius/set":
+			sets = append(sets, words)
+		}
+		return [][]string{{"!done"}}
+	})
+	api := &apiConn{conn: f}
+	if note := alignTunnelRadiusPorts(api, "10.0.0.1"); note != "radius-ports=fixed:1" {
+		t.Fatalf("note=%q", note)
+	}
+	if len(sets) != 1 || sets[0][1] != "=.id=*1" {
+		t.Fatalf("sets=%v", sets)
+	}
+	for _, w := range sets[0] {
+		if strings.HasPrefix(w, "=secret=") {
+			t.Fatal("must not touch secret")
+		}
+	}
+}

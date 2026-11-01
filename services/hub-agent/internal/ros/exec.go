@@ -632,7 +632,11 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 			}
 			return false, redact(msg, secret), ""
 		}
+		portNote := alignTunnelRadiusPorts(api, addr)
 		obs := coaObserve(api)
+		if portNote != "" {
+			obs += "; " + portNote
+		}
 		diag := redact(note+"; "+groupStatus+"; "+userRoles(api)+"; "+obs, secret)
 		// A print that cannot see the client means the secret was not stored.
 		// RouterOS then discards CoA with no NAK. Do not report that as applied.
@@ -921,4 +925,47 @@ func renamedParamRetry(params []string, msg string) ([]string, bool) {
 		}
 	}
 	return out, found
+}
+
+// alignTunnelRadiusPorts fixes the hotspot RADIUS row (comment syntropy-radius)
+// when it points at the hub tunnel address with non-standard ports. The hub
+// DNATs only 1812/1813 to FreeRADIUS; enrolments that copied the public host
+// mapping (lab 1822/1823) never delivered accounting, so sessions never
+// showed online. Only the two port fields are touched; the secret is not.
+func alignTunnelRadiusPorts(api *apiConn, hubAddr string) string {
+	replies, err := api.talk([]string{"/radius/print", "?comment=syntropy-radius"})
+	if err != nil || replyTrap(replies) != "" {
+		return "radius-ports=unread"
+	}
+	fixed := 0
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		var id, address, auth, acct string
+		for _, w := range sent[1:] {
+			switch {
+			case strings.HasPrefix(w, "=.id="):
+				id = strings.TrimPrefix(w, "=.id=")
+			case strings.HasPrefix(w, "=address="):
+				address = strings.TrimPrefix(w, "=address=")
+			case strings.HasPrefix(w, "=authentication-port="):
+				auth = strings.TrimPrefix(w, "=authentication-port=")
+			case strings.HasPrefix(w, "=accounting-port="):
+				acct = strings.TrimPrefix(w, "=accounting-port=")
+			}
+		}
+		if id == "" || address != hubAddr || (auth == "1812" && acct == "1813") {
+			continue
+		}
+		if err := expectDone(api, []string{"/radius/set", "=.id=" + id,
+			"=authentication-port=1812", "=accounting-port=1813"}); err != nil {
+			return "radius-ports=fail"
+		}
+		fixed++
+	}
+	if fixed > 0 {
+		return fmt.Sprintf("radius-ports=fixed:%d", fixed)
+	}
+	return ""
 }
