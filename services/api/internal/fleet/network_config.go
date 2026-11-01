@@ -224,7 +224,8 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 				"login-by": "http-pap,cookie,mac-cookie", "http-cookie-lifetime": "1d",
 				"html-directory": "hotspot", "hotspot-address": hsGWIP, "dns-name": profileDNS,
 			}),
-			setOp("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}, map[string]string{"open-status-page": "http-status"}),
+			// No open-status-page here: it is a /ip/hotspot/user/profile
+			// parameter, and RouterOS rejects it on the server profile.
 			setOp("/ip/hotspot/user-profile", map[string]string{"name": "default"}, map[string]string{
 				"session-timeout": "0s", "idle-timeout": "none", "shared-users": "unlimited",
 			}),
