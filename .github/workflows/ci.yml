@@ -84,6 +84,22 @@ jobs:
           npm run lint
           npm test
 
+  admin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/admin/package-lock.json
+      - name: Install, test & build the system console
+        working-directory: apps/admin
+        run: |
+          npm ci
+          npm test
+          npm run build
+
   openapi:
     runs-on: ubuntu-latest
     steps:
