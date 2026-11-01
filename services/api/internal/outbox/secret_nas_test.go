@@ -181,6 +181,10 @@ func prepareCoaSchema(dsn string) error {
 			FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
 				EXECUTE format('ALTER TABLE public.%I OWNER TO syntropy_migrate', r.tablename);
 			END LOOP;
+			-- 000060 grants this only when syntropy_worker already exists; another
+			-- package may have migrated this shared DB before the role was created.
+			REVOKE ALL ON FUNCTION syntropy_coa_secret(text) FROM PUBLIC;
+			GRANT EXECUTE ON FUNCTION syntropy_coa_secret(text) TO syntropy_worker;
 		END $$
 	`)
 	return err
