@@ -228,8 +228,17 @@ func applyTierARadius(p *BootstrapParams) {
 	}
 	if ip := net.ParseIP(hub); ip != nil && ip.To4() != nil {
 		p.RadiusHost = ip.To4().String()
+		// The hub only DNATs the standard ports to FreeRADIUS.
+		p.RadiusAuthPort = TunnelRadiusAuthPort
+		p.RadiusAcctPort = TunnelRadiusAcctPort
 	}
 }
+
+// Ports the hub's tunnel DNAT forwards to FreeRADIUS (SYNTROPY_TUNNEL_RADIUS).
+const (
+	TunnelRadiusAuthPort = 1812
+	TunnelRadiusAcctPort = 1813
+)
 
 // RenderRSC builds an idempotent RouterOS script for zero-touch import.
 func RenderRSC(p BootstrapParams) string {

@@ -123,3 +123,22 @@ func TestBootstrapResultEnrollmentJSON(t *testing.T) {
 		t.Fatal("enrollment must be omitempty for keyed bootstraps")
 	}
 }
+
+func TestEnrollRadiusTargetTunnelUsesStandardPorts(t *testing.T) {
+	h, a, c := enrollRadiusTarget("10.0.0.1", "192.168.1.177", 1822, 1823)
+	if h != "10.0.0.1" || a != 1812 || c != 1813 {
+		t.Fatalf("tunnel target = %s %d %d", h, a, c)
+	}
+	h, a, c = enrollRadiusTarget("", "192.168.1.177", 1822, 1823)
+	if h != "192.168.1.177" || a != 1822 || c != 1823 {
+		t.Fatalf("public target = %s %d %d", h, a, c)
+	}
+}
+
+func TestApplyTierARadiusForcesTunnelPorts(t *testing.T) {
+	p := BootstrapParams{RadiusSrcAddress: "10.0.0.4", WGHubAddress: "10.0.0.1/24", RadiusHost: "192.168.1.177", RadiusAuthPort: 1822, RadiusAcctPort: 1823}
+	applyTierARadius(&p)
+	if p.RadiusHost != "10.0.0.1" || p.RadiusAuthPort != 1812 || p.RadiusAcctPort != 1813 {
+		t.Fatalf("got %s %d %d", p.RadiusHost, p.RadiusAuthPort, p.RadiusAcctPort)
+	}
+}
