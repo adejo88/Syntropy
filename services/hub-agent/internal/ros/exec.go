@@ -739,6 +739,14 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 		}
 		words := append([]string{op.Menu + "/set", "=.id=" + id}, params...)
 		if err := expectDone(api, words); err != nil {
+			// ROS 7.24 renamed /ip/service address= to available-from=; older
+			// 7.x (e.g. 7.21) rejects the new name. Retry once with the alias.
+			if alt, ok := renamedParamRetry(params, err.Error()); ok {
+				words = append([]string{op.Menu + "/set", "=.id=" + id}, alt...)
+				if err2 := expectDone(api, words); err2 == nil {
+					return true, "", "applied with legacy parameter name"
+				}
+			}
 			return false, err.Error(), ""
 		}
 		return true, "", ""
@@ -876,4 +884,40 @@ func paramWords(m map[string]string) []string {
 		out = append(out, "="+k+"="+m[k])
 	}
 	return out
+}
+
+// paramAliases maps a RouterOS parameter to its name on other 7.x releases.
+var paramAliases = map[string]string{
+	"available-from": "address",
+	"address":        "available-from",
+}
+
+// renamedParamRetry rewrites params when the trap is "unknown parameter X"
+// and X has a known alias on other RouterOS versions.
+func renamedParamRetry(params []string, msg string) ([]string, bool) {
+	m := strings.ToLower(msg)
+	const marker = "unknown parameter "
+	i := strings.Index(m, marker)
+	if i < 0 {
+		return nil, false
+	}
+	rest := m[i+len(marker):]
+	if j := strings.IndexAny(rest, " ("); j >= 0 {
+		rest = rest[:j]
+	}
+	alias, ok := paramAliases[rest]
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, len(params))
+	found := false
+	for k, w := range params {
+		if strings.HasPrefix(w, "="+rest+"=") {
+			out[k] = "=" + alias + "=" + strings.TrimPrefix(w, "="+rest+"=")
+			found = true
+		} else {
+			out[k] = w
+		}
+	}
+	return out, found
 }
