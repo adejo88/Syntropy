@@ -247,6 +247,7 @@ func TestTrapDoneIsNotReadByNextCommand(t *testing.T) {
 func TestExecOpAddAlreadyPresentIsSuccess(t *testing.T) {
 	for _, msg := range []string{
 		"failure: already have interface with such name",
+		"failure: already have interface with name bridge-syntropy-hs (/interface/bridge/add)",
 		"failure: device already added as bridge port",
 		"failure: already exists",
 	} {
