@@ -332,13 +332,13 @@ client dynamic_tunnel {
     proto = udp
     dynamic_clients = dynamic_clients
     lifetime = 0
-    max_clients = 64
+    max_clients = 1024
     require_message_authenticator = yes
     limit_proxy_state = yes
 }
 ```
 
-`max_clients = 64` matches a /24 hub that will not hold 250 peers on one VPS. `deploy/radius/Dockerfile` is `FROM freeradius/freeradius-server:3.2.8`. That line stays. Stock FreeRADIUS 3.2 learns at most one new dynamic client per second. That is acceptable: a peer is learned once (`lifetime = 0`), not once per login. It is not a reason to raise the SQL pool. After a restart the fleet relearns at that rate. The live router is still on the public path, so a restart does not depend on that relearn. CI's config check is `freeradius -XC`, matching the image `CMD` binary.
+`max_clients = 1024` (raised from 64 on fix/deploy-readiness) leaves headroom over the hub address pool; it only caps the in-memory dynamic client table. `deploy/radius/Dockerfile` is `FROM freeradius/freeradius-server:3.2.8`. That line stays. Stock FreeRADIUS 3.2 learns at most one new dynamic client per second. That is acceptable: a peer is learned once (`lifetime = 0`), not once per login. It is not a reason to raise the SQL pool. After a restart the fleet relearns at that rate. The live router is still on the public path, so a restart does not depend on that relearn. CI's config check is `freeradius -XC`, matching the image `CMD` binary.
 
 `syntropy_radius_client(src inet)` is `SECURITY DEFINER`, `search_path = pg_catalog, public`, owned by `syntropy_migrate`. It returns `nas.secret` for the router whose `wg_allowed_ip` equals `src`, `routers.status <> 'disabled'`, and `organizations.status = 'active'`. It returns no row for anything else. It never returns the `0.0.0.0/0` row. `REVOKE ALL ON FUNCTION syntropy_radius_client(inet) FROM PUBLIC` is in the same migration as `GRANT EXECUTE` to `syntropy_radius` only. Postgres grants `EXECUTE` to `PUBLIC` by default. The finance functions in `000048_accounting_journal.up.sql` already revoke it. Copy that, do not invent a weaker pattern.
 
