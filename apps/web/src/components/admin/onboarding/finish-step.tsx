@@ -3,7 +3,7 @@
 import { Check } from "lucide-react";
 import { useRouter as useNavRouter } from "next/navigation";
 import type { Router, RouterStatus } from "@/lib/api";
-import { stageLabel, stageViewState } from "@/lib/provisioning";
+import { isHardened, stageLabel, stageViewState } from "@/lib/provisioning";
 import { RouterNetworkPanel } from "@/components/admin/router-settings/network-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,7 +36,7 @@ export function FinishStepBody({
           <ReadyItem done label="Seed script generated (single-use token issued)" />
           <ReadyItem done={online} label="Tunnel online" hint={online ? undefined : "waiting for handshake"} />
           <ReadyItem
-            done={stuck ? false : status?.provision_stage === "hardened"}
+            done={stuck ? false : isHardened(status?.provision_stage)}
             label="Hardened"
             hint="automatic once the tunnel is online"
           />
