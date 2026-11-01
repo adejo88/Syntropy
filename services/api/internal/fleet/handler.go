@@ -1,8 +1,11 @@
 package fleet
 
 import (
+	"time"
+
 	"encoding/json"
 	"errors"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"io"
 	"log/slog"
 	"net/http"
@@ -1149,4 +1152,37 @@ func (h *Handler) ListBootstrapArtifacts(w http.ResponseWriter, r *http.Request)
 		arts = []BootstrapArtifactRow{}
 	}
 	httpx.WriteJSON(w, http.StatusOK, arts)
+}
+
+var revealAdminRL = ratelimit.New(5, 10*time.Minute)
+
+// RevealRouterAdmin handles POST /v1/routers/{routerId}/admin-credentials/reveal.
+// Owner-only, org-scoped (404 cross-org), audited, rate-limited per user.
+func (h *Handler) RevealRouterAdmin(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	if !revealAdminRL.Allow("router-admin:" + c.UserID.String()) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+		return
+	}
+	u, p, err := h.svc.RevealRouterAdminCredential(r.Context(), c.OrgID, id, c.UserID, c.Role)
+	if errors.Is(err, ErrRouterAdminUnavailable) {
+		httpx.WriteError(w, http.StatusConflict, "ROUTER_ADMIN_UNAVAILABLE", "No router admin credential is stored yet; bootstrap the router first")
+		return
+	}
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"username": u, "password": p})
 }

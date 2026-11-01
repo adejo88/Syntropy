@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/salanium/syntropy/services/api/internal/auditlog"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 )
 
@@ -136,4 +138,47 @@ func (s *Service) existingRouterAdmin(ctx context.Context, orgID, routerID uuid.
 		return name, *plain, nil
 	}
 	return "", "", errRouterAdminMissing
+}
+
+// ErrRouterAdminUnavailable is returned by RevealRouterAdminCredential when the
+// router has not been bootstrapped yet (no named admin stored).
+var ErrRouterAdminUnavailable = errRouterAdminMissing
+
+// CanRevealRouterAdmin is owner-only: the named admin has full policy on the
+// router, so admins/viewers of the org may not read it.
+func CanRevealRouterAdmin(r auth.Role) bool { return r == auth.RoleOwner }
+
+// RevealRouterAdminCredential returns the stored named router admin for an
+// org owner and records an audit event (never the password). It never
+// generates a credential: that would no longer match the router.
+func (s *Service) RevealRouterAdminCredential(ctx context.Context, orgID, routerID, byUser uuid.UUID, role auth.Role) (string, string, error) {
+	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+		return "", "", err
+	}
+	if !CanRevealRouterAdmin(role) {
+		return "", "", ErrForbidden
+	}
+	u, p, err := s.existingRouterAdmin(ctx, orgID, routerID)
+	outcome := "success"
+	if err != nil {
+		outcome = "unavailable"
+		if !errors.Is(err, errRouterAdminMissing) {
+			outcome = "error"
+		}
+	}
+	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
+		OrgID:       &orgID,
+		ActorUserID: &byUser,
+		Action:      "router.admin_credentials.reveal",
+		EntityType:  "router",
+		EntityID:    &routerID,
+		Metadata:    map[string]any{"outcome": outcome, "admin_user": u},
+	})
+	if err != nil {
+		if errors.Is(err, errRouterAdminMissing) {
+			return "", "", ErrRouterAdminUnavailable
+		}
+		return "", "", err
+	}
+	return u, p, nil
 }
