@@ -626,3 +626,45 @@ func TestPolicyGrantsRequiresTheBareFlag(t *testing.T) {
 		t.Fatal("revoked and missing flags must not match")
 	}
 }
+
+func TestRenamedParamRetry(t *testing.T) {
+	out, ok := renamedParamRetry([]string{"=available-from=10.66.0.0/24"}, "failure: unknown parameter available-from (/ip/service/set)")
+	if !ok || out[0] != "=address=10.66.0.0/24" {
+		t.Fatalf("got %v %v", out, ok)
+	}
+	if _, ok := renamedParamRetry([]string{"=foo=1"}, "unknown parameter foo"); ok {
+		t.Fatal("unknown alias must not retry")
+	}
+	if _, ok := renamedParamRetry([]string{"=available-from=x"}, "no such item"); ok {
+		t.Fatal("other traps must not retry")
+	}
+}
+
+func TestExecOpSetRetriesLegacyAddress(t *testing.T) {
+	var sets [][]string
+	f := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/ip/service/print":
+			return [][]string{{"!re", "=.id=*1"}, {"!done"}}
+		case "/ip/service/set":
+			sets = append(sets, words)
+			for _, w := range words {
+				if strings.HasPrefix(w, "=available-from=") {
+					return [][]string{{"!trap", "=message=unknown parameter available-from"}}
+				}
+			}
+			return [][]string{{"!done"}}
+		}
+		return [][]string{{"!done"}}
+	})
+	api := &apiConn{conn: f}
+	if err := api.login("u", "p"); err != nil {
+		t.Fatal(err)
+	}
+	ok, errMsg, _ := execOp(api, Op{Menu: "/ip/service", Action: OpSet, Match: map[string]string{"name": "api"}, Params: map[string]string{"available-from": "10.66.0.0/24"}})
+	if !ok || errMsg != "" || len(sets) != 2 {
+		t.Fatalf("ok=%v err=%q sets=%v", ok, errMsg, sets)
+	}
+}
