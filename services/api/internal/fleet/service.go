@@ -3064,9 +3064,8 @@ func (s *Service) allocatePeerIPTx(ctx context.Context, tx pgx.Tx, base string) 
 		ip := FormatPeerIP(base, octet)
 		host := strings.TrimSuffix(ip, "/32")
 		var taken bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS(SELECT 1 FROM wg_peers WHERE allowed_ip = $1::inet OR host(allowed_ip) = $2)
-		`, host, host).Scan(&taken); err != nil {
+		// Global across orgs: RLS would hide other tenants' peers here.
+		if err := tx.QueryRow(ctx, `SELECT syntropy_wg_ip_taken($1)`, host).Scan(&taken); err != nil {
 			return "", err
 		}
 		if !taken {
