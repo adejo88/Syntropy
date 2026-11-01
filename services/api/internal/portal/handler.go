@@ -22,8 +22,8 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
-	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"github.com/salanium/syntropy/services/api/internal/platformbilling"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"github.com/salanium/syntropy/services/api/internal/restore"
 )
 

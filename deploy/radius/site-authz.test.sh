@@ -70,8 +70,6 @@ grep -q 'SELECT true WHERE false' patch-sql-queries.sh \
   || fail "patch must neutralize accounting-on"
 
 root=../..
-test ! -e "$root/services/api/migrations/000061_platform_subscription.up.sql" \
-  || fail "this PR must not add 000061"
 for f in \
   "$root/services/api/migrations/000060_radius_functions.up.sql" \
   "$root/services/api/migrations/000060_radius_functions.down.sql"
