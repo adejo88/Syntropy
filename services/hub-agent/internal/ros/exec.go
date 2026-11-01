@@ -817,7 +817,9 @@ func findRowID(replies [][]string) string {
 // can mean the gateway is still on the wrong interface.
 func benignAddTrap(msg string) bool {
 	m := strings.ToLower(msg)
+	// RouterOS <=7.20 says "with such name"; 7.21 names it ("with name X").
 	return strings.Contains(m, "already have interface with such name") ||
+		strings.Contains(m, "already have interface with name") ||
 		strings.Contains(m, "device already added as bridge port") ||
 		strings.Contains(m, "already exists")
 }
