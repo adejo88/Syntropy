@@ -109,6 +109,17 @@ $C up -d worker radius web hub-agent
 $C logs api | grep setup_url
 ```
 
+### Admin console
+
+- The console (`apps/admin`) is the only place a platform-admin token is minted (origin `https://admin.syntropy.com.ng`).
+- To publish it on the VPS stack:
+  - set `CADDY_ADMIN_SITE=admin.syntropy.com.ng`;
+  - add `https://admin.syntropy.com.ng` to `SYNTROPY_CORS_ORIGINS`;
+  - point DNS for that host at the VPS, then re-run deploy.
+- Leave `CADDY_ADMIN_SITE` empty to keep the console off the internet.
+- Sign in there after setup and check that org 506a3ec4 shows as protected: suspend, delete and export all return 409 `LIVE_ORG_PROTECTED`.
+- Revoking an admin takes effect on their next request.
+
 ## 6. RADIUS forwarding switch (staged)
 
 1. **Leave the tunnel DNAT unapplied at first.** The router keeps using the public path through the `syntropy-cgnat` catch-all. Check that a hotspot login works and that `radacct` still gets updates.
