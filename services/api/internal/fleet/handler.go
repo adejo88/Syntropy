@@ -726,6 +726,26 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"devices": out})
 }
 
+// ListOnlineDevices handles GET /v1/routers/{routerId}/online-devices.
+func (h *Handler) ListOnlineDevices(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	out, err := h.svc.ListOnlineDevices(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"devices": out})
+}
+
 // ListAccessPoints handles GET /v1/routers/{routerId}/access-points.
 func (h *Handler) ListAccessPoints(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())

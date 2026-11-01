@@ -541,6 +541,7 @@ func main() {
 			r.Get("/routers/{routerId}/bootstrap-artifacts", fleetH.ListBootstrapArtifacts)
 			r.Post("/routers/{routerId}/hardening-rsc", fleetH.HardeningPackScript)
 			r.Get("/routers/{routerId}/devices", fleetH.ListDevices)
+			r.Get("/routers/{routerId}/online-devices", fleetH.ListOnlineDevices)
 			r.Post("/routers/{routerId}/devices", fleetH.RegisterDevice)
 			r.Get("/routers/{routerId}/access-points", fleetH.ListAccessPoints)
 			r.Post("/routers/{routerId}/access-points", fleetH.AddAccessPoint)
