@@ -226,7 +226,7 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 			}),
 			// No open-status-page here: it is a /ip/hotspot/user/profile
 			// parameter, and RouterOS rejects it on the server profile.
-			setOp("/ip/hotspot/user-profile", map[string]string{"name": "default"}, map[string]string{
+			setOp("/ip/hotspot/user/profile", map[string]string{"name": "default"}, map[string]string{
 				"session-timeout": "0s", "idle-timeout": "none", "shared-users": "unlimited",
 			}),
 			addOp("/ip/hotspot", map[string]string{

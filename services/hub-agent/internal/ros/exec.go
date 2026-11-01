@@ -59,7 +59,8 @@ var allowedMenus = map[string]struct{}{
 	"/ip/dhcp-server":                       {},
 	"/ip/hotspot":                           {},
 	"/ip/hotspot/profile":                   {},
-	"/ip/hotspot/user-profile":              {},
+	"/ip/hotspot/user-profile":              {}, // legacy name; API needs user/profile
+	"/ip/hotspot/user/profile":              {},
 	"/ip/hotspot/walled-garden":             {},
 	"/ip/hotspot/walled-garden/ip":          {},
 	"/ip/hotspot/ip-binding":                {},
