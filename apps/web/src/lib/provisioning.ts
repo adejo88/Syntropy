@@ -27,6 +27,11 @@ export function stageRank(stage: ProvisionStage | string | undefined): number {
   return i < 0 ? 0 : i;
 }
 
+/** True once hardening converged; later stages (managed) still count. */
+export function isHardened(stage: ProvisionStage | string | undefined): boolean {
+  return stageRank(stage) >= stageRank("hardened");
+}
+
 export function stageLabel(stage: ProvisionStage | string | undefined): string {
   return STAGE_LABELS[(stage ?? "") as ProvisionStage] ?? STAGE_LABELS[""];
 }

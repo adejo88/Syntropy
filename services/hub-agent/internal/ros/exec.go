@@ -59,7 +59,8 @@ var allowedMenus = map[string]struct{}{
 	"/ip/dhcp-server":                       {},
 	"/ip/hotspot":                           {},
 	"/ip/hotspot/profile":                   {},
-	"/ip/hotspot/user-profile":              {},
+	"/ip/hotspot/user-profile":              {}, // legacy name; API needs user/profile
+	"/ip/hotspot/user/profile":              {},
 	"/ip/hotspot/walled-garden":             {},
 	"/ip/hotspot/walled-garden/ip":          {},
 	"/ip/hotspot/ip-binding":                {},
@@ -631,7 +632,11 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 			}
 			return false, redact(msg, secret), ""
 		}
+		portNote := alignTunnelRadiusPorts(api, addr)
 		obs := coaObserve(api)
+		if portNote != "" {
+			obs += "; " + portNote
+		}
 		diag := redact(note+"; "+groupStatus+"; "+userRoles(api)+"; "+obs, secret)
 		// A print that cannot see the client means the secret was not stored.
 		// RouterOS then discards CoA with no NAK. Do not report that as applied.
@@ -739,6 +744,14 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 		}
 		words := append([]string{op.Menu + "/set", "=.id=" + id}, params...)
 		if err := expectDone(api, words); err != nil {
+			// ROS 7.24 renamed /ip/service address= to available-from=; older
+			// 7.x (e.g. 7.21) rejects the new name. Retry once with the alias.
+			if alt, ok := renamedParamRetry(params, err.Error()); ok {
+				words = append([]string{op.Menu + "/set", "=.id=" + id}, alt...)
+				if err2 := expectDone(api, words); err2 == nil {
+					return true, "", "applied with legacy parameter name"
+				}
+			}
 			return false, err.Error(), ""
 		}
 		return true, "", ""
@@ -817,7 +830,9 @@ func findRowID(replies [][]string) string {
 // can mean the gateway is still on the wrong interface.
 func benignAddTrap(msg string) bool {
 	m := strings.ToLower(msg)
+	// RouterOS <=7.20 says "with such name"; 7.21 names it ("with name X").
 	return strings.Contains(m, "already have interface with such name") ||
+		strings.Contains(m, "already have interface with name") ||
 		strings.Contains(m, "device already added as bridge port") ||
 		strings.Contains(m, "already exists")
 }
@@ -874,4 +889,83 @@ func paramWords(m map[string]string) []string {
 		out = append(out, "="+k+"="+m[k])
 	}
 	return out
+}
+
+// paramAliases maps a RouterOS parameter to its name on other 7.x releases.
+var paramAliases = map[string]string{
+	"available-from": "address",
+	"address":        "available-from",
+}
+
+// renamedParamRetry rewrites params when the trap is "unknown parameter X"
+// and X has a known alias on other RouterOS versions.
+func renamedParamRetry(params []string, msg string) ([]string, bool) {
+	m := strings.ToLower(msg)
+	const marker = "unknown parameter "
+	i := strings.Index(m, marker)
+	if i < 0 {
+		return nil, false
+	}
+	rest := m[i+len(marker):]
+	if j := strings.IndexAny(rest, " ("); j >= 0 {
+		rest = rest[:j]
+	}
+	alias, ok := paramAliases[rest]
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, len(params))
+	found := false
+	for k, w := range params {
+		if strings.HasPrefix(w, "="+rest+"=") {
+			out[k] = "=" + alias + "=" + strings.TrimPrefix(w, "="+rest+"=")
+			found = true
+		} else {
+			out[k] = w
+		}
+	}
+	return out, found
+}
+
+// alignTunnelRadiusPorts fixes the hotspot RADIUS row (comment syntropy-radius)
+// when it points at the hub tunnel address with non-standard ports. The hub
+// DNATs only 1812/1813 to FreeRADIUS; enrolments that copied the public host
+// mapping (lab 1822/1823) never delivered accounting, so sessions never
+// showed online. Only the two port fields are touched; the secret is not.
+func alignTunnelRadiusPorts(api *apiConn, hubAddr string) string {
+	replies, err := api.talk([]string{"/radius/print", "?comment=syntropy-radius"})
+	if err != nil || replyTrap(replies) != "" {
+		return "radius-ports=unread"
+	}
+	fixed := 0
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		var id, address, auth, acct string
+		for _, w := range sent[1:] {
+			switch {
+			case strings.HasPrefix(w, "=.id="):
+				id = strings.TrimPrefix(w, "=.id=")
+			case strings.HasPrefix(w, "=address="):
+				address = strings.TrimPrefix(w, "=address=")
+			case strings.HasPrefix(w, "=authentication-port="):
+				auth = strings.TrimPrefix(w, "=authentication-port=")
+			case strings.HasPrefix(w, "=accounting-port="):
+				acct = strings.TrimPrefix(w, "=accounting-port=")
+			}
+		}
+		if id == "" || address != hubAddr || (auth == "1812" && acct == "1813") {
+			continue
+		}
+		if err := expectDone(api, []string{"/radius/set", "=.id=" + id,
+			"=authentication-port=1812", "=accounting-port=1813"}); err != nil {
+			return "radius-ports=fail"
+		}
+		fixed++
+	}
+	if fixed > 0 {
+		return fmt.Sprintf("radius-ports=fixed:%d", fixed)
+	}
+	return ""
 }

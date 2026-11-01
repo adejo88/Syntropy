@@ -247,6 +247,7 @@ func TestTrapDoneIsNotReadByNextCommand(t *testing.T) {
 func TestExecOpAddAlreadyPresentIsSuccess(t *testing.T) {
 	for _, msg := range []string{
 		"failure: already have interface with such name",
+		"failure: already have interface with name bridge-syntropy-hs (/interface/bridge/add)",
 		"failure: device already added as bridge port",
 		"failure: already exists",
 	} {
@@ -623,5 +624,76 @@ func TestPolicyGrantsRequiresTheBareFlag(t *testing.T) {
 	}
 	if policyGrants(list, "password") || policyGrants(list, "api") {
 		t.Fatal("revoked and missing flags must not match")
+	}
+}
+
+func TestRenamedParamRetry(t *testing.T) {
+	out, ok := renamedParamRetry([]string{"=available-from=10.66.0.0/24"}, "failure: unknown parameter available-from (/ip/service/set)")
+	if !ok || out[0] != "=address=10.66.0.0/24" {
+		t.Fatalf("got %v %v", out, ok)
+	}
+	if _, ok := renamedParamRetry([]string{"=foo=1"}, "unknown parameter foo"); ok {
+		t.Fatal("unknown alias must not retry")
+	}
+	if _, ok := renamedParamRetry([]string{"=available-from=x"}, "no such item"); ok {
+		t.Fatal("other traps must not retry")
+	}
+}
+
+func TestExecOpSetRetriesLegacyAddress(t *testing.T) {
+	var sets [][]string
+	f := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/ip/service/print":
+			return [][]string{{"!re", "=.id=*1"}, {"!done"}}
+		case "/ip/service/set":
+			sets = append(sets, words)
+			for _, w := range words {
+				if strings.HasPrefix(w, "=available-from=") {
+					return [][]string{{"!trap", "=message=unknown parameter available-from"}}
+				}
+			}
+			return [][]string{{"!done"}}
+		}
+		return [][]string{{"!done"}}
+	})
+	api := &apiConn{conn: f}
+	if err := api.login("u", "p"); err != nil {
+		t.Fatal(err)
+	}
+	ok, errMsg, _ := execOp(api, Op{Menu: "/ip/service", Action: OpSet, Match: map[string]string{"name": "api"}, Params: map[string]string{"available-from": "10.66.0.0/24"}})
+	if !ok || errMsg != "" || len(sets) != 2 {
+		t.Fatalf("ok=%v err=%q sets=%v", ok, errMsg, sets)
+	}
+}
+
+func TestAlignTunnelRadiusPorts(t *testing.T) {
+	var sets [][]string
+	f := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/radius/print":
+			return [][]string{
+				{"!re", "=.id=*1", "=address=10.0.0.1", "=authentication-port=1812", "=accounting-port=1823"},
+				{"!re", "=.id=*2", "=address=192.168.1.177", "=authentication-port=1822", "=accounting-port=1823"},
+				{"!re", "=.id=*3", "=address=10.0.0.1", "=authentication-port=1812", "=accounting-port=1813"},
+				{"!done"}}
+		case "/radius/set":
+			sets = append(sets, words)
+		}
+		return [][]string{{"!done"}}
+	})
+	api := &apiConn{conn: f}
+	if note := alignTunnelRadiusPorts(api, "10.0.0.1"); note != "radius-ports=fixed:1" {
+		t.Fatalf("note=%q", note)
+	}
+	if len(sets) != 1 || sets[0][1] != "=.id=*1" {
+		t.Fatalf("sets=%v", sets)
+	}
+	for _, w := range sets[0] {
+		if strings.HasPrefix(w, "=secret=") {
+			t.Fatal("must not touch secret")
+		}
 	}
 }

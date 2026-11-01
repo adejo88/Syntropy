@@ -21,8 +21,17 @@ function apiProxyTarget(): string {
 
 const apiTarget = apiProxyTarget();
 
+// Dev server only: hosts other than localhost (e.g. a LAN IP that hotspot
+// clients reach the portal on) must be listed or Next blocks /_next dev
+// resources and the page never hydrates (buttons do nothing).
+const allowedDevOrigins = (process.env.SYNTROPY_DEV_ALLOWED_ORIGINS ?? "")
+  .split(",")
+  .map((h) => h.trim())
+  .filter(Boolean);
+
 const nextConfig: NextConfig = {
   output: "standalone",
+  ...(allowedDevOrigins.length ? { allowedDevOrigins } : {}),
   async headers() {
     return [{ source: "/p/:path*", headers: [
       { key: "Referrer-Policy", value: "no-referrer" },

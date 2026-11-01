@@ -1391,21 +1391,53 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID, byUser uuid
 	}
 	force := !CanHardDeleteRouter(ents, pays)
 	if force {
-		// Force-cascade: clean dependent records then the router itself.
-		_, _ = s.pool.Exec(ctx, `DELETE FROM enrollment_tokens WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM wg_peers WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM session_bindings WHERE nas_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM router_bootstrap_artifacts WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM entitlements WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM payment_intents WHERE router_id = $1`, routerID)
+		// Settled money (payments / finance contracts) must never be destroyed
+		// by a router delete; refuse with a conflict instead of a 500.
+		var money int64
+		if err := s.pool.QueryRow(ctx, `
+			SELECT
+				(SELECT COUNT(*) FROM payments p JOIN payment_intents pi ON pi.id = p.intent_id WHERE pi.router_id = $1) +
+				(SELECT COUNT(*) FROM finance_contracts fc JOIN entitlements e ON e.id = fc.entitlement_id WHERE e.router_id = $1)
+		`, routerID).Scan(&money); err != nil {
+			return err
+		}
+		if money > 0 {
+			return ErrConflict
+		}
 	}
-	tag, err := s.pool.Exec(ctx, `DELETE FROM routers WHERE id = $1 AND org_id = $2`, routerID, orgID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if force {
+		// Force-cascade inside one transaction so a failure cannot leave the
+		// router half-deleted. Redeemed vouchers keep their status/history but
+		// drop the link to the entitlement being removed.
+		for _, q := range []string{
+			`UPDATE vouchers SET redeemed_entitlement_id = NULL WHERE redeemed_entitlement_id IN (SELECT id FROM entitlements WHERE router_id = $1)`,
+			`UPDATE devices SET entitlement_id = NULL WHERE entitlement_id IN (SELECT id FROM entitlements WHERE router_id = $1)`,
+			`DELETE FROM session_bindings WHERE nas_id = $1`,
+			`DELETE FROM customer_claims WHERE intent_id IN (SELECT id FROM payment_intents WHERE router_id = $1)`,
+			`DELETE FROM entitlements WHERE router_id = $1`,
+			`DELETE FROM payment_intents WHERE router_id = $1`,
+		} {
+			if _, err := tx.Exec(ctx, q, routerID); err != nil {
+				return err
+			}
+		}
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM routers WHERE id = $1 AND org_id = $2`, routerID, orgID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.cleanupDeletedRouter(ctx, orgID, routerID)
 	// Recorded after the delete succeeded; the router row is gone, so the
 	// audit metadata is the only surviving record of what was removed.
 	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
@@ -2599,6 +2631,10 @@ type BootstrapArtifactRow struct {
 // newest generation first (EN-18). Only the newest artifact is ever
 // importable; everything older is flagged superseded for the UI banner.
 func (s *Service) ListBootstrapArtifacts(ctx context.Context, orgID, routerID uuid.UUID) ([]BootstrapArtifactRow, error) {
+	// 404 for another org's router, same as every other /routers/{id} route.
+	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, kind, mode, generation, created_at, expires_at,
 		       download_count, max_downloads, last_downloaded_at, revoked_at
@@ -2852,4 +2888,42 @@ func subnetBase24(cidr string) string {
 		return parts[0] + "." + parts[1] + "." + parts[2]
 	}
 	return "10.66.0"
+}
+
+// deleteRouterNASSQL removes the router's tier-A RADIUS client. nas.router_id
+// has no FK, so without this a deleted router left a live client (and its org
+// secret) for its old tunnel IP. The CGNAT catch-all is never touched.
+const deleteRouterNASSQL = `
+		DELETE FROM nas
+		 WHERE router_id = $1 AND org_id = $2
+		   AND nasname IS DISTINCT FROM '0.0.0.0/0'
+		   AND shortname IS DISTINCT FROM 'syntropy-cgnat'`
+
+// cleanupDeletedRouter drops state that outlives the routers row: the SQL
+// NAS client and the hub WireGuard peer. Best-effort; failures are logged.
+func (s *Service) cleanupDeletedRouter(ctx context.Context, orgID, routerID uuid.UUID) {
+	if _, err := s.pool.Exec(ctx, deleteRouterNASSQL, routerID, orgID); err != nil {
+		slog.Warn("router delete: nas cleanup", "router_id", routerID, "error", err, "component", "fleet")
+	}
+	hub := s.hub
+	if hub == nil || !hub.Enabled() {
+		return
+	}
+	go func(rid string) {
+		pctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		peers, err := hub.ListStorePeers(pctx)
+		if err != nil {
+			slog.Warn("router delete: hub peer list", "error", err, "component", "fleet")
+			return
+		}
+		for _, peer := range peers {
+			if peer.RouterID != rid {
+				continue
+			}
+			if err := hub.RemovePeer(pctx, peer.PublicKey); err != nil {
+				slog.Warn("router delete: hub peer remove", "error", err, "component", "fleet")
+			}
+		}
+	}(routerID.String())
 }
