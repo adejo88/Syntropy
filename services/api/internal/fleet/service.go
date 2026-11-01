@@ -1391,20 +1391,51 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID, byUser uuid
 	}
 	force := !CanHardDeleteRouter(ents, pays)
 	if force {
-		// Force-cascade: clean dependent records then the router itself.
-		_, _ = s.pool.Exec(ctx, `DELETE FROM enrollment_tokens WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM wg_peers WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM session_bindings WHERE nas_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM router_bootstrap_artifacts WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM entitlements WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM payment_intents WHERE router_id = $1`, routerID)
+		// Settled money (payments / finance contracts) must never be destroyed
+		// by a router delete; refuse with a conflict instead of a 500.
+		var money int64
+		if err := s.pool.QueryRow(ctx, `
+			SELECT
+				(SELECT COUNT(*) FROM payments p JOIN payment_intents pi ON pi.id = p.intent_id WHERE pi.router_id = $1) +
+				(SELECT COUNT(*) FROM finance_contracts fc JOIN entitlements e ON e.id = fc.entitlement_id WHERE e.router_id = $1)
+		`, routerID).Scan(&money); err != nil {
+			return err
+		}
+		if money > 0 {
+			return ErrConflict
+		}
 	}
-	tag, err := s.pool.Exec(ctx, `DELETE FROM routers WHERE id = $1 AND org_id = $2`, routerID, orgID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if force {
+		// Force-cascade inside one transaction so a failure cannot leave the
+		// router half-deleted. Redeemed vouchers keep their status/history but
+		// drop the link to the entitlement being removed.
+		for _, q := range []string{
+			`UPDATE vouchers SET redeemed_entitlement_id = NULL WHERE redeemed_entitlement_id IN (SELECT id FROM entitlements WHERE router_id = $1)`,
+			`UPDATE devices SET entitlement_id = NULL WHERE entitlement_id IN (SELECT id FROM entitlements WHERE router_id = $1)`,
+			`DELETE FROM session_bindings WHERE nas_id = $1`,
+			`DELETE FROM customer_claims WHERE intent_id IN (SELECT id FROM payment_intents WHERE router_id = $1)`,
+			`DELETE FROM entitlements WHERE router_id = $1`,
+			`DELETE FROM payment_intents WHERE router_id = $1`,
+		} {
+			if _, err := tx.Exec(ctx, q, routerID); err != nil {
+				return err
+			}
+		}
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM routers WHERE id = $1 AND org_id = $2`, routerID, orgID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	s.cleanupDeletedRouter(ctx, orgID, routerID)
 	// Recorded after the delete succeeded; the router row is gone, so the
