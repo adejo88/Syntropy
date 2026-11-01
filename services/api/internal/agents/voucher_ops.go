@@ -192,6 +192,15 @@ func (s *Service) VoidVoucher(ctx context.Context, orgID, voucherID, byUser uuid
 		return err
 	}
 	if tag.RowsAffected() == 0 {
+		// Another org's (or a missing) voucher is 404, not 409: only a voucher
+		// this org owns can be "already used/voided".
+		var exists bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM vouchers WHERE id = $1 AND org_id = $2)`, voucherID, orgID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNotFound
+		}
 		return ErrConflict
 	}
 	s.recordAudit(ctx, auditlog.Event{

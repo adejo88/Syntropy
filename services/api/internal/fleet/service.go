@@ -2631,6 +2631,10 @@ type BootstrapArtifactRow struct {
 // newest generation first (EN-18). Only the newest artifact is ever
 // importable; everything older is flagged superseded for the UI banner.
 func (s *Service) ListBootstrapArtifacts(ctx context.Context, orgID, routerID uuid.UUID) ([]BootstrapArtifactRow, error) {
+	// 404 for another org's router, same as every other /routers/{id} route.
+	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, kind, mode, generation, created_at, expires_at,
 		       download_count, max_downloads, last_downloaded_at, revoked_at
