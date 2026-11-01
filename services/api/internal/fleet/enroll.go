@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -178,6 +179,16 @@ type enrollNetContext struct {
 	profileReady    bool
 }
 
+// hubEndpointPort is the port of SYNTROPY_WG_HUB_ENDPOINT, or 51820 when the
+// endpoint has no usable port. A ready org network profile still overrides it.
+func hubEndpointPort(endpoint string) int {
+	port, err := strconv.Atoi(portOnly(strings.TrimSpace(endpoint), "51820"))
+	if err != nil || port <= 0 || port > 65535 {
+		return 51820
+	}
+	return port
+}
+
 func (s *Service) enrollNetContext(ctx context.Context, orgID uuid.UUID) (enrollNetContext, error) {
 	nc := enrollNetContext{
 		hubEndpointPort: 51820,
@@ -220,6 +231,7 @@ func (s *Service) enrollNetContext(ctx context.Context, orgID uuid.UUID) (enroll
 		profWGKey != nil && *profWGKey != "" && profRadius != nil && *profRadius != ""
 
 	nc.hubEndpointHost = hostOnly(s.wgEndpoint)
+	nc.hubEndpointPort = hubEndpointPort(s.wgEndpoint)
 	if profReady {
 		if profHost != nil && *profHost != "" {
 			port := 51820
@@ -479,10 +491,7 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 		slog.Error("enroll hub peer registration failed", "router_id", routerID, "error", err, "component", "fleet")
 	}
 
-	radiusHost := strings.TrimSpace(s.hubWGAddress())
-	if radiusHost == "" {
-		radiusHost = nc.radiusHost
-	}
+	radiusHost, authPort, acctPort := enrollRadiusTarget(s.hubWGAddress(), nc.radiusHost, nc.radiusAuthPort, nc.radiusAcctPort)
 	resp := enrollResponseData{
 		TunnelIP:        ipOnly,
 		TunnelSubnet:    nc.mgmtSubnet,
@@ -491,8 +500,8 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 		HubPubKey:       nc.hubPubKey,
 		HubCoaIP:        nc.hubCoaIP,
 		RadiusHost:      radiusHost,
-		RadiusAuthPort:  nc.radiusAuthPort,
-		RadiusAcctPort:  nc.radiusAcctPort,
+		RadiusAuthPort:  authPort,
+		RadiusAcctPort:  acctPort,
 		RadiusSecret:    nc.orgSecret,
 		EdgeUser:        edgeUser,
 		EdgePassword:    edgePass,
@@ -612,4 +621,15 @@ func (s *Service) reject(ctx context.Context, reason string, routerID, orgID uui
 		})
 	}
 	return EnrollRejection{Err: ErrEnrollRejected, Reason: code}
+}
+
+// enrollRadiusTarget picks the /radius address and ports for an enrolled
+// router. Over the tunnel the hub DNATs only 1812/1813 to FreeRADIUS; the
+// profile ports are the public host mapping (lab: 1822/1823) and silently
+// black-hole accounting when sent to the hub address.
+func enrollRadiusTarget(hubAddr, publicHost string, auth, acct int) (string, int, int) {
+	if h := strings.TrimSpace(hubAddr); h != "" {
+		return h, TunnelRadiusAuthPort, TunnelRadiusAcctPort
+	}
+	return publicHost, auth, acct
 }
