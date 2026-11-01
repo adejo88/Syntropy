@@ -104,7 +104,7 @@ func TestNetworkConfigOps(t *testing.T) {
 func allowedMenuKey(menu string) bool {
 	switch menu {
 	case "/ip/pool", "/ip/address", "/ip/dhcp-server/network", "/ip/dhcp-server/option",
-		"/ip/dhcp-server", "/ip/dhcp-server/lease", "/ip/hotspot", "/ip/hotspot/profile", "/ip/hotspot/user-profile",
+		"/ip/dhcp-server", "/ip/dhcp-server/lease", "/ip/hotspot", "/ip/hotspot/profile", "/ip/hotspot/user/profile",
 		"/ip/hotspot/walled-garden", "/ip/hotspot/walled-garden/ip", "/ip/hotspot/ip-binding",
 		"/ip/firewall/filter", "/ip/firewall/nat", "/ip/firewall/address-list", "/ip/firewall/mangle",
 		"/ip/dns/static", "/interface/bridge", "/interface/bridge/port", "/interface/bridge/vlan",

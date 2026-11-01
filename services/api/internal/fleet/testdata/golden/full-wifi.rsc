@@ -188,7 +188,10 @@
 # --- 2c. Management OOB (192.168.88.0/24) - not for customers ---
 :do { /interface bridge add name=bridge-syntropy-mgmt comment=syntropy-mgmt } on-error={}
 :do { /ip address remove [find comment=syntropy-mgmt-oob] } on-error={}
-/ip address add address=192.168.88.1/24 interface=bridge-syntropy-mgmt comment=syntropy-mgmt-oob
+:global synOOBClash false
+:global synOOBClash; :foreach a in=[/ip address find where interface!=bridge-syntropy-mgmt] do={ :local ad [/ip address get $a address]; :local ip [:toip [:pick $ad 0 [:find $ad "/"]]]; :if (($ip in 192.168.88.0/24) || ([/ip address get $a network] = 192.168.88.0)) do={ :set synOOBClash true } }
+:global synOOBClash; :foreach c in=[/ip dhcp-client find] do={ :do { :local gw [:toip [/ip dhcp-client get $c gateway]]; :if ([:typeof $gw] = "ip" && ($gw in 192.168.88.0/24)) do={ :set synOOBClash true } } on-error={} }
+:global synOOBClash; :if ($synOOBClash) do={ :log warning "SYNTROPY: WAN overlaps 192.168.88.0/24 - management OOB address skipped (use the WG tunnel)" } else={ /ip address add address=192.168.88.1/24 interface=bridge-syntropy-mgmt comment=syntropy-mgmt-oob }
 # RB-05: the OOB subnet exists on bridge-syntropy-mgmt only. Duplicating it
 # on the factory bridge put the same /24 on two L3 interfaces (ARP-flux);
 # OOB access = attach a port to the mgmt bridge, or use the WG tunnel.
@@ -304,7 +307,8 @@
 # If the import dies mid-firewall this strips the syntropy filter set 90s
 # later so the board stays reachable; a completed import disarms it.
 :do { /system scheduler remove [find name=syntropy-rollback] } on-error={}
-/system scheduler add name=syntropy-rollback interval=90s start-time=startup on-event=":log error \"SYNTROPY: ROLLBACK fired - stripping syntropy firewall rules\"; :do { /ip firewall filter remove [find where !dynamic and comment~\"syntropy-\"] } on-error={}; /system scheduler remove [find name=syntropy-rollback]" comment=syntropy-rollback
+:global synRolledBack false
+/system scheduler add name=syntropy-rollback interval=90s start-time=startup on-event=":log error \"SYNTROPY: ROLLBACK fired - stripping syntropy firewall rules\"; :global synRolledBack; :set synRolledBack true; :do { /ip firewall filter remove [find where !dynamic and comment=\"syntropy-input-final-drop\"] } on-error={}; :do { /ip firewall filter remove [find where !dynamic and comment~\"syntropy-\"] } on-error={}; /system scheduler remove [find name=syntropy-rollback]" comment=syntropy-rollback
 
 # --- Firewall: baseline hardening (wipe defconf + syntropy, rebuild fail-safe) ---
 # Order matters: management accepts first, restrictions next, terminal drop LAST.
@@ -367,7 +371,7 @@
 :do { /ip firewall filter add chain=forward action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-fwd-new } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface-list=WAN connection-state=new comment=syntropy-drop-wan-fwd-new" }
 :do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=80,443,64872-64875 in-interface=vlan-syntropy-hs comment=syntropy-hotspot-local } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=accept protocol=tcp dst-port=80,443,64872-64875 in-interface=vlan-syntropy-hs comment=syntropy-hotspot-local" }
 # Terminal input drop: everything not accepted above is refused (guests cannot reach SSH/Winbox/API)
-:do { /ip firewall filter add chain=input action=drop comment=syntropy-input-final-drop } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop comment=syntropy-input-final-drop" }
+:global synRolledBack; :if ($synRolledBack = true) do={ :log error "SYNTROPY: rollback already fired - terminal input drop NOT added" } else={ :if ([:len [/ip firewall filter find where !dynamic and chain=input and action=accept and comment="syntropy-input-est"]] > 0 && [:len [/ip firewall filter find where !dynamic and chain=input and action=accept and comment="syntropy-wg-listen"]] > 0 && [:len [/ip firewall filter find where !dynamic and chain=input and action=accept and comment="syntropy-mgmt-wg"]] > 0 && [:len [/ip firewall filter find where !dynamic and chain=input and action=accept and comment="syntropy-mgmt-local"]] > 0) do={ :do { /ip firewall filter add chain=input action=drop comment=syntropy-input-final-drop } on-error={ :log error "SYNTROPY: firewall rule failed: chain=input action=drop comment=syntropy-input-final-drop" } } else={ :log error "SYNTROPY: management accepts missing - terminal input drop NOT added" } }
 :do { /ip firewall filter add chain=forward action=drop in-interface=vlan-syntropy-hs out-interface=wg-syntropy comment=syntropy-fwd-block-guest-wg } on-error={ :log error "SYNTROPY: firewall rule failed: chain=forward action=drop in-interface=vlan-syntropy-hs out-interface=wg-syntropy comment=syntropy-fwd-block-guest-wg" }
 
 :do { /ip firewall nat add chain=srcnat action=masquerade out-interface=ether1 comment=syntropy-nat } on-error={ :log error "SYNTROPY: firewall rule failed: /ip firewall nat add chain=srcnat action=masquerade out-interface=ether1 comment=syntropy-nat" }
@@ -430,8 +434,8 @@
   } else={
     :do { [:parse "/interface wireless security-profiles remove [find name=syntropy-guest-open]"] } on-error={}
     :do { [:parse "/interface wireless security-profiles add name=syntropy-guest-open mode=none"] } on-error={}
-    :do { /interface wireless set [find default-name=$synRadio] mode=ap-bridge ssid="Syntropy WIFI" security-profile=syntropy-guest-open country="Nigeria" disabled=no band=2ghz-b/g/n } on-error={}
-    :do { /interface wireless set [find name=$synRadio] mode=ap-bridge ssid="Syntropy WIFI" security-profile=syntropy-guest-open disabled=no } on-error={}
+    :do { [:parse "/interface wireless set [find default-name=$synRadio] mode=ap-bridge ssid=\"Syntropy WIFI\" security-profile=syntropy-guest-open country=\"Nigeria\" disabled=no band=2ghz-b/g/n"] } on-error={}
+    :do { [:parse "/interface wireless set [find name=$synRadio] mode=ap-bridge ssid=\"Syntropy WIFI\" security-profile=syntropy-guest-open disabled=no"] } on-error={}
     :do { /interface bridge port add bridge=bridge-syntropy-hs interface=$synRadio pvid=100 frame-types=admit-only-untagged-and-priority-tagged ingress-filtering=yes comment=syntropy-hs-port } on-error={ :log error "SYNTROPY: wifi bridge port add failed" }
     :do { /interface bridge vlan set [find comment=syntropy-vlan-100] untagged=([/interface bridge vlan get [find comment=syntropy-vlan-100] untagged],$synRadio) } on-error={ :log error "SYNTROPY: guest VLAN radio member failed" }
   }
