@@ -631,6 +631,8 @@ func main() {
 			r.Use(middleware.Authenticate(tokenSvc))
 			r.Use(middleware.RequireTyp("member"))
 			r.Use(middleware.RequirePlatformAdmin())
+			// A revoked or disabled admin loses access now, not at token expiry.
+			r.Use(middleware.RequireLivePlatformAdmin(middleware.DBPlatformAdminLookup(pool)))
 			r.Post("/activation/codes", activationH.Mint)
 			r.Get("/activation/codes", activationH.List)
 			r.Post("/activation/codes/{codeId}/void", activationH.Void)
