@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  isHardened,
   handshakeFresh,
   isStuck,
   stageLabel,
@@ -57,4 +58,12 @@ test("stageViewState collapses status into badge state", () => {
   assert.deepEqual(stale, { stage: "seeding", stuck: true });
   const none = stageViewState(undefined, now);
   assert.deepEqual(none, { stage: "", stuck: true });
+});
+
+test("isHardened counts hardened and managed, not earlier stages", () => {
+  assert.equal(isHardened("hardened"), true);
+  assert.equal(isHardened("managed"), true);
+  assert.equal(isHardened("enrolled"), false);
+  assert.equal(isHardened("failed"), false);
+  assert.equal(isHardened(undefined), false);
 });
