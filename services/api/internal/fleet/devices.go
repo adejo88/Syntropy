@@ -289,3 +289,51 @@ func (s *Service) RevokeDevice(ctx context.Context, orgID, deviceID, byUser uuid
 	}
 	return tx.Commit(ctx)
 }
+
+// onlineDevicesSQL lists open accounting sessions on one router. radacct has
+// no org column; the router (already org-checked) is matched by its tunnel
+// address, and entitlement details join only within the same org.
+const onlineDevicesSQL = `
+		SELECT ra.radacctid, ra.username, COALESCE(ra.callingstationid,''),
+		       COALESCE(host(ra.framedipaddress),''), ra.acctstarttime, ra.acctupdatetime,
+		       COALESCE(ra.acctsessiontime,0),
+		       COALESCE(ra.acctinputoctets,0) + COALESCE(ra.acctoutputoctets,0),
+		       e.id, e.package_snapshot->>'name'
+		FROM radacct ra
+		JOIN routers r ON r.id = $2 AND r.org_id = $1 AND r.wg_allowed_ip IS NOT NULL
+		LEFT JOIN session_bindings sb ON sb.radius_username = ra.username
+		LEFT JOIN entitlements e ON e.id = sb.entitlement_id AND e.org_id = $1
+		WHERE ra.acctstoptime IS NULL
+		  AND host(ra.nasipaddress) = host(r.wg_allowed_ip)
+		ORDER BY ra.acctstarttime DESC NULLS LAST
+		LIMIT 500`
+
+// ListOnlineDevices returns devices with an open RADIUS session on the router.
+func (s *Service) ListOnlineDevices(ctx context.Context, orgID, routerID uuid.UUID) ([]map[string]any, error) {
+	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, onlineDevicesSQL, orgID, routerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id int64
+		var user, mac, ip string
+		var start, upd *time.Time
+		var secs, octets int64
+		var entID *uuid.UUID
+		var pkg *string
+		if err := rows.Scan(&id, &user, &mac, &ip, &start, &upd, &secs, &octets, &entID, &pkg); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{
+			"radacct_id": id, "username": user, "mac_address": mac, "ip_address": ip,
+			"started_at": start, "updated_at": upd, "session_time_sec": secs,
+			"total_octets": octets, "entitlement_id": entID, "package_name": pkg,
+		})
+	}
+	return out, rows.Err()
+}

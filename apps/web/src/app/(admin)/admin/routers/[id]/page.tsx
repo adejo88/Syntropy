@@ -27,6 +27,7 @@ import {
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { RouterOnlineDevicesCard } from "@/components/admin/router-settings/online-devices-card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -137,6 +138,9 @@ export default function RouterSettingsPage() {
             </TabsList>
             <TabsContent value="overview" className="mt-4">
               <RouterOverviewPanel router={router} status={status} />
+              <div className="mt-4">
+                <RouterOnlineDevicesCard token={token} routerId={router.id} />
+              </div>
             </TabsContent>
             <TabsContent value="details" className="mt-4">
               <RouterDetailsPanel
