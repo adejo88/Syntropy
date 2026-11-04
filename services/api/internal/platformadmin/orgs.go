@@ -35,6 +35,10 @@ var (
 	ErrForbidden      = errors.New("platformadmin: platform admin required")
 	ErrInvalidInput   = errors.New("platformadmin: invalid input")
 	ErrNoSubscription = errors.New("platformadmin: no subscription")
+	ErrOrgDeleted     = errors.New("platformadmin: org deleted")
+	ErrOrgPurged      = errors.New("platformadmin: org purged")
+	ErrNotDeleted     = errors.New("platformadmin: org not deleted")
+	ErrUndeleteWindow = errors.New("platformadmin: restore window over")
 )
 
 // Org is a directory row. It has no secrets.
@@ -45,6 +49,28 @@ type Org struct {
 	Status             string    `json:"status"`
 	CreatedAt          time.Time `json:"created_at"`
 	SubscriptionStatus *string   `json:"subscription_status"`
+	// DeletedAt starts the 30-day restore window; PurgeAfter is its end.
+	DeletedAt  *time.Time `json:"deleted_at"`
+	PurgeAfter *time.Time `json:"purge_after"`
+	PurgedAt   *time.Time `json:"purged_at"`
+}
+
+// PurgeWindow is how long a deleted org can be undeleted (FR-72).
+const PurgeWindow = 30 * 24 * time.Hour
+
+const directorySQL = `
+	SELECT d.id, d.name, d.status, d.created_at, d.subscription_status, l.deleted_at, l.purged_at
+	FROM platform_list_directory() d LEFT JOIN platform_org_lifecycle() l ON l.id = d.id`
+
+func scanOrg(row pgx.Row, o *Org) error {
+	if err := row.Scan(&o.ID, &o.Name, &o.Status, &o.CreatedAt, &o.SubscriptionStatus, &o.DeletedAt, &o.PurgedAt); err != nil {
+		return err
+	}
+	if o.DeletedAt != nil && o.PurgedAt == nil {
+		t := o.DeletedAt.Add(PurgeWindow)
+		o.PurgeAfter = &t
+	}
+	return nil
 }
 
 // Service is the platform directory, status, export, and admin-flag API.
@@ -62,9 +88,7 @@ func NewService(pool *pgxpool.Pool, tokens *auth.TokenService) *Service {
 
 // List returns every organization when the platform GUC is on.
 func (s *Service) List(ctx context.Context) ([]Org, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, status, created_at, subscription_status FROM platform_list_directory()
-	`)
+	rows, err := s.pool.Query(ctx, directorySQL)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +96,7 @@ func (s *Service) List(ctx context.Context) ([]Org, error) {
 	out := []Org{}
 	for rows.Next() {
 		var o Org
-		if err := rows.Scan(&o.ID, &o.Name, &o.Status, &o.CreatedAt, &o.SubscriptionStatus); err != nil {
+		if err := scanOrg(rows, &o); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
@@ -83,10 +107,7 @@ func (s *Service) List(ctx context.Context) ([]Org, error) {
 // Get returns one organization, or ErrNotFound.
 func (s *Service) Get(ctx context.Context, orgID uuid.UUID) (Org, error) {
 	var o Org
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, name, status, created_at, subscription_status
-		FROM platform_list_directory() WHERE id = $1
-	`, orgID).Scan(&o.ID, &o.Name, &o.Status, &o.CreatedAt, &o.SubscriptionStatus)
+	err := scanOrg(s.pool.QueryRow(ctx, directorySQL+` WHERE d.id = $1`, orgID), &o)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Org{}, ErrNotFound
 	}
@@ -112,6 +133,30 @@ func (s *Service) SetStatus(ctx context.Context, actor, orgID uuid.UUID, status,
 	}
 	_, err = s.pool.Exec(ctx, `SELECT syntropy_platform_set_org_status($1, $2, $3)`, orgID, status, actor)
 	return mapDBErr(err)
+}
+
+// Undelete restores a soft-deleted org to its previous status within the
+// 30-day window (FR-72). The org name must be typed to confirm.
+func (s *Service) Undelete(ctx context.Context, actor, orgID uuid.UUID, confirmName string) (Org, error) {
+	var out string
+	if err := s.pool.QueryRow(ctx, `SELECT syntropy_platform_undelete_org($1, $2, $3)`, actor, orgID, confirmName).Scan(&out); err != nil {
+		return Org{}, mapDBErr(err)
+	}
+	switch out {
+	case "ok":
+		return s.Get(ctx, orgID)
+	case "not_found":
+		return Org{}, ErrNotFound
+	case "purged":
+		return Org{}, ErrOrgPurged
+	case "not_deleted":
+		return Org{}, ErrNotDeleted
+	case "name_mismatch":
+		return Org{}, ErrNameMismatch
+	case "expired":
+		return Org{}, ErrUndeleteWindow
+	}
+	return Org{}, errors.New("platformadmin: undelete: " + out)
 }
 
 // StartSupport audits entry and returns a 15-minute viewer token. No refresh.
@@ -282,6 +327,12 @@ func mapDBErr(err error) error {
 		case "P0001":
 			if strings.Contains(pgErr.Message, "live org") {
 				return ErrLiveOrg
+			}
+			if strings.Contains(pgErr.Message, "org purged") {
+				return ErrOrgPurged
+			}
+			if strings.Contains(pgErr.Message, "org deleted") {
+				return ErrOrgDeleted
 			}
 		}
 	}

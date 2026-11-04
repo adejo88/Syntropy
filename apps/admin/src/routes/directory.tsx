@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { authFailed, listOrgs, type OrgRow } from "../api/platform";
+import { authFailed, listOrgs, purgeDaysLeft, type OrgRow } from "../api/platform";
 import { go } from "./nav";
 import { CreateOrgForm } from "./lifecycle";
 import { useCanWrite } from "./role";
@@ -80,7 +80,11 @@ export function DirectoryPage({
                       {org.name}
                     </a>
                   </td>
-                  <td className="py-3 pr-4">{org.status}</td>
+                  <td className="py-3 pr-4">
+                    {org.status}
+                    {purgeDaysLeft(org) !== null ? ` · purge in ${purgeDaysLeft(org)}d` : null}
+                    {org.purged_at ? " · purged" : null}
+                  </td>
                   <td className="py-3">{org.subscription_status ?? "none"}</td>
                 </tr>
               ))}

@@ -299,8 +299,39 @@ func pathOrg(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	return id, true
 }
 
+// Undelete handles POST /v1/platform/orgs/{orgId}/undelete.
+func (h *Handler) Undelete(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	orgID, ok := pathOrg(w, r)
+	if !ok {
+		return
+	}
+	var body confirmBody
+	if err := httpx.DecodeJSON(r, &body); err != nil || body.ConfirmName == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "confirm_name is required")
+		return
+	}
+	org, err := h.svc.Undelete(r.Context(), actor.UserID, orgID, body.ConfirmName)
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, org)
+}
+
 func writeOrgErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrOrgPurged):
+		httpx.WriteError(w, http.StatusGone, "ORG_PURGED", "Organization data was purged and cannot be restored")
+	case errors.Is(err, ErrOrgDeleted):
+		httpx.WriteError(w, http.StatusConflict, "ORG_DELETED", "Organization is deleted; use undelete")
+	case errors.Is(err, ErrNotDeleted):
+		httpx.WriteError(w, http.StatusConflict, "ORG_NOT_DELETED", "Organization is not deleted")
+	case errors.Is(err, ErrUndeleteWindow):
+		httpx.WriteError(w, http.StatusConflict, "RESTORE_WINDOW_CLOSED", "The 30-day restore window has ended")
 	case errors.Is(err, ErrExportNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "EXPORT_NOT_FOUND", "Export not found")
 	case errors.Is(err, ErrNotFound):

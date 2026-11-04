@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/salanium/syntropy/services/api/internal/orgpurge"
 	"github.com/salanium/syntropy/services/api/internal/platformhealth"
 	"github.com/salanium/syntropy/services/api/internal/platformmail"
 	"log/slog"
@@ -113,6 +114,8 @@ func main() {
 	go platformhealth.Loop(ctx, "worker", func(c context.Context) error { return platformhealth.ReportWorker(c, pool) })
 
 	// FR-66: platform email (owner invites, reset links) through Resend.
+	// FR-76: purge orgs deleted more than 30 days ago (hourly).
+	go orgpurge.Loop(ctx, pool, time.Hour)
 	if sender, why := platformmail.FromEnv(os.Getenv); sender != nil {
 		go platformmail.NewRunner(pool, sender).Run(ctx)
 		slog.Info("platform email enabled", "provider", "resend")

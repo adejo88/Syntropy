@@ -41,6 +41,7 @@ func (h *Handler) Mount(r chi.Router) {
 		r.Post("/platform/orgs/{orgId}/suspend", h.Suspend)
 		r.Post("/platform/orgs/{orgId}/restore", h.Restore)
 		r.Post("/platform/orgs/{orgId}/delete", h.Delete)
+		r.Post("/platform/orgs/{orgId}/undelete", h.Undelete)
 		r.Post("/platform/orgs/{orgId}/support-session", h.StartSupport)
 		r.Post("/platform/orgs/{orgId}/support-session/end", h.EndSupport)
 		r.Post("/platform/orgs/{orgId}/export", h.Export)
