@@ -147,6 +147,8 @@ jobs:
             sed -i "s|^$k=.*|$k=$v|" deploy/compose/.env
           done
           ! grep -q '=CHANGE_ME' deploy/compose/.env
+          # Local front door: plain :80, no ACME (see deploy/compose/Caddyfile header).
+          sed -i -e 's|^CADDY_SITE=.*|CADDY_SITE=:80|' -e 's|^CADDY_GLOBAL_OPTIONS=.*|CADDY_GLOBAL_OPTIONS="auto_https off"|' deploy/compose/.env
           docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build
           # API is not published on :8080; Caddy is the public door on :80.
           for i in $(seq 1 60); do
