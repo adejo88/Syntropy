@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { compOrg, createOrg, extendTrial, renameOrg, transferOwner, type CreateOrgResult } from "../api/lifecycle";
+import { compOrg, createOrg, extendTrial, listOrgMembers, renameOrg, transferOwner, type CreateOrgResult, type OrgMember } from "../api/lifecycle";
 import { listPlans, type PlanRow } from "../api/platform";
 import { fieldClass, message, primaryButton, quietButton } from "./ui";
 
@@ -93,6 +93,24 @@ export function OrgEditPanel({ orgID, orgName, onChanged }: { orgID: string; org
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [members, setMembers] = useState<OrgMember[] | null>(null);
+
+  useEffect(() => {
+    let cancel = false;
+    listOrgMembers(orgID)
+      .then((rows) => {
+        if (!cancel) setMembers(rows);
+      })
+      .catch(() => {
+        if (!cancel) setMembers([]);
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [orgID, note]);
+
+  // Only active members who are not already the owner can take ownership.
+  const candidates = (members ?? []).filter((m) => m.status === "active" && m.user_status === "active" && m.role !== "owner");
 
   const run = async (fn: () => Promise<void>, done: string) => {
     setBusy(true);
@@ -122,8 +140,16 @@ export function OrgEditPanel({ orgID, orgName, onChanged }: { orgID: string; org
       </div>
       <div className="grid gap-2 text-sm sm:grid-cols-2">
         <label>
-          <span className="text-muted-foreground">New owner user ID (an active member)</span>
-          <input value={userID} onChange={(e) => setUserID(e.target.value)} className={fieldClass} autoComplete="off" />
+          <span className="text-muted-foreground">New owner (an active member)</span>
+          <select value={userID} onChange={(e) => setUserID(e.target.value)} className={fieldClass} disabled={members === null}>
+            <option value="">{members === null ? "Loading members…" : candidates.length ? "Choose a member" : "No eligible members"}</option>
+            {candidates.map((m) => (
+              <option key={m.user_id} value={m.user_id}>
+                {m.display_name ? `${m.display_name} · ` : ""}
+                {m.email} ({m.role})
+              </option>
+            ))}
+          </select>
         </label>
         <label>
           <span className="text-muted-foreground">Type {orgName} to confirm</span>

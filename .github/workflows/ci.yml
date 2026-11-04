@@ -93,10 +93,11 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: apps/admin/package-lock.json
-      - name: Install, test & build the system console
+      - name: Install, lint, test & build the system console
         working-directory: apps/admin
         run: |
           npm ci
+          npm run lint
           npm test
           npm run build
 

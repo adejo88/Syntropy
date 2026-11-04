@@ -152,19 +152,17 @@ func main() {
 	})
 	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup)
 
-	// Platform admin seed (SYNTROPY_PLATFORM_ADMIN_EMAIL): provisions the
-	// account through the full onboarding pipeline (org + owner + network
-	// profile + provision job) with a discard password, and logs a one-time
-	// setup URL. No-op when the env is unset or the account is already set up.
-	// Runs after onboardSvc is built because it provisions through it.
-	if err := platformadmin.Seed(ctx, pool, onboardSvc, platformadmin.SeedConfig{
-		Email:         cfg.PlatformAdminEmail,
-		OrgName:       cfg.PlatformAdminOrgName,
-		DisplayName:   cfg.PlatformAdminDisplayName,
-		PublicAppBase: cfg.PublicAppBase,
-	}); err != nil {
-		slog.Error("platform admin seed", "error", err)
-		os.Exit(1)
+	// Platform admin seed (SYNTROPY_PLATFORM_ADMIN_EMAIL), FR-58: promotes an
+	// existing account and logs a one-time console /setup?t= link. It never
+	// creates an org or user; an unknown email is logged as an error and the
+	// api keeps serving (no crash loop on a fresh deploy).
+	if _, err := platformadmin.Seed(ctx, pool, platformadmin.SeedConfig{Email: cfg.PlatformAdminEmail}); err != nil {
+		if errors.Is(err, platformadmin.ErrSeedUnknownEmail) {
+			slog.Error("platform admin seed refused", "error", err)
+		} else {
+			slog.Error("platform admin seed", "error", err)
+			os.Exit(1)
+		}
 	}
 	activationSvc := activation.NewService(pool, actHasher, onboardSvc)
 	activationH := activation.NewHandler(activationSvc)

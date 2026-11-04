@@ -22,6 +22,20 @@ export async function createOrg(input: {
   return (await post("/v1/platform/orgs", input)) as CreateOrgResult;
 }
 
+export type OrgMember = {
+  user_id: string;
+  email: string;
+  display_name: string | null;
+  role: string;
+  status: string;
+  user_status: string;
+};
+
+export async function listOrgMembers(orgID: string): Promise<OrgMember[]> {
+  const body = (await platformSend(`/v1/platform/orgs/${encodeURIComponent(orgID)}/members`)) as { members?: OrgMember[] };
+  return body.members ?? [];
+}
+
 export async function renameOrg(orgID: string, name: string): Promise<void> {
   await post(`/v1/platform/orgs/${orgID}`, { name }, "PATCH");
 }

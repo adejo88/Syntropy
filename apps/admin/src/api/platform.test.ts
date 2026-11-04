@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { isProtectedOrg, isSupportRead, purgeDaysLeft } from "./guard.ts";
+import { limitState } from "./limits.ts";
 
 test("support reads are the three organization GETs", () => {
   assert.equal(isSupportRead("GET", "/v1/orgs/me"), true);
@@ -43,4 +44,11 @@ test("purgeDaysLeft counts down the 30-day window", () => {
 test("setOrgStatus never fills in the delete confirmation", () => {
   const src = readFileSync(new URL("./platform.ts", import.meta.url), "utf8");
   assert.doesNotMatch(src, /body\.confirm = "delete"/);
+});
+
+test("limitState flags at and over limit (FR-40)", () => {
+  assert.equal(limitState(2, 2), "at");
+  assert.equal(limitState(3, 2), "over");
+  assert.equal(limitState(1, 2), "ok");
+  assert.equal(limitState(5, null), "none");
 });

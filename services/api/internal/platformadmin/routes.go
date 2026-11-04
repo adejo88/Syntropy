@@ -16,6 +16,7 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Get("/platform/orgs/{orgId}", h.GetOrg)
 	r.Get("/platform/orgs/{orgId}/subscription", h.GetSubscription)
 	r.Get("/platform/orgs/{orgId}/usage", h.OrgUsage)
+	r.Get("/platform/orgs/{orgId}/members", h.OrgMembers)
 	r.Get("/platform/plans", h.ListPlans)
 	r.Get("/platform/routers", h.ListRouters)
 	r.Get("/platform/routers/{routerId}", h.GetRouter)

@@ -1,13 +1,23 @@
 import { useState, type FormEvent } from "react";
 import { clearLimits, getUsage, setLimits } from "../api/console";
+import { limitState } from "../api/limits";
 import { authFailed } from "../api/platform";
 import { useLoad } from "./load";
 import { useCanWrite } from "./role";
 import { fieldClass, formatWhen, message, primaryButton, quietButton } from "./ui";
 import { ErrorLine } from "./widgets";
 
-function cap(used: number, max: number | null): string {
-  return max == null ? `${used}` : `${used} / ${max}`;
+function cap(used: number, max: number | null) {
+  const text = max == null ? `${used}` : `${used} / ${max}`;
+  const state = limitState(used, max);
+  if (state === "at" || state === "over") {
+    return (
+      <span className="font-medium text-destructive">
+        {text} <span className="rounded border border-destructive px-1 text-xs">{state === "at" ? "at limit" : "over limit"}</span>
+      </span>
+    );
+  }
+  return text;
 }
 
 function optInt(raw: FormDataEntryValue | null): number | null {
