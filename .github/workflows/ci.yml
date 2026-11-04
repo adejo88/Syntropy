@@ -140,6 +140,13 @@ jobs:
           echo "::add-mask::$CI_KMS_KEY"
           sed -i "s|^SYNTROPY_KMS_MASTER_KEY_B64=.*|SYNTROPY_KMS_MASTER_KEY_B64=$CI_KMS_KEY|" deploy/compose/.env
           grep -q '^SYNTROPY_KMS_MASTER_KEY_B64=.\+' deploy/compose/.env
+          # Every CHANGE_ME placeholder gets a throwaway random value (the api refuses placeholders).
+          for k in $(grep -oE '^[A-Z0-9_]+=CHANGE_ME' deploy/compose/.env | cut -d= -f1); do
+            v="$(openssl rand -hex 32)"
+            echo "::add-mask::$v"
+            sed -i "s|^$k=.*|$k=$v|" deploy/compose/.env
+          done
+          ! grep -q '=CHANGE_ME' deploy/compose/.env
           docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build
           # API is not published on :8080; Caddy is the public door on :80.
           for i in $(seq 1 60); do
