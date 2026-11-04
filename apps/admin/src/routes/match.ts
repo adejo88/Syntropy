@@ -8,6 +8,7 @@ export type Route =
   | { name: "router"; id: string }
   | { name: "users" }
   | { name: "audit" }
+  | { name: "health" }
   | { name: "plans" }
   | { name: "codes" }
   | { name: "admins" }
@@ -23,6 +24,7 @@ const fixed: Record<string, Route> = {
   "/fleet": { name: "fleet" },
   "/users": { name: "users" },
   "/audit": { name: "audit" },
+  "/health": { name: "health" },
   "/plans": { name: "plans" },
   "/activation-codes": { name: "codes" },
   "/admins": { name: "admins" },

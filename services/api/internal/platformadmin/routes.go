@@ -24,6 +24,7 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Get("/platform/audit-logs", h.ListAudit)
 	r.Get("/platform/admins", h.ListAdmins)
 	r.Get("/platform/emails", h.ListEmails)
+	r.Get("/platform/health", h.Health)
 	// Self-service MFA for any platform role.
 	r.Get("/platform/mfa", h.MFAStatus)
 	r.Post("/platform/mfa/enroll", h.MFAEnroll)

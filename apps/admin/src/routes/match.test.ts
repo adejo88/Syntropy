@@ -12,6 +12,7 @@ test("platform routes", () => {
   assert.deepEqual(matchRoute(`/routers/${id}`), { name: "router", id });
   assert.deepEqual(matchRoute("/users"), { name: "users" });
   assert.deepEqual(matchRoute("/audit/"), { name: "audit" });
+  assert.deepEqual(matchRoute("/health"), { name: "health" });
   assert.deepEqual(matchRoute("/plans"), { name: "plans" });
   assert.deepEqual(matchRoute("/activation-codes"), { name: "codes" });
   assert.deepEqual(matchRoute("/admins"), { name: "admins" });

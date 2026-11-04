@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/salanium/syntropy/services/api/internal/platformhealth"
 	"github.com/salanium/syntropy/services/api/internal/platformmail"
 	"log/slog"
 	"net/http"
@@ -107,6 +108,9 @@ func main() {
 		runner = runner.WithPush(push.NewService(pool), fcm)
 	}
 	go serveWorkerHealth(cfg.WorkerHealthAddr)
+
+	// FR-52: worker, outbox, radius and wireguard heartbeats from DB data only.
+	go platformhealth.Loop(ctx, "worker", func(c context.Context) error { return platformhealth.ReportWorker(c, pool) })
 
 	// FR-66: platform email (owner invites, reset links) through Resend.
 	if sender, why := platformmail.FromEnv(os.Getenv); sender != nil {

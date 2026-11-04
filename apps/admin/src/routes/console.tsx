@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getMe, type PlatformRole } from "../api/console";
 import { AdminsPage } from "./admins";
 import { AuditPage } from "./audit";
+import { HealthPage } from "./health";
 import { DashboardPage } from "./dashboard";
 import { FleetPage, RouterPage } from "./fleet";
 import { RoleContext } from "./role";
@@ -21,6 +22,7 @@ const links = [
   { href: "/fleet", label: "Fleet" },
   { href: "/users", label: "Users" },
   { href: "/audit", label: "Audit log" },
+  { href: "/health", label: "Health" },
   { href: "/plans", label: "Plans" },
   { href: "/activation-codes", label: "Activation codes" },
   { href: "/admins", label: "Administrators" },
@@ -80,6 +82,7 @@ export function Console({
         {route.name === "router" ? <RouterPage id={route.id} navigate={navigate} onForbidden={onForbidden} /> : null}
         {route.name === "users" ? <UsersPage navigate={navigate} onForbidden={onForbidden} /> : null}
         {route.name === "audit" ? <AuditPage navigate={navigate} onForbidden={onForbidden} /> : null}
+        {route.name === "health" ? <HealthPage onForbidden={onForbidden} /> : null}
         {route.name === "plans" ? <PlansPage onForbidden={onForbidden} /> : null}
         {route.name === "codes" ? <ActivationPage onForbidden={onForbidden} /> : null}
         {route.name === "admins" ? <AdminsPage onForbidden={onForbidden} /> : null}

@@ -172,3 +172,22 @@ export async function listAdmins(): Promise<AdminRow[]> {
 export async function setAdminRole(userID: string, role: PlatformRole): Promise<void> {
   await platformSend(`/v1/platform/admins/${enc(userID)}`, { method: "PATCH", body: JSON.stringify({ role }) });
 }
+
+export type HealthComponent = {
+  component: string;
+  status: "ok" | "degraded" | "down" | "stale";
+  reported_status: string;
+  detail: Record<string, unknown>;
+  interval_seconds: number;
+  reported_at: string;
+};
+export type Health = {
+  checked_at: string;
+  db: { status: string; migration_version: number | null; migration_dirty: boolean | null };
+  components: HealthComponent[];
+};
+
+// FR-52: reported status only; the API makes no live calls.
+export async function getHealth(): Promise<Health> {
+  return (await platformSend("/platform/health")) as Health;
+}

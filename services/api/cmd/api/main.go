@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/salanium/syntropy/services/api/internal/platformhealth"
 	"log/slog"
 	"net/http"
 	"os"
@@ -170,6 +171,8 @@ func main() {
 	// Console org creation goes through the same onboarding pipeline as
 	// self-serve, without an activation code. Mail is sent by the worker; the
 	// api only needs to know whether RESEND_API_KEY is set (never its value).
+	// FR-52: the api reports its own heartbeat; the console reads rows only.
+	go platformhealth.Loop(ctx, "api", func(c context.Context) error { return platformhealth.ReportAPI(c, pool) })
 	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithKMS(kmsProvider).WithLifecycle(platformadmin.Lifecycle{
 		Provisioner:  onboardSvc,
 		AppBase:      cfg.PublicAppBase,
