@@ -134,7 +134,7 @@ func main() {
 
 	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL).
 		WithIssuerAudience(cfg.JWTIssuer, cfg.JWTAudience)
-	authSvc := auth.NewService(pool, tokenSvc)
+	authSvc := auth.NewService(pool, tokenSvc).WithMFA(kmsProvider)
 	orgSvc := orgs.NewService(pool, kmsProvider)
 
 	onboardSvc := onboard.NewService(pool, kmsProvider, orgSvc, authSvc, onboard.EdgeConfig{
@@ -170,7 +170,7 @@ func main() {
 	// Console org creation goes through the same onboarding pipeline as
 	// self-serve, without an activation code. Mail is sent by the worker; the
 	// api only needs to know whether RESEND_API_KEY is set (never its value).
-	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithLifecycle(platformadmin.Lifecycle{
+	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithKMS(kmsProvider).WithLifecycle(platformadmin.Lifecycle{
 		Provisioner:  onboardSvc,
 		AppBase:      cfg.PublicAppBase,
 		EmailEnabled: os.Getenv("RESEND_API_KEY") != "",

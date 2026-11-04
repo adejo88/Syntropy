@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/salanium/syntropy/services/api/internal/kms"
 	"strings"
 	"time"
 
@@ -51,6 +52,7 @@ type Service struct {
 	pool   *pgxpool.Pool
 	tokens *auth.TokenService
 	life   *Lifecycle
+	kms    kms.Provider
 }
 
 // NewService constructs the platform org service.

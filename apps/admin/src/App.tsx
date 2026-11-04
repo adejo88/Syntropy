@@ -37,8 +37,9 @@ export function App() {
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email") ?? "").trim().toLowerCase();
     const password = String(form.get("password") ?? "");
+    const totp = String(form.get("totp") ?? "");
     setPending(true);
-    const result = await login(email, password);
+    const result = await login(email, password, totp);
     setPending(false);
     if (result.ok) {
       navigate("/");
@@ -112,6 +113,17 @@ export function App() {
                   type="password"
                   autoComplete="current-password"
                   required
+                  className="mt-1 w-full rounded-md border border-input bg-card px-3 py-2 text-foreground outline-none ring-ring focus:ring-2"
+                />
+              </label>
+              <label className="block text-sm">
+                <span className="text-muted-foreground">Authenticator code (only if MFA is on)</span>
+                <input
+                  name="totp"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
                   className="mt-1 w-full rounded-md border border-input bg-card px-3 py-2 text-foreground outline-none ring-ring focus:ring-2"
                 />
               </label>

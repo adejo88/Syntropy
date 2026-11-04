@@ -24,6 +24,11 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Get("/platform/audit-logs", h.ListAudit)
 	r.Get("/platform/admins", h.ListAdmins)
 	r.Get("/platform/emails", h.ListEmails)
+	// Self-service MFA for any platform role.
+	r.Get("/platform/mfa", h.MFAStatus)
+	r.Post("/platform/mfa/enroll", h.MFAEnroll)
+	r.Post("/platform/mfa/confirm", h.MFAConfirm)
+	r.Post("/platform/mfa/disable", h.MFADisable)
 
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequirePlatformRole(h.RoleDenied, middleware.PlatformRoleSuperadmin))

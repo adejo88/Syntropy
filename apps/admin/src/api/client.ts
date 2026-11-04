@@ -22,7 +22,7 @@ async function errorMessage(res: Response): Promise<string> {
   } catch {
     // The API sometimes replies with an empty body.
   }
-  if (res.status === 401) return "Invalid email or password.";
+  if (res.status === 401) return "Invalid email, password, or authenticator code.";
   return "Sign-in failed.";
 }
 
@@ -36,8 +36,9 @@ function platformHeaders(access?: string | null): Headers {
   return headers;
 }
 
-export async function login(email: string, password: string): Promise<LoginResult> {
-  const body: LoginRequest = { email, password };
+export async function login(email: string, password: string, totpCode = ""): Promise<LoginResult> {
+  const body: LoginRequest & { totp_code?: string } = { email, password };
+  if (totpCode.trim()) body.totp_code = totpCode.trim();
   let res: Response;
   try {
     res = await fetch(`${apiOrigin()}/v1/auth/login`, {

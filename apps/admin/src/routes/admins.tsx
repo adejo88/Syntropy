@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { listAdmins, setAdminRole, type PlatformRole } from "../api/console";
 import { authFailed, grantAdmin, revokeAdmin } from "../api/platform";
 import { useLoad } from "./load";
+import { MFAPanel } from "./mfa";
 import { useCanWrite } from "./role";
 import { dangerButton, fieldClass, formatWhen, message, primaryButton, quietButton } from "./ui";
 import { ErrorLine } from "./widgets";
@@ -43,6 +44,7 @@ export function AdminsPage({ onForbidden }: { onForbidden: () => void }) {
 
   return (
     <section className="space-y-6">
+      <MFAPanel />
       <div>
         <h2 className="text-lg font-semibold">Platform administrators</h2>
         <p className="mt-1 text-sm text-muted-foreground">

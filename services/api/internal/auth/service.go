@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
+	"github.com/salanium/syntropy/services/api/internal/kms"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -27,6 +29,14 @@ var (
 type Service struct {
 	pool   *pgxpool.Pool
 	tokens *TokenService
+	mfa    kms.Provider
+}
+
+// WithMFA sets the KMS provider that opens TOTP secrets. Without it a user
+// with TOTP on cannot sign in (fail closed).
+func (s *Service) WithMFA(p kms.Provider) *Service {
+	s.mfa = p
+	return s
 }
 
 // NewService constructs an auth Service.
@@ -125,6 +135,11 @@ func (s *Service) SwitchOrg(ctx context.Context, userID, targetOrgID uuid.UUID, 
 // allowPlat mints plat from users.is_platform_admin. Callers pass true only for
 // the admin origin. A syntropy.com.ng login passes false.
 func (s *Service) Login(ctx context.Context, email, password string, allowPlat bool) (TokenPair, error) {
+	return s.LoginCode(ctx, email, password, "", allowPlat)
+}
+
+// LoginCode is Login with a TOTP code for accounts that have TOTP on (FR-50).
+func (s *Service) LoginCode(ctx context.Context, email, password, totpCode string, allowPlat bool) (TokenPair, error) {
 	var (
 		userID       uuid.UUID
 		passwordHash string
@@ -145,6 +160,18 @@ func (s *Service) Login(ctx context.Context, email, password string, allowPlat b
 	if err := bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)); err != nil {
 		return TokenPair{}, ErrInvalidCredentials
 	}
+	st, err := LoadTOTP(ctx, s.pool, userID)
+	if err != nil {
+		return TokenPair{}, err
+	}
+	if st.Enabled {
+		if strings.TrimSpace(totpCode) == "" {
+			return TokenPair{}, ErrMFARequired
+		}
+		if err := CheckTOTP(ctx, s.pool, s.mfa, userID, st, totpCode, time.Now()); err != nil {
+			return TokenPair{}, err
+		}
+	}
 
 	var (
 		orgID   *uuid.UUID
@@ -162,7 +189,12 @@ func (s *Service) Login(ctx context.Context, email, password string, allowPlat b
 		if orgID == nil || role == nil {
 			return TokenPair{}, ErrMemberInactive
 		}
-		return s.issuePair(ctx, userID, *orgID, Role(*role), email, allowPlat)
+		pair, err := s.issuePair(ctx, userID, *orgID, Role(*role), email, allowPlat)
+		if err == nil {
+			// FR-52: last sign-in for the console. Best effort.
+			_, _ = s.pool.Exec(ctx, `UPDATE users SET last_login_at = now() WHERE id = $1`, userID)
+		}
+		return pair, err
 	case "org_not_active":
 		return TokenPair{}, ErrOrgNotActive
 	default:
