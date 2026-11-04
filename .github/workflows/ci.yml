@@ -151,6 +151,11 @@ jobs:
           SYNTROPY_HUB_SMOKE_URL=http://127.0.0.1:8090 \
             ./scripts/compose-smoke.sh
           docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down -v
+      - name: Compose logs on failure
+        if: failure()
+        run: |
+          docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env ps -a || true
+          docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env logs --no-color --tail 80 postgres-roles api worker || true
 
   radius-xc:
     runs-on: ubuntu-latest
