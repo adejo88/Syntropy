@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/salanium/syntropy/services/api/internal/platformhealth"
 	"log/slog"
 	"net/http"
 	"os"
@@ -134,7 +135,7 @@ func main() {
 
 	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL).
 		WithIssuerAudience(cfg.JWTIssuer, cfg.JWTAudience)
-	authSvc := auth.NewService(pool, tokenSvc)
+	authSvc := auth.NewService(pool, tokenSvc).WithMFA(kmsProvider)
 	orgSvc := orgs.NewService(pool, kmsProvider)
 
 	onboardSvc := onboard.NewService(pool, kmsProvider, orgSvc, authSvc, onboard.EdgeConfig{
@@ -151,23 +152,30 @@ func main() {
 	})
 	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup)
 
-	// Platform admin seed (SYNTROPY_PLATFORM_ADMIN_EMAIL): provisions the
-	// account through the full onboarding pipeline (org + owner + network
-	// profile + provision job) with a discard password, and logs a one-time
-	// setup URL. No-op when the env is unset or the account is already set up.
-	// Runs after onboardSvc is built because it provisions through it.
-	if err := platformadmin.Seed(ctx, pool, onboardSvc, platformadmin.SeedConfig{
-		Email:         cfg.PlatformAdminEmail,
-		OrgName:       cfg.PlatformAdminOrgName,
-		DisplayName:   cfg.PlatformAdminDisplayName,
-		PublicAppBase: cfg.PublicAppBase,
-	}); err != nil {
-		slog.Error("platform admin seed", "error", err)
-		os.Exit(1)
+	// Platform admin seed (SYNTROPY_PLATFORM_ADMIN_EMAIL), FR-58: promotes an
+	// existing account and logs a one-time console /setup?t= link. It never
+	// creates an org or user; an unknown email is logged as an error and the
+	// api keeps serving (no crash loop on a fresh deploy).
+	if _, err := platformadmin.Seed(ctx, pool, platformadmin.SeedConfig{Email: cfg.PlatformAdminEmail}); err != nil {
+		if errors.Is(err, platformadmin.ErrSeedUnknownEmail) {
+			slog.Error("platform admin seed refused", "error", err)
+		} else {
+			slog.Error("platform admin seed", "error", err)
+			os.Exit(1)
+		}
 	}
 	activationSvc := activation.NewService(pool, actHasher, onboardSvc)
 	activationH := activation.NewHandler(activationSvc)
-	platformAdminH := platformadmin.NewHandler(pool, tokenSvc)
+	// Console org creation goes through the same onboarding pipeline as
+	// self-serve, without an activation code. Mail is sent by the worker; the
+	// api only needs to know whether RESEND_API_KEY is set (never its value).
+	// FR-52: the api reports its own heartbeat; the console reads rows only.
+	go platformhealth.Loop(ctx, "api", func(c context.Context) error { return platformhealth.ReportAPI(c, pool) })
+	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithKMS(kmsProvider).WithLifecycle(platformadmin.Lifecycle{
+		Provisioner:  onboardSvc,
+		AppBase:      cfg.PublicAppBase,
+		EmailEnabled: os.Getenv("RESEND_API_KEY") != "",
+	})
 	credSvc := credentials.NewService(pool, kmsProvider, cfg.PublicAPIBase)
 	hubClient := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
 	fleetSvc := fleet.NewService(pool, kmsProvider, hubClient, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).
@@ -502,6 +510,8 @@ func main() {
 			r.Use(middleware.RequireTyp("member"))
 			// Tenant routes reject plat. Platform routes are a separate group.
 			r.Use(middleware.ForbidPlat())
+			// FR-54: a locked user's access token stops working at once.
+			r.Use(middleware.RequireActiveUser(middleware.DBActiveUserLookup(pool)))
 
 			r.Get("/auth/memberships", orgH.ListMemberships)
 			r.Post("/auth/switch-org", orgH.SwitchOrg)
@@ -631,23 +641,16 @@ func main() {
 			r.Use(middleware.Authenticate(tokenSvc))
 			r.Use(middleware.RequireTyp("member"))
 			r.Use(middleware.RequirePlatformAdmin())
-			r.Post("/activation/codes", activationH.Mint)
+			// A revoked or disabled admin loses access now, not at token expiry.
+			r.Use(middleware.RequireLivePlatformRole(middleware.DBPlatformRoleLookup(pool)))
 			r.Get("/activation/codes", activationH.List)
-			r.Post("/activation/codes/{codeId}/void", activationH.Void)
+			r.With(middleware.RequirePlatformRole(platformAdminH.RoleDenied, middleware.PlatformRoleSuperadmin)).
+				Post("/activation/codes", activationH.Mint)
+			r.With(middleware.RequirePlatformRole(platformAdminH.RoleDenied, middleware.PlatformRoleSuperadmin)).
+				Post("/activation/codes/{codeId}/void", activationH.Void)
 
-			r.Get("/platform/orgs", platformAdminH.ListOrgs)
-			r.Get("/platform/orgs/{orgId}", platformAdminH.GetOrg)
-			r.Get("/platform/orgs/{orgId}/subscription", platformAdminH.GetSubscription)
-			r.Get("/platform/plans", platformAdminH.ListPlans)
-			r.Post("/platform/orgs/{orgId}/suspend", platformAdminH.Suspend)
-			r.Post("/platform/orgs/{orgId}/restore", platformAdminH.Restore)
-			r.Post("/platform/orgs/{orgId}/delete", platformAdminH.Delete)
-			r.Post("/platform/orgs/{orgId}/support-session", platformAdminH.StartSupport)
-			r.Post("/platform/orgs/{orgId}/support-session/end", platformAdminH.EndSupport)
-			r.Post("/platform/orgs/{orgId}/export", platformAdminH.Export)
-			r.Get("/platform/orgs/{orgId}/exports/{exportId}", platformAdminH.DownloadExport)
-			r.Post("/platform/admins", platformAdminH.GrantAdmin)
-			r.Post("/platform/admins/{userId}/revoke", platformAdminH.RevokeAdmin)
+			// Console routes; writes need the superadmin role.
+			platformAdminH.Mount(r)
 		})
 	})
 

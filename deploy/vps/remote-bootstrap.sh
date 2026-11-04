@@ -280,7 +280,7 @@ caddy_is_domain_site() {
 
 OPTIONAL_DIR="$ROOT/deploy/compose/caddy-optional"
 mkdir -p "$OPTIONAL_DIR"
-rm -f "$OPTIONAL_DIR/www.caddy" "$OPTIONAL_DIR/ip-http.caddy"
+rm -f "$OPTIONAL_DIR/www.caddy" "$OPTIONAL_DIR/ip-http.caddy" "$OPTIONAL_DIR/admin.caddy"
 
 if caddy_is_domain_site; then
   CANON="${CADDY_CANONICAL_HOST:-$CADDY_SITE}"
@@ -305,6 +305,22 @@ EOF
     cat > "$OPTIONAL_DIR/ip-http.caddy" <<EOF
 http://${IPFB} {
 	import syntropy_proxy
+}
+EOF
+  fi
+  ADMIN_SITE="${CADDY_ADMIN_SITE:-}"
+  if [[ -n "$ADMIN_SITE" ]]; then
+    case ",${SYNTROPY_CORS_ORIGINS:-}," in
+      *",https://admin.syntropy.com.ng,"*) ;;
+      *) echo "WARN: CADDY_ADMIN_SITE is set but SYNTROPY_CORS_ORIGINS lacks https://admin.syntropy.com.ng; the console cannot call the API" >&2 ;;
+    esac
+    log "Caddy admin console: https://${ADMIN_SITE} -> admin:8080"
+    cat > "$OPTIONAL_DIR/admin.caddy" <<EOF
+${ADMIN_SITE} {
+	header {
+		-Server
+	}
+	reverse_proxy admin:8080
 }
 EOF
   fi

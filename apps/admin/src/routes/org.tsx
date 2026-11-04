@@ -5,12 +5,20 @@ import {
   getOrg,
   isProtectedOrg,
   openSupport,
+  downloadOrgExport,
+  purgeDaysLeft,
   setOrgStatus,
+  undeleteOrg,
   type OrgRow,
   type SupportView,
 } from "../api/platform";
 import { clearSupportSession, currentSupport } from "../api/session";
+import { AuditPage } from "./audit";
+import { FleetPage } from "./fleet";
+import { OrgEditPanel } from "./lifecycle";
 import { go } from "./nav";
+import { useCanWrite } from "./role";
+import { UsagePanel } from "./usage";
 import { dangerButton, fieldClass, message, primaryButton, quietButton } from "./ui";
 
 export function OrgPage({
@@ -25,9 +33,11 @@ export function OrgPage({
   const [org, setOrg] = useState<OrgRow | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmName, setConfirmName] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState("");
   const [busy, setBusy] = useState(false);
   const [support, setSupport] = useState<SupportView | null>(null);
   const protectedOrg = isProtectedOrg(id);
+  const canWrite = useCanWrite();
 
   useEffect(() => {
     let cancel = false;
@@ -55,24 +65,52 @@ export function OrgPage({
     };
   }, [id, onForbidden]);
 
-  async function change(action: "suspend" | "restore" | "delete") {
+  async function change(action: "suspend" | "restore" | "delete" | "undelete") {
     if (!org) return;
     if (confirmName !== org.name) {
       setError("Type the organization name to confirm.");
       return;
     }
+    if (action === "delete" && confirmDelete !== "delete") {
+      setError('Type "delete" to confirm deletion.');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await setOrgStatus(id, action, confirmName);
+      if (action === "undelete") await undeleteOrg(id, confirmName);
+      else await setOrgStatus(id, action, confirmName, action === "delete" ? confirmDelete : undefined);
       setOrg(await getOrg(id));
       setConfirmName("");
+      setConfirmDelete("");
     } catch (err) {
       if (authFailed(err)) {
         onForbidden();
         return;
       }
       setError(message(err, "Could not update the organization."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportOrg() {
+    setBusy(true);
+    setError(null);
+    try {
+      const blob = await downloadOrgExport(id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `org-${id}-export.json.gz`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      if (authFailed(err)) {
+        onForbidden();
+        return;
+      }
+      setError(message(err, "Could not export the organization."));
     } finally {
       setBusy(false);
     }
@@ -116,13 +154,15 @@ export function OrgPage({
   return (
     <section className="space-y-8">
       <div>
-        <a href="/" onClick={go(navigate, "/")} className="text-sm text-primary">
+        <a href="/orgs" onClick={go(navigate, "/orgs")} className="text-sm text-primary">
           Organizations
         </a>
         <h2 className="mt-2 text-lg font-semibold">{org?.name ?? "Organization"}</h2>
         {org ? (
           <p className="mt-1 text-sm text-muted-foreground">
             Status {org.status}. Subscription {org.subscription_status ?? "none"}.
+            {org.purged_at ? " Data purged." : null}
+            {purgeDaysLeft(org) !== null ? ` Purge in ${purgeDaysLeft(org)} days unless undeleted.` : null}
           </p>
         ) : null}
         <a
@@ -139,7 +179,17 @@ export function OrgPage({
         </p>
       ) : null}
       {!org && !error ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
-      {org ? (
+      {org ? <UsagePanel orgID={id} onForbidden={onForbidden} /> : null}
+      {org ? <FleetPage orgID={id} navigate={navigate} onForbidden={onForbidden} /> : null}
+      {org && canWrite ? (
+        <OrgEditPanel
+          key={org.name}
+          orgID={id}
+          orgName={org.name}
+          onChanged={() => void getOrg(id).then(setOrg).catch(() => undefined)}
+        />
+      ) : null}
+      {org && canWrite ? (
         <div className="space-y-3">
           <h3 className="text-sm font-medium">Organization status</h3>
           <p className="text-sm text-muted-foreground">
@@ -159,25 +209,54 @@ export function OrgPage({
               />
             </label>
           )}
+          {!protectedOrg && org.status !== "deleted" ? (
+            <label className="block text-sm">
+              <span className="text-muted-foreground">
+                To delete, also type delete. Deleted data is purged after 30 days.
+              </span>
+              <input
+                value={confirmDelete}
+                onChange={(event) => setConfirmDelete(event.target.value)}
+                className={fieldClass}
+                autoComplete="off"
+              />
+            </label>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             {org.status === "active" && !protectedOrg ? (
               <button type="button" className={dangerButton} disabled={busy} onClick={() => void change("suspend")}>
                 Suspend
               </button>
             ) : null}
-            {org.status !== "active" ? (
+            {org.status === "suspended" ? (
               <button type="button" className={primaryButton} disabled={busy} onClick={() => void change("restore")}>
                 Restore
               </button>
             ) : null}
+            {org.status === "deleted" && !org.purged_at ? (
+              <button type="button" className={primaryButton} disabled={busy} onClick={() => void change("undelete")}>
+                Undelete
+              </button>
+            ) : null}
+            {!protectedOrg ? (
+              <button type="button" className={quietButton} disabled={busy} onClick={() => void exportOrg()}>
+                Export data
+              </button>
+            ) : null}
             {org.status !== "deleted" && !protectedOrg ? (
-              <button type="button" className={dangerButton} disabled={busy} onClick={() => void change("delete")}>
+              <button
+                type="button"
+                className={dangerButton}
+                disabled={busy || confirmDelete !== "delete"}
+                onClick={() => void change("delete")}
+              >
                 Delete
               </button>
             ) : null}
           </div>
         </div>
       ) : null}
+      {canWrite ? (
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Read-only support</h3>
         <p className="text-sm text-muted-foreground">
@@ -219,6 +298,8 @@ export function OrgPage({
           </button>
         )}
       </div>
+      ) : null}
+      {org ? <AuditPage orgID={id} navigate={navigate} onForbidden={onForbidden} /> : null}
     </section>
   );
 }

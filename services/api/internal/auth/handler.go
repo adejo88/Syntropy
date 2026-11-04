@@ -27,6 +27,7 @@ func NewHandler(svc *Service) *Handler {
 type loginRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	TOTPCode string `json:"totp_code,omitempty"`
 }
 
 type refreshRequest struct {
@@ -56,9 +57,21 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	// plat only when this login comes from the platform origin.
 	allowPlat := AdminOriginRequest(r)
-	pair, err := h.svc.Login(r.Context(), req.Email, req.Password, allowPlat)
+	pair, err := h.svc.LoginCode(r.Context(), req.Email, req.Password, req.TOTPCode, allowPlat)
 	if err != nil {
 		switch {
+		case errors.Is(err, ErrMFARequired), errors.Is(err, ErrMFAInvalid):
+			code, reason := "MFA_REQUIRED", "MFA_REQUIRED"
+			if errors.Is(err, ErrMFAInvalid) {
+				code, reason = "MFA_INVALID", "MFA_INVALID"
+			}
+			h.svc.RecordAudit(r.Context(), auditlog.Event{
+				Action:   "auth.login",
+				Outcome:  auditlog.OutcomeFailure,
+				Reason:   reason,
+				Metadata: map[string]any{"email": req.Email},
+			})
+			httpx.WriteError(w, http.StatusUnauthorized, code, "Authenticator code required")
 		case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrUserDisabled), errors.Is(err, ErrMemberInactive), errors.Is(err, ErrOrgNotActive):
 			// Failed logins are written outside any transaction and before
 			// the response, so the evidence survives even though nothing

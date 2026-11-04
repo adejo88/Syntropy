@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { isProtectedOrg, isSupportRead } from "./guard.ts";
+import { isProtectedOrg, isSupportRead, purgeDaysLeft } from "./guard.ts";
+import { limitState } from "./limits.ts";
 
 test("support reads are the three organization GETs", () => {
   assert.equal(isSupportRead("GET", "/v1/orgs/me"), true);
@@ -30,4 +31,24 @@ test("platform client does not store a token or replace the session", () => {
   assert.equal(text.includes("localStorage"), false);
   assert.equal(text.includes("sessionStorage"), false);
   assert.equal(text.includes("DecryptPaystackSecret"), false);
+});
+
+test("purgeDaysLeft counts down the 30-day window", () => {
+  const now = Date.parse("2026-11-04T00:00:00Z");
+  assert.equal(purgeDaysLeft({ purge_after: "2026-11-14T00:00:00Z" }, now), 10);
+  assert.equal(purgeDaysLeft({ purge_after: "2026-11-01T00:00:00Z" }, now), 0);
+  assert.equal(purgeDaysLeft({ purge_after: null }, now), null);
+  assert.equal(purgeDaysLeft({ purge_after: "2026-11-14T00:00:00Z", purged_at: "2026-11-02T00:00:00Z" }, now), null);
+});
+
+test("setOrgStatus never fills in the delete confirmation", () => {
+  const src = readFileSync(new URL("./platform.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /body\.confirm = "delete"/);
+});
+
+test("limitState flags at and over limit (FR-40)", () => {
+  assert.equal(limitState(2, 2), "at");
+  assert.equal(limitState(3, 2), "over");
+  assert.equal(limitState(1, 2), "ok");
+  assert.equal(limitState(5, null), "none");
 });

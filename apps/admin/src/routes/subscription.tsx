@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { authFailed, getSubscription, type OrgSubscription } from "../api/platform";
 import { go } from "./nav";
+import { TrialPanel } from "./lifecycle";
+import { useCanWrite } from "./role";
 import { formatKobo, formatWhen, message } from "./ui";
 
 export function SubscriptionPage({
@@ -14,6 +16,8 @@ export function SubscriptionPage({
 }) {
   const [row, setRow] = useState<OrgSubscription | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+  const canWrite = useCanWrite();
 
   useEffect(() => {
     let cancel = false;
@@ -32,7 +36,7 @@ export function SubscriptionPage({
     return () => {
       cancel = true;
     };
-  }, [id, onForbidden]);
+  }, [id, onForbidden, version]);
 
   return (
     <section>
@@ -41,7 +45,7 @@ export function SubscriptionPage({
       </a>
       <h2 className="mt-2 text-lg font-semibold">Subscription</h2>
       <p className="mt-1 text-sm text-muted-foreground">
-        This is a read. Non-payment is the subscription status. Abuse suspend stays on the
+        Non-payment is the subscription status. Abuse suspend stays on the
         organization.
       </p>
       {error ? (
@@ -74,6 +78,7 @@ export function SubscriptionPage({
           </div>
         </dl>
       ) : null}
+      {row && canWrite ? <TrialPanel orgID={id} status={row.status} onChanged={() => setVersion((v) => v + 1)} /> : null}
     </section>
   );
 }

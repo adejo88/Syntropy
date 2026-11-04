@@ -44,12 +44,16 @@ export function FinanceExpenses({
   const query = new URLSearchParams(period).toString();
   const [items, setItems] = useState<Expense[]>([]);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  // Loading is derived: true until the response for the current inputs lands,
+  // so the effect never has to set it synchronously.
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
+
+  const fetchKey = JSON.stringify([token, version, query]);
+  const loading = loadedKey !== fetchKey;
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
     financeRequest<{ items: Expense[] }>(token, `/v1/expenses?${query}`)
       .then((r) => {
         if (active) {
@@ -61,12 +65,12 @@ export function FinanceExpenses({
         if (active) setError(e.message);
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) setLoadedKey(fetchKey);
       });
     return () => {
       active = false;
     };
-  }, [token, version, query]);
+  }, [token, fetchKey, version, query]);
 
   const visible = items.filter(
     (e) =>

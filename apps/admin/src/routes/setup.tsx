@@ -7,6 +7,13 @@ export function SetupPage({ navigate }: { navigate: (to: string) => void }) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
+  // FR-58: the seed logs /setup?t=<token>. Read it once and drop it from the
+  // address bar so it is not kept in history.
+  const [initialToken] = useState(() => {
+    const t = new URLSearchParams(window.location.search).get("t") ?? "";
+    if (t) window.history.replaceState(null, "", window.location.pathname);
+    return t;
+  });
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -43,7 +50,7 @@ export function SetupPage({ navigate }: { navigate: (to: string) => void }) {
         <form className="mt-8 space-y-4" onSubmit={(event) => void onSubmit(event)}>
           <label className="block text-sm">
             <span className="text-muted-foreground">Setup token</span>
-            <input name="token" required autoComplete="off" className={fieldClass} />
+            <input name="token" required autoComplete="off" defaultValue={initialToken} className={fieldClass} />
           </label>
           <label className="block text-sm">
             <span className="text-muted-foreground">Password</span>

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { authFailed, listOrgs, type OrgRow } from "../api/platform";
+import { authFailed, listOrgs, purgeDaysLeft, type OrgRow } from "../api/platform";
 import { go } from "./nav";
-import { message } from "./ui";
+import { CreateOrgForm } from "./lifecycle";
+import { useCanWrite } from "./role";
+import { quietButton, message } from "./ui";
 
 export function DirectoryPage({
   navigate,
@@ -12,6 +14,8 @@ export function DirectoryPage({
 }) {
   const [rows, setRows] = useState<OrgRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const canWrite = useCanWrite();
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     let cancel = false;
@@ -39,6 +43,12 @@ export function DirectoryPage({
       <p className="mt-1 text-sm text-muted-foreground">
         Company status is separate from the platform subscription.
       </p>
+      {canWrite ? (
+        <button type="button" className={`mt-3 ${quietButton}`} onClick={() => setCreating((v) => !v)}>
+          {creating ? "Cancel" : "New organization"}
+        </button>
+      ) : null}
+      {creating ? <CreateOrgForm onCreated={(id) => navigate(`/orgs/${id}`)} /> : null}
       {error ? (
         <p role="alert" className="mt-4 text-sm text-destructive">
           {error}
@@ -70,7 +80,11 @@ export function DirectoryPage({
                       {org.name}
                     </a>
                   </td>
-                  <td className="py-3 pr-4">{org.status}</td>
+                  <td className="py-3 pr-4">
+                    {org.status}
+                    {purgeDaysLeft(org) !== null ? ` · purge in ${purgeDaysLeft(org)}d` : null}
+                    {org.purged_at ? " · purged" : null}
+                  </td>
                   <td className="py-3">{org.subscription_status ?? "none"}</td>
                 </tr>
               ))}

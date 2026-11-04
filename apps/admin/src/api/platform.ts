@@ -8,23 +8,10 @@ import {
   supportTokenFor,
 } from "./session";
 
-export { isProtectedOrg, isSupportRead, protectedOrgID } from "./guard";
+export { isProtectedOrg, isSupportRead, protectedOrgID, purgeDaysLeft } from "./guard";
 
-export class ApiError extends Error {
-  readonly status: number;
-  readonly code: string;
-
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.code = code;
-  }
-}
-
-export function authFailed(err: unknown): boolean {
-  return err instanceof ApiError && (err.status === 401 || err.status === 403);
-}
+export { ApiError, authFailed, roleForbidden } from "./errors";
+import { ApiError } from "./errors";
 
 function headers(access: string | null): Headers {
   const value = new Headers({
@@ -70,7 +57,7 @@ async function send(path: string, access: string | null, init?: RequestInit): Pr
   return JSON.parse(text) as unknown;
 }
 
-function platformSend(path: string, init?: RequestInit): Promise<unknown> {
+export function platformSend(path: string, init?: RequestInit): Promise<unknown> {
   return send(path, getAccessToken(), init);
 }
 
@@ -80,7 +67,11 @@ export type OrgRow = {
   status: string;
   created_at: string;
   subscription_status: string | null;
+  deleted_at?: string | null;
+  purge_after?: string | null;
+  purged_at?: string | null;
 };
+
 
 export async function listOrgs(): Promise<OrgRow[]> {
   const body = (await platformSend("/v1/platform/orgs")) as { organizations?: OrgRow[] };
@@ -107,13 +98,43 @@ export async function setOrgStatus(
   id: string,
   action: "suspend" | "restore" | "delete",
   name: string,
+  confirm?: string,
 ): Promise<void> {
+  // FR-57: delete sends exactly what the operator typed; nothing is filled in.
   const body: { confirm_name: string; confirm?: string } = { confirm_name: name };
-  if (action === "delete") body.confirm = "delete";
+  if (action === "delete") body.confirm = confirm ?? "";
   await platformSend(`/v1/platform/orgs/${encodeURIComponent(id)}/${action}`, {
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+export async function undeleteOrg(id: string, name: string): Promise<OrgRow> {
+  return (await platformSend(`/v1/platform/orgs/${encodeURIComponent(id)}/undelete`, {
+    method: "POST",
+    body: JSON.stringify({ confirm_name: name }),
+  })) as OrgRow;
+}
+
+// FR-56: build the export, download it once, and hand the browser a file.
+// The server deletes the export after a full download; nothing is kept here.
+export async function downloadOrgExport(id: string): Promise<Blob> {
+  const made = (await platformSend(`/v1/platform/orgs/${encodeURIComponent(id)}/export`, {
+    method: "POST",
+    body: "{}",
+  })) as { export_id?: string };
+  if (!made.export_id) throw new ApiError(500, "EXPORT_FAILED", "The export was not created.");
+  let res: Response;
+  try {
+    res = await fetch(
+      `${apiOrigin()}/v1/platform/orgs/${encodeURIComponent(id)}/exports/${encodeURIComponent(made.export_id)}`,
+      { credentials: "include", headers: headers(getAccessToken()), cache: "no-store" },
+    );
+  } catch {
+    throw new ApiError(0, "NETWORK", "Could not reach the API.");
+  }
+  if (!res.ok) throw await readError(res);
+  return res.blob();
 }
 
 export type PlanRow = {
@@ -167,11 +188,14 @@ export async function voidActivationCode(id: string): Promise<void> {
   });
 }
 
-export async function grantAdmin(email: string): Promise<{ user_id: string }> {
+export async function grantAdmin(
+  email: string,
+  role: "superadmin" | "support" = "support",
+): Promise<{ user_id: string; role: string }> {
   return (await platformSend("/v1/platform/admins", {
     method: "POST",
-    body: JSON.stringify({ email }),
-  })) as { user_id: string };
+    body: JSON.stringify({ email, role }),
+  })) as { user_id: string; role: string };
 }
 
 export async function revokeAdmin(userID: string): Promise<void> {

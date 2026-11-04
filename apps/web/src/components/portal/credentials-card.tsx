@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowRight,
   Check,
@@ -102,6 +102,8 @@ type CredentialsCardProps = {
   onConnect?: () => void;
 };
 
+const noopSubscribe = () => () => {};
+
 export function CredentialsCard({
   title = "You’re Ready to Connect",
   description = "Your Wi‑Fi session is active. Tap Connect below or enter these credentials on the login screen.",
@@ -125,7 +127,16 @@ export function CredentialsCard({
   const [countdown, setCountdown] = useState(3);
   const autoOnce = useRef(false);
   const onConnectRef = useRef(onConnect);
-  onConnectRef.current = onConnect;
+  useEffect(() => {
+    onConnectRef.current = onConnect;
+  }, [onConnect]);
+  // Read the "already auto-submitted" flag from sessionStorage as an external
+  // store (false during SSR) instead of copying it into state from an effect.
+  const alreadyAttempted = useSyncExternalStore(
+    noopSubscribe,
+    () => !!loginURL && !!username && autoLoginAlreadyAttempted(loginURL, username),
+    () => false,
+  );
 
   function copy(text: string, label: string) {
     void import("@/lib/clipboard")
@@ -155,7 +166,6 @@ export function CredentialsCard({
     if (!loginURL || !username || !password) return;
     if (autoLoginAlreadyAttempted(loginURL, username)) {
       autoOnce.current = true;
-      setCountdown(0);
       return;
     }
 
@@ -219,7 +229,7 @@ export function CredentialsCard({
             <span>Connect to Wi-Fi</span>
             <ArrowRight className="size-4" />
           </Button>
-          {autoConnect && countdown > 0 && (
+          {autoConnect && !alreadyAttempted && countdown > 0 && (
             <p className="mt-2 text-center text-xs font-mono text-muted-foreground">
               Auto-submitting credentials in {countdown}s…
             </p>

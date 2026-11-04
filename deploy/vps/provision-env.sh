@@ -109,6 +109,9 @@ fill POSTGRES_APP_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
 fill POSTGRES_MIGRATE_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
 fill POSTGRES_RADIUS_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
 ensure_user POSTGRES_RADIUS_USER "syntropy_radius"
+# Multitenant stack: the worker logs in as its own role (RLS, CoA definer).
+fill POSTGRES_WORKER_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
+ensure_user POSTGRES_WORKER_USER "syntropy_worker"
 ensure_user SYNTROPY_IMAGE_TAG "production"
 fill SYNTROPY_JWT_ACCESS_SECRET "$(openssl rand -base64 48 | tr -d '\n')" && CHANGED=1
 fill SYNTROPY_JWT_REFRESH_SECRET "$(openssl rand -base64 48 | tr -d '\n')" && CHANGED=1
@@ -130,6 +133,8 @@ require_set POSTGRES_APP_PASSWORD
 require_set POSTGRES_MIGRATE_PASSWORD
 require_set POSTGRES_RADIUS_PASSWORD
 require_set POSTGRES_RADIUS_USER
+require_set POSTGRES_WORKER_PASSWORD
+require_set POSTGRES_WORKER_USER
 
 if [[ "$CHANGED" -eq 1 ]]; then
   log "Secrets written to $ENV_FILE (mode 600). Keep a copy off the VPS."
