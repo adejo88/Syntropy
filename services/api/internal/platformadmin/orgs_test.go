@@ -420,19 +420,12 @@ func platformRouter(h *Handler, tokens *auth.TokenService) http.Handler {
 		r.Use(middleware.RequireTyp("member"))
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequirePlatformAdmin())
-			r.Get("/platform/orgs", h.ListOrgs)
-			r.Get("/platform/orgs/{orgId}", h.GetOrg)
-			r.Get("/platform/orgs/{orgId}/subscription", h.GetSubscription)
-			r.Get("/platform/plans", h.ListPlans)
-			r.Post("/platform/orgs/{orgId}/suspend", h.Suspend)
-			r.Post("/platform/orgs/{orgId}/restore", h.Restore)
-			r.Post("/platform/orgs/{orgId}/delete", h.Delete)
-			r.Post("/platform/orgs/{orgId}/support-session", h.StartSupport)
-			r.Post("/platform/orgs/{orgId}/support-session/end", h.EndSupport)
-			r.Post("/platform/orgs/{orgId}/export", h.Export)
-			r.Get("/platform/orgs/{orgId}/exports/{exportId}", h.DownloadExport)
-			r.Post("/platform/admins", h.GrantAdmin)
-			r.Post("/platform/admins/{userId}/revoke", h.RevokeAdmin)
+			lookup := func(context.Context, uuid.UUID) (string, error) { return middleware.PlatformRoleSuperadmin, nil }
+			if h.svc != nil {
+				lookup = middleware.DBPlatformRoleLookup(h.svc.pool)
+			}
+			r.Use(middleware.RequireLivePlatformRole(lookup))
+			h.Mount(r)
 		})
 	})
 	return r

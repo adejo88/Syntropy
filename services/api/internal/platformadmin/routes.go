@@ -1,0 +1,42 @@
+package platformadmin
+
+import (
+	"github.com/go-chi/chi/v5"
+	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+)
+
+// Mount registers the console routes. The caller has already mounted
+// Authenticate, RequireTyp("member"), RequirePlatformAdmin and
+// RequireLivePlatformRole. Reads are open to support and superadmin; every
+// write needs superadmin (FR-51).
+func (h *Handler) Mount(r chi.Router) {
+	r.Get("/platform/me", h.Me)
+	r.Get("/platform/stats", h.Stats)
+	r.Get("/platform/orgs", h.ListOrgs)
+	r.Get("/platform/orgs/{orgId}", h.GetOrg)
+	r.Get("/platform/orgs/{orgId}/subscription", h.GetSubscription)
+	r.Get("/platform/orgs/{orgId}/usage", h.OrgUsage)
+	r.Get("/platform/plans", h.ListPlans)
+	r.Get("/platform/routers", h.ListRouters)
+	r.Get("/platform/routers/{routerId}", h.GetRouter)
+	r.Get("/platform/users", h.SearchUsers)
+	r.Get("/platform/users/{userId}", h.GetUser)
+	r.Get("/platform/audit-logs", h.ListAudit)
+	r.Get("/platform/admins", h.ListAdmins)
+
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.RequirePlatformRole(h.RoleDenied, middleware.PlatformRoleSuperadmin))
+		r.Post("/platform/orgs/{orgId}/suspend", h.Suspend)
+		r.Post("/platform/orgs/{orgId}/restore", h.Restore)
+		r.Post("/platform/orgs/{orgId}/delete", h.Delete)
+		r.Post("/platform/orgs/{orgId}/support-session", h.StartSupport)
+		r.Post("/platform/orgs/{orgId}/support-session/end", h.EndSupport)
+		r.Post("/platform/orgs/{orgId}/export", h.Export)
+		r.Get("/platform/orgs/{orgId}/exports/{exportId}", h.DownloadExport)
+		r.Put("/platform/orgs/{orgId}/limits", h.SetLimits)
+		r.Delete("/platform/orgs/{orgId}/limits", h.ClearLimits)
+		r.Post("/platform/admins", h.GrantAdmin)
+		r.Patch("/platform/admins/{userId}", h.SetAdminRole)
+		r.Post("/platform/admins/{userId}/revoke", h.RevokeAdmin)
+	})
+}

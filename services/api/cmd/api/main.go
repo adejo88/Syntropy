@@ -632,24 +632,15 @@ func main() {
 			r.Use(middleware.RequireTyp("member"))
 			r.Use(middleware.RequirePlatformAdmin())
 			// A revoked or disabled admin loses access now, not at token expiry.
-			r.Use(middleware.RequireLivePlatformAdmin(middleware.DBPlatformAdminLookup(pool)))
-			r.Post("/activation/codes", activationH.Mint)
+			r.Use(middleware.RequireLivePlatformRole(middleware.DBPlatformRoleLookup(pool)))
 			r.Get("/activation/codes", activationH.List)
-			r.Post("/activation/codes/{codeId}/void", activationH.Void)
+			r.With(middleware.RequirePlatformRole(platformAdminH.RoleDenied, middleware.PlatformRoleSuperadmin)).
+				Post("/activation/codes", activationH.Mint)
+			r.With(middleware.RequirePlatformRole(platformAdminH.RoleDenied, middleware.PlatformRoleSuperadmin)).
+				Post("/activation/codes/{codeId}/void", activationH.Void)
 
-			r.Get("/platform/orgs", platformAdminH.ListOrgs)
-			r.Get("/platform/orgs/{orgId}", platformAdminH.GetOrg)
-			r.Get("/platform/orgs/{orgId}/subscription", platformAdminH.GetSubscription)
-			r.Get("/platform/plans", platformAdminH.ListPlans)
-			r.Post("/platform/orgs/{orgId}/suspend", platformAdminH.Suspend)
-			r.Post("/platform/orgs/{orgId}/restore", platformAdminH.Restore)
-			r.Post("/platform/orgs/{orgId}/delete", platformAdminH.Delete)
-			r.Post("/platform/orgs/{orgId}/support-session", platformAdminH.StartSupport)
-			r.Post("/platform/orgs/{orgId}/support-session/end", platformAdminH.EndSupport)
-			r.Post("/platform/orgs/{orgId}/export", platformAdminH.Export)
-			r.Get("/platform/orgs/{orgId}/exports/{exportId}", platformAdminH.DownloadExport)
-			r.Post("/platform/admins", platformAdminH.GrantAdmin)
-			r.Post("/platform/admins/{userId}/revoke", platformAdminH.RevokeAdmin)
+			// Console routes; writes need the superadmin role.
+			platformAdminH.Mount(r)
 		})
 	})
 

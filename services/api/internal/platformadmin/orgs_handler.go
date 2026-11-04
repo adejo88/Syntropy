@@ -227,9 +227,17 @@ func (h *Handler) GrantAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Email string `json:"email"`
+		Role  string `json:"role"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid json")
+		return
+	}
+	if body.Role == "" {
+		body.Role = middleware.PlatformRoleSupport
+	}
+	if body.Role != middleware.PlatformRoleSuperadmin && body.Role != middleware.PlatformRoleSupport {
+		writeOrgErr(w, ErrInvalidRole)
 		return
 	}
 	userID, err := h.svc.GrantAdmin(r.Context(), actor.UserID, body.Email)
@@ -237,9 +245,14 @@ func (h *Handler) GrantAdmin(w http.ResponseWriter, r *http.Request) {
 		writeOrgErr(w, err)
 		return
 	}
+	if err := h.svc.SetRole(r.Context(), actor.UserID, userID, body.Role); err != nil {
+		writeOrgErr(w, err)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"user_id":           userID,
 		"is_platform_admin": true,
+		"role":              body.Role,
 	})
 }
 
@@ -252,6 +265,13 @@ func (h *Handler) RevokeAdmin(w http.ResponseWriter, r *http.Request) {
 	userID, err := uuid.Parse(chi.URLParam(r, "userId"))
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid user id")
+		return
+	}
+	if last, err := h.svc.lastSuperadmin(r.Context(), userID); err != nil {
+		writeOrgErr(w, err)
+		return
+	} else if last {
+		writeOrgErr(w, ErrLastSuperadmin)
 		return
 	}
 	if err := h.svc.RevokeAdmin(r.Context(), actor.UserID, userID); err != nil {
@@ -303,6 +323,10 @@ func writeOrgErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusConflict, "MEMBERSHIP_REQUIRED", "User has no active membership")
 	case errors.Is(err, ErrLastAdmin):
 		httpx.WriteError(w, http.StatusConflict, "LAST_PLATFORM_ADMIN", "At least one platform administrator must remain")
+	case errors.Is(err, ErrLastSuperadmin):
+		httpx.WriteError(w, http.StatusConflict, "LAST_SUPERADMIN", "At least one superadmin must remain")
+	case errors.Is(err, ErrInvalidRole):
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_ROLE", `role must be "superadmin" or "support"`)
 	case errors.Is(err, ErrInvalidInput):
 		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "email is required")
 	case errors.Is(err, ErrForbidden):
