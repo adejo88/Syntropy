@@ -50,6 +50,7 @@ type Org struct {
 type Service struct {
 	pool   *pgxpool.Pool
 	tokens *auth.TokenService
+	life   *Lifecycle
 }
 
 // NewService constructs the platform org service.

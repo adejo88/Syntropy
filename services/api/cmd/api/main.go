@@ -167,7 +167,14 @@ func main() {
 	}
 	activationSvc := activation.NewService(pool, actHasher, onboardSvc)
 	activationH := activation.NewHandler(activationSvc)
-	platformAdminH := platformadmin.NewHandler(pool, tokenSvc)
+	// Console org creation goes through the same onboarding pipeline as
+	// self-serve, without an activation code. Mail is sent by the worker; the
+	// api only needs to know whether RESEND_API_KEY is set (never its value).
+	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithLifecycle(platformadmin.Lifecycle{
+		Provisioner:  onboardSvc,
+		AppBase:      cfg.PublicAppBase,
+		EmailEnabled: os.Getenv("RESEND_API_KEY") != "",
+	})
 	credSvc := credentials.NewService(pool, kmsProvider, cfg.PublicAPIBase)
 	hubClient := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
 	fleetSvc := fleet.NewService(pool, kmsProvider, hubClient, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).

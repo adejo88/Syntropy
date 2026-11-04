@@ -1,0 +1,39 @@
+import { platformSend } from "./platform";
+
+export type CreateOrgResult = {
+  org_id: string;
+  owner_user_id: string;
+  delivery: "email" | "console_link";
+  email_id?: string;
+  // Present only when email is off. Shown once; never stored.
+  invite_url?: string;
+  expires_at: string;
+};
+
+const post = (path: string, body: unknown, method = "POST") =>
+  platformSend(path, { method, body: JSON.stringify(body) });
+
+export async function createOrg(input: {
+  name: string;
+  owner_email: string;
+  owner_name?: string;
+  plan_id: string;
+}): Promise<CreateOrgResult> {
+  return (await post("/platform/orgs", input)) as CreateOrgResult;
+}
+
+export async function renameOrg(orgID: string, name: string): Promise<void> {
+  await post(`/platform/orgs/${orgID}`, { name }, "PATCH");
+}
+
+export async function transferOwner(orgID: string, userID: string, confirmName: string): Promise<void> {
+  await post(`/platform/orgs/${orgID}/owner`, { user_id: userID, confirm_name: confirmName });
+}
+
+export async function extendTrial(orgID: string, days: number, reason: string): Promise<void> {
+  await post(`/platform/orgs/${orgID}/subscription/extend`, { days, reason });
+}
+
+export async function compOrg(orgID: string, reason: string): Promise<void> {
+  await post(`/platform/orgs/${orgID}/subscription/comp`, { reason });
+}

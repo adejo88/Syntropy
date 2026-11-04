@@ -23,9 +23,15 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Get("/platform/users/{userId}", h.GetUser)
 	r.Get("/platform/audit-logs", h.ListAudit)
 	r.Get("/platform/admins", h.ListAdmins)
+	r.Get("/platform/emails", h.ListEmails)
 
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequirePlatformRole(h.RoleDenied, middleware.PlatformRoleSuperadmin))
+		r.Post("/platform/orgs", h.CreateOrg)
+		r.Patch("/platform/orgs/{orgId}", h.UpdateOrg)
+		r.Post("/platform/orgs/{orgId}/owner", h.TransferOwner)
+		r.Post("/platform/orgs/{orgId}/subscription/extend", h.ExtendTrial)
+		r.Post("/platform/orgs/{orgId}/subscription/comp", h.Comp)
 		r.Post("/platform/orgs/{orgId}/suspend", h.Suspend)
 		r.Post("/platform/orgs/{orgId}/restore", h.Restore)
 		r.Post("/platform/orgs/{orgId}/delete", h.Delete)

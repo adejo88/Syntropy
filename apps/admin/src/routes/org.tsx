@@ -12,6 +12,7 @@ import {
 import { clearSupportSession, currentSupport } from "../api/session";
 import { AuditPage } from "./audit";
 import { FleetPage } from "./fleet";
+import { OrgEditPanel } from "./lifecycle";
 import { go } from "./nav";
 import { useCanWrite } from "./role";
 import { UsagePanel } from "./usage";
@@ -146,6 +147,14 @@ export function OrgPage({
       {!org && !error ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
       {org ? <UsagePanel orgID={id} onForbidden={onForbidden} /> : null}
       {org ? <FleetPage orgID={id} navigate={navigate} onForbidden={onForbidden} /> : null}
+      {org && canWrite ? (
+        <OrgEditPanel
+          key={org.name}
+          orgID={id}
+          orgName={org.name}
+          onChanged={() => void getOrg(id).then(setOrg).catch(() => undefined)}
+        />
+      ) : null}
       {org && canWrite ? (
         <div className="space-y-3">
           <h3 className="text-sm font-medium">Organization status</h3>
