@@ -1,4 +1,11 @@
+import { useEffect, useState } from "react";
+import { getMe, type PlatformRole } from "../api/console";
 import { AdminsPage } from "./admins";
+import { AuditPage } from "./audit";
+import { DashboardPage } from "./dashboard";
+import { FleetPage, RouterPage } from "./fleet";
+import { RoleContext } from "./role";
+import { UsersPage } from "./users";
 import { ActivationPage } from "./activation";
 import { DirectoryPage } from "./directory";
 import { matchRoute } from "./match";
@@ -9,7 +16,11 @@ import { SubscriptionPage } from "./subscription";
 import { quietButton } from "./ui";
 
 const links = [
-  { href: "/", label: "Organizations" },
+  { href: "/", label: "Overview" },
+  { href: "/orgs", label: "Organizations" },
+  { href: "/fleet", label: "Fleet" },
+  { href: "/users", label: "Users" },
+  { href: "/audit", label: "Audit log" },
   { href: "/plans", label: "Plans" },
   { href: "/activation-codes", label: "Activation codes" },
   { href: "/admins", label: "Administrators" },
@@ -29,7 +40,22 @@ export function Console({
   onForbidden: () => void;
 }) {
   const route = matchRoute(path);
+  const [role, setRole] = useState<PlatformRole | "">("");
+  useEffect(() => {
+    let cancel = false;
+    getMe()
+      .then((me) => {
+        if (!cancel) setRole(me.role);
+      })
+      .catch(() => {
+        if (!cancel) setRole("");
+      });
+    return () => {
+      cancel = true;
+    };
+  }, []);
   return (
+    <RoleContext.Provider value={role}>
     <div className="min-h-screen bg-background text-foreground">
       <header className="border-b border-border">
         <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center gap-4 px-6 py-4">
@@ -41,13 +67,19 @@ export function Console({
               </a>
             ))}
           </nav>
-          <button type="button" className={`${quietButton} ml-auto`} disabled={pending} onClick={onSignOut}>
+          {role ? <span className="ml-auto rounded bg-muted px-2 py-1 text-xs">{role}</span> : null}
+          <button type="button" className={`${quietButton} ${role ? "" : "ml-auto"}`} disabled={pending} onClick={onSignOut}>
             Sign out
           </button>
         </div>
       </header>
       <main className="mx-auto w-full max-w-5xl px-6 py-8">
-        {route.name === "home" ? <DirectoryPage navigate={navigate} onForbidden={onForbidden} /> : null}
+        {route.name === "home" ? <DashboardPage navigate={navigate} onForbidden={onForbidden} /> : null}
+        {route.name === "orgs" ? <DirectoryPage navigate={navigate} onForbidden={onForbidden} /> : null}
+        {route.name === "fleet" ? <FleetPage navigate={navigate} onForbidden={onForbidden} /> : null}
+        {route.name === "router" ? <RouterPage id={route.id} navigate={navigate} onForbidden={onForbidden} /> : null}
+        {route.name === "users" ? <UsersPage navigate={navigate} onForbidden={onForbidden} /> : null}
+        {route.name === "audit" ? <AuditPage navigate={navigate} onForbidden={onForbidden} /> : null}
         {route.name === "plans" ? <PlansPage onForbidden={onForbidden} /> : null}
         {route.name === "codes" ? <ActivationPage onForbidden={onForbidden} /> : null}
         {route.name === "admins" ? <AdminsPage onForbidden={onForbidden} /> : null}
@@ -60,5 +92,6 @@ export function Console({
         ) : null}
       </main>
     </div>
+    </RoleContext.Provider>
   );
 }

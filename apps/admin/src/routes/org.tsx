@@ -10,7 +10,11 @@ import {
   type SupportView,
 } from "../api/platform";
 import { clearSupportSession, currentSupport } from "../api/session";
+import { AuditPage } from "./audit";
+import { FleetPage } from "./fleet";
 import { go } from "./nav";
+import { useCanWrite } from "./role";
+import { UsagePanel } from "./usage";
 import { dangerButton, fieldClass, message, primaryButton, quietButton } from "./ui";
 
 export function OrgPage({
@@ -28,6 +32,7 @@ export function OrgPage({
   const [busy, setBusy] = useState(false);
   const [support, setSupport] = useState<SupportView | null>(null);
   const protectedOrg = isProtectedOrg(id);
+  const canWrite = useCanWrite();
 
   useEffect(() => {
     let cancel = false;
@@ -116,7 +121,7 @@ export function OrgPage({
   return (
     <section className="space-y-8">
       <div>
-        <a href="/" onClick={go(navigate, "/")} className="text-sm text-primary">
+        <a href="/orgs" onClick={go(navigate, "/orgs")} className="text-sm text-primary">
           Organizations
         </a>
         <h2 className="mt-2 text-lg font-semibold">{org?.name ?? "Organization"}</h2>
@@ -139,7 +144,9 @@ export function OrgPage({
         </p>
       ) : null}
       {!org && !error ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
-      {org ? (
+      {org ? <UsagePanel orgID={id} onForbidden={onForbidden} /> : null}
+      {org ? <FleetPage orgID={id} navigate={navigate} onForbidden={onForbidden} /> : null}
+      {org && canWrite ? (
         <div className="space-y-3">
           <h3 className="text-sm font-medium">Organization status</h3>
           <p className="text-sm text-muted-foreground">
@@ -178,6 +185,7 @@ export function OrgPage({
           </div>
         </div>
       ) : null}
+      {canWrite ? (
       <div className="space-y-3">
         <h3 className="text-sm font-medium">Read-only support</h3>
         <p className="text-sm text-muted-foreground">
@@ -219,6 +227,8 @@ export function OrgPage({
           </button>
         )}
       </div>
+      ) : null}
+      {org ? <AuditPage orgID={id} navigate={navigate} onForbidden={onForbidden} /> : null}
     </section>
   );
 }

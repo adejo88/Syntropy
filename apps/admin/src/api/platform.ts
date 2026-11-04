@@ -10,21 +10,8 @@ import {
 
 export { isProtectedOrg, isSupportRead, protectedOrgID } from "./guard";
 
-export class ApiError extends Error {
-  readonly status: number;
-  readonly code: string;
-
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.code = code;
-  }
-}
-
-export function authFailed(err: unknown): boolean {
-  return err instanceof ApiError && (err.status === 401 || err.status === 403);
-}
+export { ApiError, authFailed, roleForbidden } from "./errors";
+import { ApiError } from "./errors";
 
 function headers(access: string | null): Headers {
   const value = new Headers({
@@ -70,7 +57,7 @@ async function send(path: string, access: string | null, init?: RequestInit): Pr
   return JSON.parse(text) as unknown;
 }
 
-function platformSend(path: string, init?: RequestInit): Promise<unknown> {
+export function platformSend(path: string, init?: RequestInit): Promise<unknown> {
   return send(path, getAccessToken(), init);
 }
 
@@ -167,11 +154,14 @@ export async function voidActivationCode(id: string): Promise<void> {
   });
 }
 
-export async function grantAdmin(email: string): Promise<{ user_id: string }> {
+export async function grantAdmin(
+  email: string,
+  role: "superadmin" | "support" = "support",
+): Promise<{ user_id: string; role: string }> {
   return (await platformSend("/v1/platform/admins", {
     method: "POST",
-    body: JSON.stringify({ email }),
-  })) as { user_id: string };
+    body: JSON.stringify({ email, role }),
+  })) as { user_id: string; role: string };
 }
 
 export async function revokeAdmin(userID: string): Promise<void> {
