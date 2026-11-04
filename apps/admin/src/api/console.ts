@@ -189,5 +189,5 @@ export type Health = {
 
 // FR-52: reported status only; the API makes no live calls.
 export async function getHealth(): Promise<Health> {
-  return (await platformSend("/platform/health")) as Health;
+  return (await platformSend("/v1/platform/health")) as Health;
 }

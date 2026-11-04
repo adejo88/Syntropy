@@ -2,6 +2,8 @@ import { useState, type FormEvent } from "react";
 import { searchUsers, type UserRow } from "../api/console";
 import { authFailed } from "../api/platform";
 import { go } from "./nav";
+import { useCanWrite } from "./role";
+import { UserActions } from "./user-actions";
 import { fieldClass, formatWhen, message, primaryButton } from "./ui";
 import { ErrorLine } from "./widgets";
 
@@ -9,10 +11,11 @@ export function UsersPage({ navigate, onForbidden }: { navigate: (to: string) =>
   const [rows, setRows] = useState<UserRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [lastQ, setLastQ] = useState("");
+  const canWrite = useCanWrite();
 
-  async function onSearch(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const q = String(new FormData(event.currentTarget).get("q") ?? "").trim();
+  async function run(q: string) {
+    setLastQ(q);
     setBusy(true);
     setError(null);
     try {
@@ -28,11 +31,16 @@ export function UsersPage({ navigate, onForbidden }: { navigate: (to: string) =>
     }
   }
 
+  function onSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void run(String(new FormData(event.currentTarget).get("q") ?? "").trim());
+  }
+
   return (
     <section className="space-y-4">
       <h2 className="text-lg font-semibold">Users</h2>
       <p className="text-sm text-muted-foreground">Search by email or name prefix, or paste a user id.</p>
-      <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => void onSearch(e)}>
+      <form className="flex flex-wrap items-end gap-3" onSubmit={onSearch}>
         <label className="text-sm">
           <span className="text-muted-foreground">Search</span>
           <input name="q" className={fieldClass} autoComplete="off" />
@@ -65,6 +73,7 @@ export function UsersPage({ navigate, onForbidden }: { navigate: (to: string) =>
                   </li>
                 ))}
               </ul>
+              {canWrite ? <UserActions id={u.id} status={u.status} onChanged={() => void run(lastQ)} /> : null}
             </li>
           ))}
         </ul>

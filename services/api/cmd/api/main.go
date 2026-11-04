@@ -512,6 +512,8 @@ func main() {
 			r.Use(middleware.RequireTyp("member"))
 			// Tenant routes reject plat. Platform routes are a separate group.
 			r.Use(middleware.ForbidPlat())
+			// FR-54: a locked user's access token stops working at once.
+			r.Use(middleware.RequireActiveUser(middleware.DBActiveUserLookup(pool)))
 
 			r.Get("/auth/memberships", orgH.ListMemberships)
 			r.Post("/auth/switch-org", orgH.SwitchOrg)

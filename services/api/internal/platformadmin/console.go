@@ -469,6 +469,7 @@ func (h *Handler) SearchUsers(w http.ResponseWriter, r *http.Request) {
 		writeOrgErr(w, err)
 		return
 	}
+	h.auditSearch(r, q, len(users))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"users": users})
 }
 
