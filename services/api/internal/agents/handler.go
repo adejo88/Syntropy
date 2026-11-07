@@ -12,6 +12,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
 
@@ -239,6 +240,9 @@ func (h *Handler) IssueVouchers(w http.ResponseWriter, r *http.Request) {
 	format, _ := ParseCodeFormat(req.Format)
 	batchID, codes, err := h.svc.IssueBatch(r.Context(), c.OrgID, agentID, pkgID, req.Quantity, req.UnitPriceKobo, by, req.IdempotencyKey, format)
 	if err != nil {
+		if platformbilling.WriteHTTP(w, err, false) {
+			return
+		}
 		if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrPackageNotFound) || errors.Is(err, ErrPackageInactive) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInsufficientFunds) {
 			writeAgentErr(w, err)
 			return
@@ -290,6 +294,9 @@ func (h *Handler) IssueOrgVouchers(w http.ResponseWriter, r *http.Request) {
 	format, _ := ParseCodeFormat(req.Format)
 	batchID, codes, err := h.svc.IssueOrgBatch(r.Context(), c.OrgID, pkgID, req.Quantity, req.UnitPriceKobo, &by, req.IdempotencyKey, format)
 	if err != nil {
+		if platformbilling.WriteHTTP(w, err, false) {
+			return
+		}
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPackageNotFound) || errors.Is(err, ErrPackageInactive) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) {
 			writeAgentErr(w, err)
 			return
@@ -540,6 +547,9 @@ func itoa(n int64) string {
 }
 
 func writeAgentErr(w http.ResponseWriter, err error) {
+	if platformbilling.WriteHTTP(w, err, false) {
+		return
+	}
 	switch {
 	case errors.Is(err, ErrForbidden):
 		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")

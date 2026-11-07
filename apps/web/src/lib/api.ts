@@ -689,6 +689,31 @@ export async function fetchSignupState(): Promise<SignupState> {
   }
 }
 
+export type OnboardingPlan = {
+  id: string;
+  code: string;
+  name: string;
+  interval: string;
+  amount_kobo: number;
+  currency: string;
+  max_sites: number;
+  max_routers: number;
+  trial_days: number;
+  features: string[];
+};
+
+export async function fetchOnboardingPlans(): Promise<OnboardingPlan[]> {
+  try {
+    const res = await fetch(`${apiBase()}/v1/onboarding/plans`, {
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    return (await res.json()) as OnboardingPlan[];
+  } catch {
+    return [];
+  }
+}
+
 /** Check a tenant activation code without consuming it. */
 export async function validateActivationCode(code: string): Promise<{
   code_hint: string;
@@ -713,6 +738,7 @@ export async function activateOrganization(body: {
   country: string;
   currency: string;
   first_site_name?: string;
+  plan_code?: string;
 }): Promise<{ job_id: string; complete_token?: string }> {
   return publicPost(`${apiBase()}/v1/activation/redeem`, body);
 }

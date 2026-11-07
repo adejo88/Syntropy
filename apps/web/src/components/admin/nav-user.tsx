@@ -31,7 +31,8 @@ export function NavUser({
   const { isMobile } = useSidebar();
   const claims = token ? getTokenClaims(token) : null;
   const email = claims?.email || claims?.sub || "Operator Admin";
-  const role = claims?.role || "Operator";
+  const isPlatformAdmin = Boolean(claims?.plat);
+  const role = isPlatformAdmin ? "Platform Owner" : claims?.role || "Operator";
   const initials = email.split("@")[0].slice(0, 2).toUpperCase() || "OP";
 
   return (

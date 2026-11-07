@@ -17,6 +17,7 @@ import {
   useSettingsEdit,
 } from "@/components/admin/settings/settings-change-guard";
 import { OrgGeneralPanel } from "@/components/admin/settings/org-general-panel";
+import { BillingPanel } from "@/components/admin/settings/billing-panel";
 import { PaymentsPanel } from "@/components/admin/settings/payments-panel";
 import { GracePolicyPanel } from "@/components/admin/settings/grace-policy-panel";
 import { PortalBrandingPanel } from "@/components/admin/settings/portal-branding-panel";
@@ -65,7 +66,7 @@ function SettingsContent({ token }: { token: string }) {
           />
         </aside>
         <div className="settings-content min-w-0 max-w-5xl">
-          {!canWrite && (
+          {!canWrite && active !== "billing" && (
             <p className="mb-6 rounded-md border bg-muted/30 p-4 text-sm text-muted-foreground">
               Settings are read-only for your role. An owner or admin can make
               changes.
@@ -74,6 +75,7 @@ function SettingsContent({ token }: { token: string }) {
           {active === "general" && (
             <OrgGeneralPanel token={token} canWrite={canWrite} />
           )}
+          {active === "billing" && <BillingPanel token={token} />}
           {active === "team" && <TeamPanel token={token} canWrite={canWrite} />}
           {active === "payments" && (
             <PaymentsPanel token={token} canWrite={canWrite} />

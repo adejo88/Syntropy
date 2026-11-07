@@ -44,6 +44,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/platformadmin"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/portal"
 	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiusops"
@@ -154,7 +155,7 @@ func main() {
 	}
 	activationSvc := activation.NewService(pool, actHasher, onboardSvc)
 	activationH := activation.NewHandler(activationSvc)
-	platformAdminH := platformadmin.NewHandler(pool)
+	platformAdminH := platformadmin.NewHandler(pool, tokenSvc)
 	credSvc := credentials.NewService(pool, kmsProvider, cfg.PublicAPIBase)
 	hubClient := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
 	fleetSvc := fleet.NewService(pool, kmsProvider, hubClient, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).
@@ -171,6 +172,12 @@ func main() {
 	}
 	pkgSvc := packages.NewService(pool)
 	psClient := paystack.NewClient(cfg.PaystackMock)
+	billingH := platformbilling.NewHandler(platformbilling.New(pool, psClient, platformbilling.Config{
+		Open:        cfg.PlatformBilling,
+		Secret:      cfg.PlatformPaystackSecret,
+		AppBase:     cfg.PublicAppBase,
+		PastDueDays: cfg.PlatformPastDueDays,
+	}))
 	// Multi-gateway registry (BYOK Paystack / Monnify / OPay)
 	gwReg := gateway.Registry{
 		gateway.Paystack: paystack.NewAdapter(psClient),
@@ -224,11 +231,20 @@ func main() {
 	r.Use(middleware.Source)
 	r.Use(middleware.AccessLog)
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   cfg.CORSOrigins,
-		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"*"},
+		AllowedOrigins: cfg.CORSOrigins,
+		AllowedMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowedHeaders: []string{
+			"Authorization",
+			"Content-Type",
+			"X-Syntropy-Client",
+			"X-Request-Id",
+			"X-Customer-CSRF",
+			"X-Handoff-Token",
+			"X-Proof-Code",
+			"X-Onboarding-Token",
+		},
 		ExposedHeaders:   []string{"X-Request-Id"},
-		AllowCredentials: false,
+		AllowCredentials: true,
 		MaxAge:           300,
 	}))
 
@@ -404,6 +420,8 @@ func main() {
 			}
 			httpx.WriteJSON(w, http.StatusOK, out)
 		})
+		// Syntropy's own subscription account. Distinct from a tenant BYOK webhook.
+		r.Post("/webhooks/platform/paystack", billingH.Webhook)
 		// Specific webhook paths before the generic {provider} matcher
 		r.Post("/webhooks/paystack/{pathToken}", whH.Paystack)
 		r.Post("/webhooks/telegram/{pathToken}", whH.Telegram)
@@ -444,6 +462,7 @@ func main() {
 		// unmounted, so a locked deployment answers 404 rather than advertising
 		// a refusing endpoint.
 		r.Get("/onboarding/signup-state", onboardH.SignupState)
+		r.Get("/onboarding/plans", onboardH.ListPlans)
 		if onboardH.SignupEnabled() {
 			r.Post("/onboarding/organizations", onboardH.CreateOrganization)
 		}
@@ -467,6 +486,9 @@ func main() {
 			r.Post("/auth/switch-org", orgH.SwitchOrg)
 
 			r.Get("/orgs/me", orgH.GetMe)
+			r.Get("/orgs/me/billing", billingH.Get)
+			r.Post("/orgs/me/billing/checkout", billingH.Checkout)
+			r.Post("/orgs/me/billing/cancel", billingH.Cancel)
 			r.Post("/me/devices", pushH.Register)
 			r.Delete("/me/devices/{id}", pushH.Delete)
 			r.Patch("/orgs/me", orgH.PatchMe)
@@ -577,12 +599,31 @@ func main() {
 			r.Post("/finance/period-closes", financeH.ClosePeriod)
 
 			// Platform-only surfaces (users.is_platform_admin via the plat
-			// claim): mint/list/void tenant activation codes.
+			// claim): mint/list/void tenant activation codes, org directory, etc.
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.RequirePlatformAdmin())
 				r.Post("/activation/codes", activationH.Mint)
 				r.Get("/activation/codes", activationH.List)
 				r.Post("/activation/codes/{codeId}/void", activationH.Void)
+
+				r.Get("/platform/analytics/revenue", platformAdminH.GetRevenueAnalytics)
+				r.Get("/platform/plans", platformAdminH.ListPlans)
+				r.Post("/platform/plans", platformAdminH.CreatePlan)
+				r.Patch("/platform/plans/{planId}", platformAdminH.UpdatePlan)
+				r.Delete("/platform/plans/{planId}", platformAdminH.DeletePlan)
+				r.Get("/platform/orgs/{orgId}/subscription", platformAdminH.GetOrgSubscription)
+
+				r.Get("/platform/orgs", platformAdminH.ListOrgs)
+				r.Get("/platform/orgs/{orgId}", platformAdminH.GetOrg)
+				r.Post("/platform/orgs/{orgId}/suspend", platformAdminH.Suspend)
+				r.Post("/platform/orgs/{orgId}/restore", platformAdminH.Restore)
+				r.Post("/platform/orgs/{orgId}/delete", platformAdminH.Delete)
+				r.Post("/platform/orgs/{orgId}/support-session", platformAdminH.StartSupport)
+				r.Post("/platform/orgs/{orgId}/support-session/end", platformAdminH.EndSupport)
+				r.Post("/platform/orgs/{orgId}/export", platformAdminH.Export)
+				r.Get("/platform/orgs/{orgId}/exports/{exportId}", platformAdminH.DownloadExport)
+				r.Post("/platform/admins", platformAdminH.GrantAdmin)
+				r.Post("/platform/admins/{userId}/revoke", platformAdminH.RevokeAdmin)
 			})
 		})
 	})

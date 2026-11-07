@@ -21,6 +21,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"golang.org/x/crypto/curve25519"
 )
 
@@ -240,6 +241,9 @@ func (s *Service) CreateSite(ctx context.Context, orgID uuid.UUID, role auth.Rol
 	}
 	if tz == "" {
 		tz = "Africa/Lagos"
+	}
+	if err := platformbilling.Gate(ctx, s.pool, orgID, "site"); err != nil {
+		return Site{}, err
 	}
 	var site Site
 	err := s.pool.QueryRow(ctx, `
@@ -1515,6 +1519,9 @@ func (s *Service) CreateRouter(ctx context.Context, orgID, byUser uuid.UUID, rol
 	}
 	if siteOrg != orgID {
 		return Router{}, ErrForbidden
+	}
+	if err := platformbilling.Gate(ctx, s.pool, orgID, "router"); err != nil {
+		return Router{}, err
 	}
 
 	id := uuid.New()

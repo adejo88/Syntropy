@@ -92,3 +92,53 @@ func TestCompleteSetupServiceGuards(t *testing.T) {
 		t.Fatalf("weak password: %v", err)
 	}
 }
+
+func TestPlanInputValidation(t *testing.T) {
+	s := &Service{}
+	ctx := context.Background()
+	actor := [16]byte{1}
+
+	// Create with empty code
+	_, err := s.CreatePlan(ctx, actor, CreatePlanInput{
+		Code:       "",
+		AmountKobo: 5000,
+		MaxSites:   1,
+		MaxRouters: 2,
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty code: want ErrInvalidInput, got %v", err)
+	}
+
+	// Create with negative or zero amount
+	_, err = s.CreatePlan(ctx, actor, CreatePlanInput{
+		Code:       "starter",
+		AmountKobo: 0,
+		MaxSites:   1,
+		MaxRouters: 2,
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("zero amount: want ErrInvalidInput, got %v", err)
+	}
+
+	// Create with zero max sites
+	_, err = s.CreatePlan(ctx, actor, CreatePlanInput{
+		Code:       "starter",
+		AmountKobo: 5000,
+		MaxSites:   0,
+		MaxRouters: 2,
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("zero sites: want ErrInvalidInput, got %v", err)
+	}
+
+	// Create with zero max routers
+	_, err = s.CreatePlan(ctx, actor, CreatePlanInput{
+		Code:       "starter",
+		AmountKobo: 5000,
+		MaxSites:   1,
+		MaxRouters: 0,
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("zero routers: want ErrInvalidInput, got %v", err)
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
@@ -184,6 +185,9 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 	}
 	rt, _, err := s.fleet.ResolveRouterBySlug(ctx, req.RouterSlug)
 	if err != nil {
+		return IntentView{}, err
+	}
+	if err := platformbilling.Gate(ctx, s.pool, rt.OrgID, "sell"); err != nil {
 		return IntentView{}, err
 	}
 	owner, err := customeraccounts.PurchaseOwner(ctx, s.pool, rt.OrgID)

@@ -13,6 +13,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
@@ -69,6 +70,9 @@ func (s *Service) IssueSpecial(ctx context.Context, orgID, packageID uuid.UUID, 
 	}
 	if maxRedemptions > 10000 {
 		return VoucherIssued{}, fmt.Errorf("%w: max_redemptions too large", ErrInvalidInput)
+	}
+	if err := platformbilling.Gate(ctx, s.pool, orgID, "sell"); err != nil {
+		return VoucherIssued{}, err
 	}
 
 	tx, err := s.pool.Begin(ctx)

@@ -18,6 +18,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/voucherhash"
 	"golang.org/x/crypto/bcrypt"
@@ -281,6 +282,9 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 	}
 	if idem == "" {
 		idem = uuid.NewString()
+	}
+	if err := platformbilling.Gate(ctx, s.pool, orgID, "sell"); err != nil {
+		return uuid.Nil, nil, err
 	}
 
 	tx, err := s.pool.Begin(ctx)

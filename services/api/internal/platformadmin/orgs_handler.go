@@ -1,0 +1,285 @@
+package platformadmin
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
+	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
+)
+
+type confirmBody struct {
+	ConfirmName string `json:"confirm_name"`
+	Confirm     string `json:"confirm,omitempty"`
+}
+
+// ListOrgs handles GET /v1/platform/orgs.
+func (h *Handler) ListOrgs(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.principal(w, r); !ok {
+		return
+	}
+	orgs, err := h.svc.List(r.Context())
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"organizations": orgs})
+}
+
+// GetOrg handles GET /v1/platform/orgs/{orgId}.
+func (h *Handler) GetOrg(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.principal(w, r); !ok {
+		return
+	}
+	orgID, ok := pathOrg(w, r)
+	if !ok {
+		return
+	}
+	org, err := h.svc.Get(r.Context(), orgID)
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, org)
+}
+
+// Suspend handles POST /v1/platform/orgs/{orgId}/suspend.
+func (h *Handler) Suspend(w http.ResponseWriter, r *http.Request) {
+	h.changeStatus(w, r, "suspended")
+}
+
+// Restore handles POST /v1/platform/orgs/{orgId}/restore.
+func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
+	h.changeStatus(w, r, "active")
+}
+
+// Delete handles POST /v1/platform/orgs/{orgId}/delete.
+func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	h.changeStatus(w, r, "deleted")
+}
+
+func (h *Handler) changeStatus(w http.ResponseWriter, r *http.Request, status string) {
+	actor, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	orgID, ok := pathOrg(w, r)
+	if !ok {
+		return
+	}
+	if status != "active" && orgID == protectedOrgID {
+		httpx.WriteError(w, http.StatusConflict, "LIVE_ORG_PROTECTED", "This organization cannot be suspended or deleted")
+		return
+	}
+	var body confirmBody
+	if err := httpx.DecodeJSON(r, &body); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid json")
+		return
+	}
+	if body.ConfirmName == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "confirm_name is required")
+		return
+	}
+	if err := h.svc.SetStatus(r.Context(), actor.UserID, orgID, status, body.ConfirmName, body.Confirm); err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "status": status})
+}
+
+// StartSupport handles POST /v1/platform/orgs/{orgId}/support-session.
+func (h *Handler) StartSupport(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	orgID, ok := pathOrg(w, r)
+	if !ok {
+		return
+	}
+	token, exp, err := h.svc.StartSupport(r.Context(), actor.UserID, orgID, actor.Email)
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"access_token": token,
+		"expires_in":   int(time.Until(exp).Seconds()),
+		"token_type":   "Bearer",
+	})
+}
+
+// EndSupport handles POST /v1/platform/orgs/{orgId}/support-session/end.
+func (h *Handler) EndSupport(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	orgID, ok := pathOrg(w, r)
+	if !ok {
+		return
+	}
+	if err := h.svc.EndSupport(r.Context(), actor.UserID, orgID); err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// Export handles POST /v1/platform/orgs/{orgId}/export.
+func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	orgID, ok := pathOrg(w, r)
+	if !ok {
+		return
+	}
+	if orgID == protectedOrgID {
+		httpx.WriteError(w, http.StatusConflict, "LIVE_ORG_PROTECTED", "This organization cannot be exported")
+		return
+	}
+	id, err := h.svc.Export(r.Context(), actor.UserID, orgID)
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"export_id": id})
+}
+
+// DownloadExport handles GET /v1/platform/orgs/{orgId}/exports/{exportId}.
+// The row is deleted only after the body has been fully written.
+func (h *Handler) DownloadExport(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	orgID, ok := pathOrg(w, r)
+	if !ok {
+		return
+	}
+	exportID, err := uuid.Parse(chi.URLParam(r, "exportId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid export id")
+		return
+	}
+	payload, err := h.svc.ReadExport(r.Context(), orgID, exportID)
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Disposition", `attachment; filename="org-export.json.gz"`)
+	n, err := w.Write(payload)
+	if err != nil || n != len(payload) {
+		slog.Error("platform export download incomplete", "org_id", orgID, "export_id", exportID)
+		return
+	}
+	if err := h.svc.ConsumeExport(r.Context(), actor.UserID, orgID, exportID); err != nil {
+		slog.Error("platform export consume", "error", err, "org_id", orgID, "export_id", exportID)
+	}
+}
+
+// GrantAdmin handles POST /v1/platform/admins.
+func (h *Handler) GrantAdmin(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Email string `json:"email"`
+	}
+	if err := httpx.DecodeJSON(r, &body); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid json")
+		return
+	}
+	userID, err := h.svc.GrantAdmin(r.Context(), actor.UserID, body.Email)
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"user_id":           userID,
+		"is_platform_admin": true,
+	})
+}
+
+// RevokeAdmin handles POST /v1/platform/admins/{userId}/revoke.
+func (h *Handler) RevokeAdmin(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	userID, err := uuid.Parse(chi.URLParam(r, "userId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid user id")
+		return
+	}
+	if err := h.svc.RevokeAdmin(r.Context(), actor.UserID, userID); err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *Handler) principal(w http.ResponseWriter, r *http.Request) (*auth.Claims, bool) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return nil, false
+	}
+	return c, true
+}
+
+func pathOrg(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	id, err := uuid.Parse(chi.URLParam(r, "orgId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid organization id")
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+func writeOrgErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrExportNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "EXPORT_NOT_FOUND", "Export not found")
+	case errors.Is(err, ErrNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "ORG_NOT_FOUND", "Organization not found")
+	case errors.Is(err, ErrNameMismatch):
+		httpx.WriteError(w, http.StatusConflict, "ORG_NAME_MISMATCH", "Organization name does not match")
+	case errors.Is(err, ErrLiveOrg):
+		httpx.WriteError(w, http.StatusConflict, "LIVE_ORG_PROTECTED", "This organization cannot be suspended, deleted, or exported")
+	case errors.Is(err, ErrConfirm):
+		httpx.WriteError(w, http.StatusConflict, "CONFIRM_DELETE_REQUIRED", `confirm must be "delete"`)
+	case errors.Is(err, ErrUserNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "USER_NOT_FOUND", "User not found")
+	case errors.Is(err, ErrNotAdmin):
+		httpx.WriteError(w, http.StatusNotFound, "PLATFORM_ADMIN_NOT_FOUND", "User is not a platform administrator")
+	case errors.Is(err, ErrUserNotActive):
+		httpx.WriteError(w, http.StatusConflict, "USER_NOT_ACTIVE", "User is not active")
+	case errors.Is(err, ErrNoMembership):
+		httpx.WriteError(w, http.StatusConflict, "MEMBERSHIP_REQUIRED", "User has no active membership")
+	case errors.Is(err, ErrLastAdmin):
+		httpx.WriteError(w, http.StatusConflict, "LAST_PLATFORM_ADMIN", "At least one platform administrator must remain")
+	case errors.Is(err, ErrDuplicateCode):
+		httpx.WriteError(w, http.StatusConflict, "PLAN_CODE_EXISTS", "A plan with this code already exists")
+	case errors.Is(err, ErrPlanInUse):
+		httpx.WriteError(w, http.StatusConflict, "PLAN_IN_USE", "Plan has subscribers and cannot be deleted. Archive it instead.")
+	case errors.Is(err, ErrInvalidInput):
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "Invalid plan input. Check code, amount, and quotas.")
+	case errors.Is(err, ErrForbidden):
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Platform admin required")
+	default:
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Platform request failed")
+	}
+}

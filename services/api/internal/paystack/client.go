@@ -44,6 +44,9 @@ type InitRequest struct {
 	Callback    string
 	Description string
 	Metadata    map[string]any
+	// Plan is a Paystack plan code. When set, Paystack bills the plan amount
+	// and starts a subscription. Leave empty for a one-time charge.
+	Plan string
 }
 
 // InitResponse is subset of Paystack initialize response.
@@ -96,6 +99,9 @@ func (c *Client) Initialize(ctx context.Context, secretKey string, req InitReque
 	}
 	if req.Metadata != nil {
 		body["metadata"] = req.Metadata
+	}
+	if req.Plan != "" {
+		body["plan"] = req.Plan
 	}
 	b, _ := json.Marshal(body)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/transaction/initialize", bytes.NewReader(b))

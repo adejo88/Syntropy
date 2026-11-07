@@ -51,8 +51,7 @@ func Admin(ctx context.Context, pool *pgxpool.Pool, provider kms.Provider, cfg A
 		// User exists: ensure at least one active org membership for login path.
 		var n int
 		if err := pool.QueryRow(ctx, `
-			SELECT COUNT(*) FROM org_members
-			WHERE user_id = $1 AND status = 'active'
+			SELECT COUNT(*) FROM syntropy_list_memberships($1)
 		`, userID).Scan(&n); err != nil {
 			return fmt.Errorf("seed check membership: %w", err)
 		}

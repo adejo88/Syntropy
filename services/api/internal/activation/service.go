@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/onboard"
 )
 
@@ -278,6 +279,8 @@ func (s *Service) Redeem(ctx context.Context, rawCode string, req onboard.Create
 		}
 		return onboard.CreateResult{}, err
 	}
+
+	ctx = auth.WithResolvedOrg(ctx, res.OrgID)
 
 	var ownerID *uuid.UUID
 	var uid uuid.UUID

@@ -79,6 +79,21 @@ type CreateRequest struct {
 	Currency  string `json:"currency"`
 	Location  string `json:"location"`
 	FirstSite string `json:"first_site_name"`
+	PlanCode  string `json:"plan_code,omitempty"`
+}
+
+// Plan is a public catalog tier for onboarding.
+type Plan struct {
+	ID         uuid.UUID `json:"id"`
+	Code       string    `json:"code"`
+	Name       string    `json:"name"`
+	Interval   string    `json:"interval"`
+	AmountKobo int64     `json:"amount_kobo"`
+	Currency   string    `json:"currency"`
+	MaxSites   int       `json:"max_sites"`
+	MaxRouters int       `json:"max_routers"`
+	TrialDays  int       `json:"trial_days"`
+	Features   []string  `json:"features"`
 }
 
 // CreateResult is returned after org create + workspace job.
@@ -162,6 +177,7 @@ func (s *Service) CreateOrganization(ctx context.Context, req CreateRequest) (Cr
 		OwnerEmail:    req.Email,
 		OwnerPassword: req.Password,
 		OwnerName:     req.OwnerName,
+		PlanCode:      req.PlanCode,
 	})
 	if err != nil {
 		if errors.Is(err, orgs.ErrConflict) {
@@ -172,6 +188,9 @@ func (s *Service) CreateOrganization(ctx context.Context, req CreateRequest) (Cr
 		}
 		return CreateResult{}, err
 	}
+
+	// Bind the new org to context so subsequent provisioning queries (sites, jobs, profiles) satisfy RLS
+	ctx = auth.WithResolvedOrg(ctx, org.ID)
 
 	if name := strings.TrimSpace(req.FirstSite); name != "" {
 		_, _ = s.pool.Exec(ctx, `
@@ -318,24 +337,38 @@ func (s *Service) GetJob(ctx context.Context, jobID uuid.UUID) (Job, error) {
 // history, a proxy log, or a support screenshot (signup memo §2.3 IDOR).
 // A wrong or missing token reports not-found so the endpoint cannot be used to
 // probe which job ids exist.
-func (s *Service) VerifyJobCapability(ctx context.Context, jobID uuid.UUID, rawToken string) error {
+// VerifyJobCapability checks the provisioning capability handed back by
+// CreateOrganization and returns the org ID associated with the job.
+// A wrong or missing token reports not-found so the endpoint cannot be used to
+// probe which job ids exist.
+func (s *Service) VerifyJobCapability(ctx context.Context, jobID uuid.UUID, rawToken string) (uuid.UUID, error) {
 	if strings.TrimSpace(rawToken) == "" {
-		return ErrInvalidInput
+		return uuid.Nil, ErrInvalidInput
 	}
-	var ok bool
+	tokHash := hashCompleteToken(rawToken)
+	var orgID *uuid.UUID
 	err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM org_provision_jobs
-			WHERE id = $1 AND complete_token_hash = $2
-		)
-	`, jobID, hashCompleteToken(rawToken)).Scan(&ok)
+		SELECT syntropy_resolve_job_org($1, $2)
+	`, jobID, tokHash).Scan(&orgID)
 	if err != nil {
-		return err
+		// Fallback for tests or direct table query
+		var fallbackID uuid.UUID
+		ferr := s.pool.QueryRow(ctx, `
+			SELECT org_id FROM org_provision_jobs
+			WHERE id = $1 AND complete_token_hash = $2
+		`, jobID, tokHash).Scan(&fallbackID)
+		if ferr != nil {
+			if errors.Is(ferr, pgx.ErrNoRows) {
+				return uuid.Nil, ErrNotFound
+			}
+			return uuid.Nil, ferr
+		}
+		return fallbackID, nil
 	}
-	if !ok {
-		return ErrNotFound
+	if orgID == nil || *orgID == uuid.Nil {
+		return uuid.Nil, ErrNotFound
 	}
-	return nil
+	return *orgID, nil
 }
 
 // RetryJob re-runs inventory write from platform env (still no docker).
@@ -372,6 +405,11 @@ func (s *Service) RetryJob(ctx context.Context, jobID uuid.UUID) (Job, error) {
 func (s *Service) CompleteTokens(ctx context.Context, jobID uuid.UUID, completeToken string) (auth.TokenPair, error) {
 	if strings.TrimSpace(completeToken) == "" {
 		return auth.TokenPair{}, ErrInvalidInput
+	}
+	if _, ok := auth.ResolvedOrg(ctx); !ok {
+		if orgID, err := s.VerifyJobCapability(ctx, jobID, completeToken); err == nil {
+			ctx = auth.WithResolvedOrg(ctx, orgID)
+		}
 	}
 	j, err := s.GetJob(ctx, jobID)
 	if err != nil {
@@ -585,4 +623,71 @@ func splitHostPort(endpoint, fallbackHost string, fallbackPort int) (string, int
 		return host, fallbackPort
 	}
 	return endpoint, fallbackPort
+}
+
+// ListPlans returns active monthly plans for public onboarding catalog.
+func (s *Service) ListPlans(ctx context.Context) ([]Plan, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, code, interval, amount_kobo, currency, max_sites, max_routers
+		FROM platform_plans
+		WHERE active AND interval = 'monthly' AND amount_kobo IS NOT NULL
+		ORDER BY amount_kobo ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var plans []Plan
+	for rows.Next() {
+		var p Plan
+		if err := rows.Scan(&p.ID, &p.Code, &p.Interval, &p.AmountKobo, &p.Currency, &p.MaxSites, &p.MaxRouters); err != nil {
+			return nil, err
+		}
+		p.Name = formatPlanName(p.Code)
+		p.TrialDays = 14
+		p.Features = defaultPlanFeatures(p.MaxSites, p.MaxRouters)
+		plans = append(plans, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return plans, nil
+}
+
+func formatPlanName(code string) string {
+	switch code {
+	case "starter-monthly":
+		return "Starter"
+	case "growth-monthly":
+		return "Growth"
+	case "scale-monthly":
+		return "Scale"
+	case "enterprise-monthly":
+		return "Enterprise"
+	default:
+		name := strings.ReplaceAll(strings.TrimSuffix(code, "-monthly"), "-", " ")
+		if name == "" {
+			return "Plan"
+		}
+		return strings.ToUpper(name[:1]) + name[1:]
+	}
+}
+
+func defaultPlanFeatures(maxSites, maxRouters int) []string {
+	sitesLabel := fmt.Sprintf("Up to %d sites", maxSites)
+	if maxSites == 1 {
+		sitesLabel = "1 site included"
+	}
+	routersLabel := fmt.Sprintf("Up to %d routers", maxRouters)
+	if maxRouters == 1 {
+		routersLabel = "1 router included"
+	}
+	return []string{
+		sitesLabel,
+		routersLabel,
+		"14-day full access free trial",
+		"Voucher sales & captive portal",
+		"Real-time accounting & analytics",
+	}
 }

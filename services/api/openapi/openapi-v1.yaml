@@ -40,6 +40,7 @@ tags:
   - name: Auth
   - name: Customer accounts
   - name: Orgs
+  - name: Billing
   - name: Members
   - name: Audit
   - name: Credentials
@@ -595,6 +596,105 @@ paths:
                 $ref: "#/components/schemas/Organization"
         "403":
           $ref: "#/components/responses/Forbidden"
+
+  /v1/orgs/me/billing:
+    get:
+      tags: [Billing]
+      operationId: getOrgBilling
+      summary: Syntropy plan, usage, and invoices for the current company
+      description: >
+        Company subscription fee only. Guest voucher payments stay on the
+        organization's own merchant account. Owner, admin, cashier, and viewer
+        can read this. A platform token can read it and cannot check out.
+      responses:
+        "200":
+          description: Billing page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgBilling"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/orgs/me/billing/checkout:
+    post:
+      tags: [Billing]
+      operationId: checkoutOrgBilling
+      summary: Start or reuse a Paystack hosted checkout for a Syntropy plan
+      description: >
+        Organization owner only. Returns Paystack's authorization URL. The
+        response never includes Syntropy's secret. Repeating the same plan
+        within 20 minutes reuses the pending checkout. The plan becomes active
+        only after the platform Paystack webhook records the charge.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan_code]
+              properties:
+                plan_code:
+                  type: string
+                  example: growth-monthly
+      responses:
+        "201":
+          description: Hosted checkout
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgBillingCheckout"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Checkout is closed, or the company is already on that plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "502":
+          description: Paystack did not start checkout
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/orgs/me/billing/cancel:
+    post:
+      tags: [Billing]
+      operationId: cancelOrgBilling
+      summary: Cancel the Syntropy renewal at the end of the current period
+      description: >
+        Organization owner only. Access continues until the current period ends.
+        Paystack is asked to stop the next renewal before the local flag is set.
+      responses:
+        "200":
+          description: Renewal will stop at period end
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancel_at_period_end]
+                properties:
+                  cancel_at_period_end:
+                    type: boolean
+                    example: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Not a Paystack renewal the owner can cancel, or checkout is closed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
 
   /v1/orgs/me/members:
     get:
@@ -1757,6 +1857,57 @@ paths:
   # ---------------------------------------------------------------------------
   # Webhooks
   # ---------------------------------------------------------------------------
+  /v1/webhooks/platform/paystack:
+    post:
+      tags: [Webhooks, Billing]
+      operationId: webhookPlatformPaystack
+      summary: Syntropy platform Paystack subscription events
+      description: >
+        HMAC-SHA512 of the raw body with Syntropy's own Paystack secret, sent
+        in x-paystack-signature. This is not a tenant guest-payment webhook.
+        The event is the record of payment. The browser return URL is not.
+      security: []
+      parameters:
+        - name: x-paystack-signature
+          in: header
+          required: true
+          schema:
+            type: string
+          description: HMAC-SHA512 hex of the raw body with Syntropy's Paystack secret
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            example:
+              event: charge.success
+              data:
+                reference: syn_example
+                amount: 7500000
+                currency: NGN
+      responses:
+        "200":
+          description: Event recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Bad signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
   /v1/webhooks/paystack/{pathToken}:
     post:
       tags: [Webhooks]
@@ -3445,6 +3596,123 @@ components:
       minimum: 0
       description: Amount in Nigerian kobo (100 kobo = ₦1)
       example: 50000
+
+    OrgBillingPlan:
+      type: object
+      required: [id, code, interval, amount_kobo, currency, max_sites, max_routers]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: growth-monthly
+        interval:
+          type: string
+          example: monthly
+        amount_kobo:
+          $ref: "#/components/schemas/MoneyKobo"
+        currency:
+          type: string
+          example: NGN
+        max_sites:
+          type: integer
+        max_routers:
+          type: integer
+
+    OrgBilling:
+      type: object
+      required: [billing_open, can_manage, subscription, usage, plans, invoices, pending_checkout]
+      properties:
+        billing_open:
+          type: boolean
+          description: True when platform billing is enabled and Syntropy's Paystack secret or mock is configured
+        can_manage:
+          type: boolean
+          description: True for the organization owner. False for other roles and platform tokens
+        subscription:
+          type: object
+          required: [status, billing_source, plan, cancel_at_period_end]
+          properties:
+            status:
+              type: string
+              example: active
+            billing_source:
+              type: string
+              description: operator leaves the company unlimited until an owner pays. paystack enforces the plan.
+              example: operator
+            plan:
+              oneOf:
+                - $ref: "#/components/schemas/OrgBillingPlan"
+                - type: "null"
+            trial_ends_at:
+              type: string
+              format: date-time
+              nullable: true
+            past_due_until:
+              type: string
+              format: date-time
+              nullable: true
+            current_period_end:
+              type: string
+              format: date-time
+              nullable: true
+            cancel_at_period_end:
+              type: boolean
+        usage:
+          type: object
+          required: [sites, routers]
+          properties:
+            sites:
+              type: integer
+            routers:
+              type: integer
+        plans:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgBillingPlan"
+        invoices:
+          type: array
+          items:
+            type: object
+            required: [id, amount_kobo, status, paid_at, created_at]
+            properties:
+              id:
+                type: string
+                format: uuid
+              amount_kobo:
+                $ref: "#/components/schemas/MoneyKobo"
+              status:
+                type: string
+                example: success
+              paid_at:
+                type: string
+                format: date-time
+                nullable: true
+              created_at:
+                type: string
+                format: date-time
+        pending_checkout:
+          oneOf:
+            - type: object
+              required: [plan_code, created_at]
+              properties:
+                plan_code:
+                  type: string
+                created_at:
+                  type: string
+                  format: date-time
+            - type: "null"
+
+    OrgBillingCheckout:
+      type: object
+      required: [authorization_url, reference]
+      properties:
+        authorization_url:
+          type: string
+          format: uri
+        reference:
+          type: string
 
     MemberRole:
       type: string

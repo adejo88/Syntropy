@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,6 +63,7 @@ type CreateOrgRequest struct {
 	OwnerEmail    string
 	OwnerPassword string
 	OwnerName     string
+	PlanCode      string
 }
 
 // Create creates org + owner user + membership; generates encrypted org RADIUS secret.
@@ -95,6 +97,11 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 		return Organization{}, err
 	}
 	defer tx.Rollback(ctx)
+
+	// Set syntropy.org_id in the transaction session so RLS allows inserting this org and its child rows
+	if _, err := tx.Exec(ctx, `SELECT set_config('syntropy.org_id', $1, true)`, orgID.String()); err != nil {
+		return Organization{}, err
+	}
 
 	var existing uuid.UUID
 	err = tx.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, req.OwnerEmail).Scan(&existing)
@@ -146,6 +153,39 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
 		VALUES ($1, $2, 'user', 'org.create', 'organization', $1, '{}'::jsonb)
 	`, org.ID, userID)
+
+	// SaaS subscription: assign selected monthly plan or default to lowest active plan on 14-day free trial.
+	var subPlanID *uuid.UUID
+	reqPlan := strings.TrimSpace(req.PlanCode)
+	if reqPlan != "" {
+		_ = tx.QueryRow(ctx, `
+			SELECT id FROM platform_plans
+			WHERE code = $1 AND active AND interval = 'monthly'
+			LIMIT 1
+		`, reqPlan).Scan(&subPlanID)
+	}
+	if subPlanID == nil {
+		_ = tx.QueryRow(ctx, `
+			SELECT id FROM platform_plans
+			WHERE active AND interval = 'monthly'
+			ORDER BY amount_kobo ASC
+			LIMIT 1
+		`).Scan(&subPlanID)
+	}
+
+	if subPlanID != nil {
+		_, _ = tx.Exec(ctx, `
+			INSERT INTO org_subscriptions (org_id, plan_id, status, billing_source, trial_ends_at)
+			VALUES ($1, $2, 'trialing', 'paystack', now() + interval '14 days')
+			ON CONFLICT (org_id) DO NOTHING
+		`, org.ID, *subPlanID)
+	} else {
+		_, _ = tx.Exec(ctx, `
+			INSERT INTO org_subscriptions (org_id, status, billing_source)
+			VALUES ($1, 'active', 'operator')
+			ON CONFLICT (org_id) DO NOTHING
+		`, org.ID)
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return Organization{}, err

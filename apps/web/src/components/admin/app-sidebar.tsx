@@ -4,17 +4,20 @@ import type { ComponentProps } from "react";
 import Link from "next/link";
 import {
   Activity,
+  Building2,
   CreditCard,
   Database,
   History,
+  KeyRound,
+  Layers,
   LayoutDashboard,
   Package,
   Radio,
   Receipt,
   ScrollText,
   Settings,
-  Ticket,
-  KeyRound,
+  ShieldCheck,
+  TrendingUp,
   UserCheck,
   Users,
   Wallet,
@@ -30,9 +33,9 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
 import { NavMain } from "@/components/admin/nav-main";
-import { getTokenClaims } from "@/components/admin/use-admin-session";
 import { NavSecondary } from "@/components/admin/nav-secondary";
 import { NavUser } from "@/components/admin/nav-user";
+import { getTokenClaims } from "@/components/admin/use-admin-session";
 import { SyntropyIcon } from "@/components/brand/syntropy-logo";
 
 const navGroups = [
@@ -71,18 +74,16 @@ const navGroups = [
   },
 ];
 
-const navPlatform = [
-  {
-    label: "Platform",
-    items: [
-      {
-        href: "/admin/activation-codes",
-        label: "Activation codes",
-        icon: Ticket,
-      },
-    ],
-  },
-];
+const platformGroup = {
+  label: "Platform",
+  items: [
+    { href: "/admin/platform/organizations", label: "Organizations", icon: Building2 },
+    { href: "/admin/platform/revenue", label: "Revenue & metrics", icon: TrendingUp },
+    { href: "/admin/platform/plans", label: "Platform plans", icon: Layers },
+    { href: "/admin/platform/activation-codes", label: "Activation codes", icon: KeyRound },
+    { href: "/admin/platform/admins", label: "Platform owners", icon: ShieldCheck },
+  ],
+};
 
 const navSecondary = [
   { href: "/admin/settings", label: "Settings", icon: Settings },
@@ -98,9 +99,9 @@ export function AppSidebar({
   token: string | null;
   onLogout: () => void;
 }) {
-  // Platform surfaces only render for tokens carrying the plat claim; the API
-  // enforces the same claim server-side.
-  const isPlatformAdmin = Boolean(getTokenClaims(token ?? "")?.plat);
+  const claims = token ? getTokenClaims(token) : null;
+  const isPlatformAdmin = Boolean(claims?.plat);
+  const groups = isPlatformAdmin ? [...navGroups, platformGroup] : navGroups;
 
   return (
     <Sidebar collapsible="offcanvas" {...props}>
@@ -125,7 +126,7 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        <NavMain groups={isPlatformAdmin ? [...navGroups, ...navPlatform] : navGroups} />
+        <NavMain groups={groups} />
         <NavSecondary items={navSecondary} className="mt-auto" />
       </SidebarContent>
       <SidebarFooter>

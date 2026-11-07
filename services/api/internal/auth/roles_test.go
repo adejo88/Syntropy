@@ -49,4 +49,7 @@ func TestRBACMatrix(t *testing.T) {
 			t.Errorf("%s org write: got %v want %v", tc.role, CanWriteOrg(tc.role), tc.org)
 		}
 	}
+	if SupportSessionRole() != RoleViewer || CanWriteOrg(SupportSessionRole()) {
+		t.Fatal("support session is a viewer and cannot write")
+	}
 }
