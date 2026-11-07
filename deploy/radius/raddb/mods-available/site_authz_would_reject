@@ -1,0 +1,5 @@
+# Fixed text only. Do not expand User-Password or a client secret.
+linelog site_authz_would_reject {
+	filename = /dev/stdout
+	format = "site_authz_would_reject"
+}

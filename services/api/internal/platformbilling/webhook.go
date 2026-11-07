@@ -41,7 +41,7 @@ type parsedEvent struct {
 
 // Webhook verifies Syntropy's Paystack signature and applies one event.
 // The browser return URL is not proof of payment.
-func (s *Service) Webhook(ctx context.Context, body []byte, signature string) error {
+func (s *OwnerService) Webhook(ctx context.Context, body []byte, signature string) error {
 	if s == nil || strings.TrimSpace(s.cfg.Secret) == "" || !paystack.VerifyHMAC(s.cfg.Secret, body, signature) {
 		return errSignature
 	}

@@ -188,6 +188,7 @@ func (s *Service) CreateOrganization(ctx context.Context, req CreateRequest) (Cr
 		}
 		return CreateResult{}, err
 	}
+	ctx = auth.WithResolvedOrg(ctx, org.ID)
 
 	// Bind the new org to context so subsequent provisioning queries (sites, jobs, profiles) satisfy RLS
 	ctx = auth.WithResolvedOrg(ctx, org.ID)

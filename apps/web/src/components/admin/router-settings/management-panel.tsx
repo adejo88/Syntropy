@@ -28,6 +28,7 @@ import {
 import { Wrench } from "lucide-react";
 import { RouterSetupDialog } from "@/components/admin/router-setup-dialog";
 import { RouterAccessPointsCard } from "@/components/admin/router-settings/access-points-card";
+import { RouterAdminCredentialsCard } from "@/components/admin/router-settings/admin-credentials-card";
 import { ConfirmActionDialog } from "@/components/admin/confirm-action-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -227,6 +228,7 @@ export function RouterManagementPanel({
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <RouterAccessPointsCard token={token} routerId={router.id} online={online} />
+      <RouterAdminCredentialsCard token={token} routerId={router.id} />
       <Card size="sm">
         <CardHeader>
           <CardTitle className="normal-case tracking-tight text-base">

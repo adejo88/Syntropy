@@ -21,6 +21,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/orgs"
 	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"golang.org/x/crypto/curve25519"
 )
@@ -30,7 +31,19 @@ var (
 	ErrConflict     = errors.New("conflict")
 	ErrForbidden    = errors.New("forbidden")
 	ErrInvalidInput = errors.New("invalid input")
+	// ErrBootstrapFrozen is the live router still on the platform secret.
+	// PR 16 is the only change that removes this check.
+	ErrBootstrapFrozen = errors.New("bootstrap frozen")
 )
+
+// liveBootstrapFrozenRouter is NAS syn-bbccb1b3ad5 (WireGuard 10.0.0.2).
+// Bootstrap, token issue, and enroll refuse it so a re-export cannot replace
+// the script that router already has.
+const liveBootstrapFrozenRouter = "bbccb1b3-ad51-463b-a6bc-3fec691eb21b"
+
+func bootstrapFrozen(routerID uuid.UUID) bool {
+	return routerID.String() == liveBootstrapFrozenRouter
+}
 
 var portalSlugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$`)
 
@@ -70,6 +83,8 @@ type Service struct {
 	// Zero means the next handshake sync should try.
 	coaEnsureAt    time.Time
 	coaEnsureEvery time.Duration
+	// platformBilling gates enroll and new sites/routers. Default off.
+	platformBilling bool
 }
 
 // OutageGapOpener records a blackout before a fresh heartbeat overwrites the gap.
@@ -142,6 +157,79 @@ func (s *Service) WithSyslogEnabled(enabled bool) *Service {
 	return s
 }
 
+// orgRADIUSSecret is the secret a new script and a tier-A nas row store.
+// RouterOS caps a /radius secret at 64 characters. It is never the platform secret.
+func orgRADIUSSecret(plain []byte) string {
+	secret := base64.RawURLEncoding.EncodeToString(plain)
+	if len(secret) > 64 {
+		secret = secret[:64]
+	}
+	return secret
+}
+
+// coaPushSecret is the secret written onto one router's syntropy-coa-source
+// row. The frozen live router stays on the platform secret. Every other
+// router uses its org secret. A failed org decrypt skips that router so the
+// platform secret is not written back over the script.
+func coaPushSecret(routerID uuid.UUID, platformSecret, orgSecret string, orgOK bool) (string, bool) {
+	if bootstrapFrozen(routerID) {
+		secret := strings.TrimSpace(platformSecret)
+		if secret == "" {
+			return "", false
+		}
+		return secret, true
+	}
+	if !orgOK {
+		return "", false
+	}
+	secret := strings.TrimSpace(orgSecret)
+	if secret == "" {
+		return "", false
+	}
+	return secret, true
+}
+
+func (s *Service) loadOrgRADIUSSecret(ctx context.Context, orgID uuid.UUID) (string, error) {
+	if s.kms == nil || s.pool == nil {
+		return "", fmt.Errorf("%w: org radius secret missing", ErrInvalidInput)
+	}
+	var ct, dek []byte
+	var keyID string
+	var keyVer int
+	err := s.pool.QueryRow(ctx, `
+		SELECT radius_secret_ciphertext, radius_secret_dek_wrapped, radius_secret_kms_key_id, radius_secret_key_version
+		FROM organizations WHERE id = $1
+	`, orgID).Scan(&ct, &dek, &keyID, &keyVer)
+	if err != nil {
+		return "", err
+	}
+	if len(ct) == 0 {
+		return "", fmt.Errorf("%w: org radius secret missing", ErrInvalidInput)
+	}
+	plain, err := s.kms.Decrypt(kms.Envelope{Ciphertext: ct, DEKWrapped: dek, KeyID: keyID, KeyVersion: keyVer}, kms.AAD(orgID, kms.PurposeRadiusSecret))
+	if err != nil {
+		return "", err
+	}
+	secret := orgRADIUSSecret(plain)
+	if secret == "" {
+		return "", fmt.Errorf("%w: org radius secret missing", ErrInvalidInput)
+	}
+	return secret, nil
+}
+
+// coaSecretForRouter picks the CoA-row secret without contacting the router.
+// The frozen id never loads the org secret.
+func (s *Service) coaSecretForRouter(ctx context.Context, routerID, orgID uuid.UUID) (string, bool) {
+	if bootstrapFrozen(routerID) {
+		return coaPushSecret(routerID, s.radiusSecret, "", false)
+	}
+	orgSecret, err := s.loadOrgRADIUSSecret(ctx, orgID)
+	if err != nil {
+		return "", false
+	}
+	return coaPushSecret(routerID, s.radiusSecret, orgSecret, true)
+}
+
 // hubWGAddress is the hub's tunnel IP — the subnet base plus ".1", the host
 // octet peerip.go reserves for the hub. RB-03 (CoA pin) and RB-07 (syslog
 // target) both key off it; empty means the subnet was never configured.
@@ -182,6 +270,20 @@ func (s *Service) WithRadiusPorts(auth, acct int) *Service {
 func (s *Service) WithBootstrapEnvFallback(allow bool) *Service {
 	s.bootstrapAllowEnvFallback = allow
 	return s
+}
+
+// WithPlatformBilling turns on the Syntropy subscription gate. Off by default
+// so a company keeps enrolling when the flag is unset.
+func (s *Service) WithPlatformBilling(on bool) *Service {
+	s.platformBilling = on
+	return s
+}
+
+func (s *Service) gate(ctx context.Context, orgID uuid.UUID, action platformbilling.Action) error {
+	if !s.platformBilling {
+		return nil
+	}
+	return platformbilling.Allow(ctx, s.pool, orgID, action)
 }
 
 // ErrEdgeNotReady is returned when org Stage-2 inventory is not ready.
@@ -242,7 +344,7 @@ func (s *Service) CreateSite(ctx context.Context, orgID uuid.UUID, role auth.Rol
 	if tz == "" {
 		tz = "Africa/Lagos"
 	}
-	if err := platformbilling.Gate(ctx, s.pool, orgID, "site"); err != nil {
+	if err := s.gate(ctx, orgID, platformbilling.ActNewSite); err != nil {
 		return Site{}, err
 	}
 	var site Site
@@ -520,8 +622,10 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 // from 10.0.0.1 (the hub) is answered. RouterOS ignores CoA whose source is
 // not listed in /radius. The edge API user cannot set a RADIUS secret (it
 // lacks the sensitive policy), so this logs in as the bootstrap management
-// user in group full. A failed push retries in 5 minutes; a success is
-// re-checked daily in case the router was reset.
+// user in group full. The secret is chosen per router: a shared platform
+// secret would replace the org secret the script wrote on syntropy-coa-source.
+// The frozen live router stays on the platform secret. A failed push retries
+// in 5 minutes; a success is re-checked daily in case the router was reset.
 func (s *Service) ensureCoASource(ctx context.Context) {
 	if s.pool == nil || s.hub == nil || !s.hub.Enabled() {
 		return
@@ -531,8 +635,8 @@ func (s *Service) ensureCoASource(ctx context.Context) {
 	}
 	s.coaEnsureAt = time.Now()
 	s.coaEnsureEvery = 5 * time.Minute
-	ops := CoASourceOps(s.hubWGAddress(), s.radiusSecret)
-	if len(ops) == 0 {
+	hub := strings.TrimSpace(s.hubWGAddress())
+	if hub == "" {
 		return
 	}
 	rows, err := s.pool.Query(ctx, `
@@ -561,6 +665,17 @@ func (s *Service) ensureCoASource(ctx context.Context) {
 			slog.Warn("coa source push", "router", id, "reason", "router admin credentials unavailable", "component", "fleet")
 			continue
 		}
+		secret, ok := s.coaSecretForRouter(ctx, id, org)
+		if !ok {
+			failed++
+			slog.Warn("coa source push", "router", id, "reason", "radius secret unavailable", "component", "fleet")
+			continue
+		}
+		ops := CoASourceOps(hub, secret)
+		if len(ops) == 0 {
+			failed++
+			continue
+		}
 		res, err := s.hub.ApplyOps(ctx, ip, user, pass, ops)
 		if adminLoginRejected(err) {
 			// The named admin account on this router rejected the stored
@@ -573,7 +688,7 @@ func (s *Service) ensureCoASource(ctx context.Context) {
 				if edgeErr != nil {
 					reason = edgeErr.Error()
 				}
-				slog.Warn("coa source push", "router", id, "reason", redactCoAReason(reason, pass, s.radiusSecret), "component", "fleet")
+				slog.Warn("coa source push", "router", id, "reason", redactCoAReason(reason, pass, secret), "component", "fleet")
 				continue
 			}
 			slog.Info("coa source applied", "router", id, "hub", s.hubWGAddress(), "note", coaOpsNote(edge.Results), "component", "fleet")
@@ -585,7 +700,7 @@ func (s *Service) ensureCoASource(ctx context.Context) {
 			if err != nil {
 				reason = err.Error()
 			}
-			slog.Warn("coa source push", "router", id, "reason", redactCoAReason(reason, pass, s.radiusSecret), "component", "fleet")
+			slog.Warn("coa source push", "router", id, "reason", redactCoAReason(reason, pass, secret), "component", "fleet")
 			continue
 		}
 		slog.Info("coa source applied", "router", id, "hub", s.hubWGAddress(), "note", coaOpsNote(res), "component", "fleet")
@@ -1395,21 +1510,53 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID, byUser uuid
 	}
 	force := !CanHardDeleteRouter(ents, pays)
 	if force {
-		// Force-cascade: clean dependent records then the router itself.
-		_, _ = s.pool.Exec(ctx, `DELETE FROM enrollment_tokens WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM wg_peers WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM session_bindings WHERE nas_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM router_bootstrap_artifacts WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM entitlements WHERE router_id = $1`, routerID)
-		_, _ = s.pool.Exec(ctx, `DELETE FROM payment_intents WHERE router_id = $1`, routerID)
+		// Settled money (payments / finance contracts) must never be destroyed
+		// by a router delete; refuse with a conflict instead of a 500.
+		var money int64
+		if err := s.pool.QueryRow(ctx, `
+			SELECT
+				(SELECT COUNT(*) FROM payments p JOIN payment_intents pi ON pi.id = p.intent_id WHERE pi.router_id = $1) +
+				(SELECT COUNT(*) FROM finance_contracts fc JOIN entitlements e ON e.id = fc.entitlement_id WHERE e.router_id = $1)
+		`, routerID).Scan(&money); err != nil {
+			return err
+		}
+		if money > 0 {
+			return ErrConflict
+		}
 	}
-	tag, err := s.pool.Exec(ctx, `DELETE FROM routers WHERE id = $1 AND org_id = $2`, routerID, orgID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if force {
+		// Force-cascade inside one transaction so a failure cannot leave the
+		// router half-deleted. Redeemed vouchers keep their status/history but
+		// drop the link to the entitlement being removed.
+		for _, q := range []string{
+			`UPDATE vouchers SET redeemed_entitlement_id = NULL WHERE redeemed_entitlement_id IN (SELECT id FROM entitlements WHERE router_id = $1)`,
+			`UPDATE devices SET entitlement_id = NULL WHERE entitlement_id IN (SELECT id FROM entitlements WHERE router_id = $1)`,
+			`DELETE FROM session_bindings WHERE nas_id = $1`,
+			`DELETE FROM customer_claims WHERE intent_id IN (SELECT id FROM payment_intents WHERE router_id = $1)`,
+			`DELETE FROM entitlements WHERE router_id = $1`,
+			`DELETE FROM payment_intents WHERE router_id = $1`,
+		} {
+			if _, err := tx.Exec(ctx, q, routerID); err != nil {
+				return err
+			}
+		}
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM routers WHERE id = $1 AND org_id = $2`, routerID, orgID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.cleanupDeletedRouter(ctx, orgID, routerID)
 	// Recorded after the delete succeeded; the router row is gone, so the
 	// audit metadata is the only surviving record of what was removed.
 	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
@@ -1507,6 +1654,9 @@ func (s *Service) CreateRouter(ctx context.Context, orgID, byUser uuid.UUID, rol
 	if mode != "radius" && mode != "socket" {
 		return Router{}, ErrInvalidInput
 	}
+	if err := s.gate(ctx, orgID, platformbilling.ActNewRouter); err != nil {
+		return Router{}, err
+	}
 
 	// Ensure site belongs to org
 	var siteOrg uuid.UUID
@@ -1519,9 +1669,6 @@ func (s *Service) CreateRouter(ctx context.Context, orgID, byUser uuid.UUID, rol
 	}
 	if siteOrg != orgID {
 		return Router{}, ErrForbidden
-	}
-	if err := platformbilling.Gate(ctx, s.pool, orgID, "router"); err != nil {
-		return Router{}, err
 	}
 
 	id := uuid.New()
@@ -1696,8 +1843,7 @@ type BootstrapOptions struct {
 	Mode   BootstrapMode
 	Rotate bool // force new WG keys + re-show secrets
 	// RadiusOverWG binds RADIUS Auth/Acct src-address to the WG tunnel IP.
-	// Default false (KD-HLD-14: public Auth/Acct; CoA still over WG).
-	// Opt in only when FreeRADIUS is private to the mgmt tunnel.
+	// applyTierARadius turns it on when the peer address exists.
 	RadiusOverWG bool
 	// Optional Phase-A complete-site-kit params
 	WANInterface    string
@@ -1736,8 +1882,17 @@ type RadiusOnce struct {
 
 // Bootstrap generates keys, materializes NAS, returns .rsc (secrets once unless rotate).
 func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUID, role auth.Role, opts BootstrapOptions) (BootstrapResult, error) {
+	if bootstrapFrozen(routerID) {
+		return BootstrapResult{}, ErrBootstrapFrozen
+	}
 	if !auth.CanWriteOrg(role) {
 		return BootstrapResult{}, ErrForbidden
+	}
+	if err := s.requireOrgActive(ctx, orgID); err != nil {
+		return BootstrapResult{}, err
+	}
+	if err := s.gate(ctx, orgID, platformbilling.ActEnroll); err != nil {
+		return BootstrapResult{}, err
 	}
 	if opts.Mode == "" {
 		opts.Mode = BootstrapModeFull
@@ -1782,13 +1937,8 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	if err != nil {
 		return BootstrapResult{}, err
 	}
-	radiusSecret := strings.TrimSpace(s.radiusSecret)
-	if !ShouldUsePlatformRADIUS(radiusSecret) {
-		radiusSecret = base64.RawURLEncoding.EncodeToString(secretBytes)
-		if len(radiusSecret) > 64 {
-			radiusSecret = radiusSecret[:64]
-		}
-	}
+	// ShouldUsePlatformRADIUS is not a tier. A new script gets the org secret.
+	radiusSecret := orgRADIUSSecret(secretBytes)
 
 	// Stage-2 inventory required unless lab fallback enabled
 	var (
@@ -1926,16 +2076,19 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		if err != nil {
 			return BootstrapResult{}, err
 		}
-		// One platform catch-all client. FreeRADIUS matches source IP (RFC 2865);
-		// many CGNAT orgs cannot each own 0.0.0.0/0. Isolation is NAS-Identifier
-		// on radcheck (written at provision). shortname stays unique per router for logs.
-		if err := s.upsertPlatformNAS(ctx, tx, radiusSecret); err != nil {
-			return BootstrapResult{}, err
-		}
 	} else {
 		_, _ = tx.Exec(ctx, `
 			UPDATE routers SET bootstrap_mode = $2, updated_at = NOW() WHERE id = $1
 		`, routerID, string(opts.Mode))
+	}
+
+	// Catch-all stays on s.radiusSecret. The tier-A row stores the org secret
+	// and does not delete 0.0.0.0/0. Both commit before the script is returned.
+	if err := s.writePlatformCatchAll(ctx, tx); err != nil {
+		return BootstrapResult{}, err
+	}
+	if err := s.upsertTierANAS(ctx, tx, orgID, routerID, allowedIP, r.NasIdentifier, radiusSecret); err != nil {
+		return BootstrapResult{}, err
 	}
 
 	_, _ = tx.Exec(ctx, `
@@ -2159,17 +2312,15 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		return BootstrapResult{}, err
 	}
 	params := BootstrapParams{
-		NasIdentifier:    r.NasIdentifier,
-		PortalSlug:       r.PortalSlug,
-		RouterID:         r.ID.String(),
-		Mode:             opts.Mode,
-		RadiusHost:       radiusHostResolved,
-		RadiusSecret:     radiusSecret, // always inject org secret (re-exportable)
-		RadiusAuthPort:   authPort,
-		RadiusAcctPort:   acctPort,
-		RadiusSrcAddress: wgIP,
-		// KD-HLD-14 hybrid AAA: public Auth/Acct by default; CoA arrives on WG without src-address.
-		// Set opts.RadiusOverWG when FreeRADIUS is only reachable inside the tunnel.
+		NasIdentifier:       r.NasIdentifier,
+		PortalSlug:          r.PortalSlug,
+		RouterID:            r.ID.String(),
+		Mode:                opts.Mode,
+		RadiusHost:          radiusHostResolved,
+		RadiusSecret:        radiusSecret, // org secret, re-exportable; not the platform secret
+		RadiusAuthPort:      authPort,
+		RadiusAcctPort:      acctPort,
+		RadiusSrcAddress:    wgIP,
 		RadiusOverWG:        opts.RadiusOverWG,
 		WGPrivateKey:        privB64,
 		WGPublicKey:         pubB64,
@@ -2210,6 +2361,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 	if includeSecrets {
 		params.AdminPass = adminPass
 	}
+	applyTierARadius(&params)
 	if err := ValidateBootstrapParams(params); err != nil {
 		return BootstrapResult{}, err
 	}
@@ -2223,7 +2375,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		PersistentKeepalive: 25,
 	}
 	radOnce := RadiusOnce{
-		Server:        radiusHost,
+		Server:        params.RadiusHost,
 		AuthPort:      authPort,
 		AcctPort:      acctPort,
 		NasIdentifier: r.NasIdentifier,
@@ -2240,7 +2392,7 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		fmt.Sprintf("Script assumes %s is WAN; change WAN interface in Details if your uplink differs.", wan),
 		"Phase A leaves the hotspot bridge without ports until Phase B (or complete site kit). Hotspot needs LAN/WLAN members.",
 		"Verify WireGuard last-handshake under Admin → Sites (refreshes every few seconds from the hub).",
-		fmt.Sprintf("RADIUS Auth/Acct → %s:%d/%d (UDP). CoA still arrives only on WireGuard.", radiusHost, authPort, acctPort),
+		fmt.Sprintf("RADIUS Auth/Acct → %s:%d/%d (UDP). CoA still arrives only on WireGuard.", params.RadiusHost, authPort, acctPort),
 		"Router private key ≠ hub private key (correct). Router peers the hub public key; hub peers the router public key.",
 	}
 	if hubPeerErr != nil {
@@ -2253,16 +2405,17 @@ func (s *Service) Bootstrap(ctx context.Context, orgID, routerID, actor uuid.UUI
 		warnings = append(warnings, "CRITICAL: SYNTROPY_RADIUS_HOST is missing or invalid — set a resolvable FQDN or IP.")
 	}
 	// ROS 7.24 rejects hostnames in /radius add (device-verified 2026-10-04).
-	if radiusHost != "" && radiusHostResolved != radiusHost {
+	// Tier A already replaced that host with the hub tunnel address.
+	if !params.RadiusOverWG && radiusHost != "" && radiusHostResolved != radiusHost {
 		warnings = append(warnings, fmt.Sprintf("RADIUS host %s was resolved to %s for the router script (RouterOS needs an IP in /radius add). Keep %s pointing at that address, or export with an IP directly.", radiusHost, radiusHostResolved, radiusHost))
 	}
-	if radiusHost != "" && radiusHostResolved == radiusHost && net.ParseIP(radiusHost) == nil {
+	if !params.RadiusOverWG && radiusHost != "" && radiusHostResolved == radiusHost && net.ParseIP(radiusHost) == nil {
 		warnings = append(warnings, "CRITICAL: RADIUS host '"+radiusHost+"' could not be resolved to an IP — the router will REJECT the RADIUS client line (RouterOS 7.24 accepts only IPs there) and AAA will not come up. Set SYNTROPY_RADIUS_HOST to a router-reachable IP and regenerate.")
 	}
 	if portalHost == "" || portalHost == "localhost" {
 		warnings = append(warnings, "Portal base is localhost or empty — set SYNTROPY_PUBLIC_PORTAL_BASE to a public FQDN so the walled garden can open Gate for unauthenticated clients.")
 	}
-	if opts.RadiusOverWG {
+	if params.RadiusOverWG {
 		warnings = append(warnings, "RadiusOverWG=true: RADIUS client src-address is the tunnel IP. FreeRADIUS must accept and route via WireGuard.")
 	}
 	if includeSecrets {
@@ -2606,6 +2759,10 @@ type BootstrapArtifactRow struct {
 // newest generation first (EN-18). Only the newest artifact is ever
 // importable; everything older is flagged superseded for the UI banner.
 func (s *Service) ListBootstrapArtifacts(ctx context.Context, orgID, routerID uuid.UUID) ([]BootstrapArtifactRow, error) {
+	// 404 for another org's router, same as every other /routers/{id} route.
+	if _, err := s.GetRouter(ctx, orgID, routerID); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, kind, mode, generation, created_at, expires_at,
 		       download_count, max_downloads, last_downloaded_at, revoked_at
@@ -2656,12 +2813,10 @@ func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body
 		portal  string
 	)
 	err = s.pool.QueryRow(ctx, `
-		SELECT a.id, a.org_id, a.rsc_body, a.rsc_body_ciphertext, a.rsc_body_dek_wrapped,
-		       a.rsc_body_kms_key_id, a.rsc_body_key_version,
-		       a.expires_at, a.max_downloads, a.download_count, a.revoked_at, r.portal_slug
-		FROM router_bootstrap_artifacts a
-		JOIN routers r ON r.id = a.router_id
-		WHERE a.path_token = $1
+		SELECT id, org_id, rsc_body, rsc_body_ciphertext, rsc_body_dek_wrapped,
+		       rsc_body_kms_key_id, rsc_body_key_version,
+		       expires_at, max_downloads, download_count, revoked_at, portal_slug
+		FROM syntropy_bootstrap_artifact($1)
 	`, pathToken).Scan(&id, &orgID, &rsc, &ct, &dek, &keyID, &keyVer, &expires, &maxDL, &count, &revoked, &portal)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", ErrNotFound
@@ -2669,6 +2824,7 @@ func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body
 	if err != nil {
 		return "", "", err
 	}
+	ctx = auth.WithResolvedOrg(ctx, orgID)
 	if revoked != nil {
 		return "", "", ErrNotFound
 	}
@@ -2715,51 +2871,40 @@ func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body
 // ResolveRouterBySlug for portal.
 func (s *Service) ResolveRouterBySlug(ctx context.Context, slug string) (Router, string, error) {
 	var r Router
-	var siteName string
+	var siteName, orgStatus string
+	// p_sole counts every non-disabled router, including a suspended org, so a
+	// mixed fleet does not collapse onto the one active router. p_active_org_only
+	// stays false; a non-active org_status is not found and is not queried again.
 	err := s.pool.QueryRow(ctx, `
-		SELECT r.id, r.org_id, r.site_id, r.name, r.portal_slug, r.nas_identifier, r.enforcement_mode,
-		       r.hotspot_login_base_url, r.hotspot_dns_name, r.wg_public_key, r.wg_allowed_ip::text, r.status, r.last_handshake_at,
-		       r.created_at, r.updated_at, s.name
-		FROM routers r
-		JOIN sites s ON s.id = r.site_id
-		WHERE r.portal_slug = $1 AND r.status <> 'disabled'
+		SELECT id, org_id, site_id, name, portal_slug, nas_identifier, enforcement_mode,
+		       hotspot_login_base_url, hotspot_dns_name, wg_public_key, wg_allowed_ip, status, last_handshake_at,
+		       created_at, updated_at, site_name, org_status
+		FROM syntropy_resolve_router_slug($1, true, false)
 	`, slug).Scan(
 		&r.ID, &r.OrgID, &r.SiteID, &r.Name, &r.PortalSlug, &r.NasIdentifier, &r.EnforcementMode,
 		&r.HotspotLoginBaseURL, &r.HotspotDNSName, &r.WGPublicKey, &r.WGAllowedIP, &r.Status, &r.LastHandshakeAt,
-		&r.CreatedAt, &r.UpdatedAt, &siteName,
+		&r.CreatedAt, &r.UpdatedAt, &siteName, &orgStatus,
 	)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		err = s.pool.QueryRow(ctx, `
-			SELECT r.id, r.org_id, r.site_id, r.name, r.portal_slug, r.nas_identifier, r.enforcement_mode,
-			       r.hotspot_login_base_url, r.wg_public_key, r.wg_allowed_ip::text, r.status, r.last_handshake_at,
-			       r.created_at, r.updated_at, s.name
-			FROM routers r
-			JOIN sites s ON s.id = r.site_id
-			WHERE r.portal_slug = $1 AND r.status <> 'disabled'
-		`, slug).Scan(
-			&r.ID, &r.OrgID, &r.SiteID, &r.Name, &r.PortalSlug, &r.NasIdentifier, &r.EnforcementMode,
-			&r.HotspotLoginBaseURL, &r.WGPublicKey, &r.WGAllowedIP, &r.Status, &r.LastHandshakeAt,
-			&r.CreatedAt, &r.UpdatedAt, &siteName,
-		)
-	}
-	if errors.Is(err, pgx.ErrNoRows) && slug == LegacyCaptiveSlug {
-		var n int
-		var only string
-		if qerr := s.pool.QueryRow(ctx, `
-			SELECT count(*), COALESCE(min(r.portal_slug), '')
-			FROM routers r
-			WHERE r.status <> 'disabled'
-		`).Scan(&n, &only); qerr != nil {
-			return Router{}, "", qerr
-		}
-		if next, ok := SoleRouterSlug(slug, false, n, only); ok {
-			return s.ResolveRouterBySlug(ctx, next)
-		}
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && orgStatus != "active") {
 		return Router{}, "", ErrNotFound
 	}
-	return r, siteName, err
+	if err != nil {
+		return Router{}, "", err
+	}
+	return r, siteName, nil
+}
+
+// requireOrgActive maps a non-active org to ErrForbidden for operator paths.
+// Portal resolve maps the same helper to not-found so the guest response stays generic.
+func (s *Service) requireOrgActive(ctx context.Context, orgID uuid.UUID) error {
+	err := orgs.NewService(s.pool, nil).RequireActive(ctx, orgID)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, orgs.ErrNotActive) || errors.Is(err, orgs.ErrNotFound) {
+		return ErrForbidden
+	}
+	return err
 }
 
 func hostFromURL(u string) string {
@@ -2777,9 +2922,17 @@ var _ = net.ParseIP
 const platformNASName = "0.0.0.0/0"
 const platformNASShort = "syntropy-cgnat"
 
+// tierANASShortRe is the NAS-Identifier class syntropy_coa_secret will return.
+var tierANASShortRe = regexp.MustCompile(`^syn-[0-9a-f]{11}$`)
+
 func (s *Service) upsertPlatformNAS(ctx context.Context, tx pgx.Tx, secret string) error {
-	if strings.TrimSpace(secret) == "" {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
 		return fmt.Errorf("%w: radius secret empty", ErrInvalidInput)
+	}
+	// A second company's enroll must not replace the secret the public path still uses.
+	if secret != strings.TrimSpace(s.radiusSecret) {
+		return fmt.Errorf("%w: catch-all secret must be the platform RADIUS secret", ErrInvalidInput)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM nas WHERE nasname = $1 OR shortname = $2`, platformNASName, platformNASShort); err != nil {
 		return err
@@ -2788,6 +2941,67 @@ func (s *Service) upsertPlatformNAS(ctx context.Context, tx pgx.Tx, secret strin
 		INSERT INTO nas (nasname, shortname, type, secret, description)
 		VALUES ($1, $2, 'other', $3, 'platform CGNAT catch-all (NAS-Identifier isolates tenants)')
 	`, platformNASName, platformNASShort, secret)
+	return err
+}
+
+// writePlatformCatchAll updates 0.0.0.0/0 only when the platform secret is configured.
+// An empty platform secret leaves the row alone so an org secret cannot replace it.
+func (s *Service) writePlatformCatchAll(ctx context.Context, tx pgx.Tx) error {
+	if strings.TrimSpace(s.radiusSecret) == "" {
+		return nil
+	}
+	return s.upsertPlatformNAS(ctx, tx, s.radiusSecret)
+}
+
+// nasHost is host(wg_allowed_ip): the address without a mask. Postgres host()
+// of an IPv4 inet is this string. The catch-all is never a tier-A nasname.
+func nasHost(allowed string) (string, error) {
+	allowed = strings.TrimSpace(allowed)
+	if allowed == "" || allowed == platformNASName {
+		return "", fmt.Errorf("%w: tier A nasname must be a host address", ErrInvalidInput)
+	}
+	ipPart := allowed
+	if slash := strings.IndexByte(allowed, '/'); slash >= 0 {
+		ipPart = allowed[:slash]
+	}
+	ip := net.ParseIP(ipPart)
+	if ip == nil || ip.To4() == nil {
+		return "", fmt.Errorf("%w: tier A nasname must be an IPv4 host", ErrInvalidInput)
+	}
+	host := ip.To4().String()
+	if host == "0.0.0.0" {
+		return "", fmt.Errorf("%w: tier A nasname must be a host address", ErrInvalidInput)
+	}
+	return host, nil
+}
+
+// upsertTierANAS inserts the tunnel client row for one router.
+// It does not delete nasname 0.0.0.0/0 and does not change that row's secret.
+func (s *Service) upsertTierANAS(ctx context.Context, tx pgx.Tx, orgID, routerID uuid.UUID, wgAllowedIP, nasIdentifier, orgSecret string) error {
+	short := strings.TrimSpace(nasIdentifier)
+	secret := strings.TrimSpace(orgSecret)
+	if !tierANASShortRe.MatchString(short) {
+		return fmt.Errorf("%w: tier A shortname must be syn- plus 11 hex", ErrInvalidInput)
+	}
+	if secret == "" || orgID == uuid.Nil || routerID == uuid.Nil {
+		return fmt.Errorf("%w: tier A NAS incomplete", ErrInvalidInput)
+	}
+	host, err := nasHost(wgAllowedIP)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM nas
+		 WHERE nasname IS DISTINCT FROM '0.0.0.0/0'
+		   AND shortname IS DISTINCT FROM 'syntropy-cgnat'
+		   AND (shortname = $1 OR nasname = $2 OR router_id = $3)
+	`, short, host, routerID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO nas (nasname, shortname, type, secret, description, org_id, router_id)
+		VALUES ($1, $2, 'other', $3, 'tier A tunnel client', $4, $5)
+	`, host, short, secret, orgID, routerID)
 	return err
 }
 
@@ -2859,4 +3073,42 @@ func subnetBase24(cidr string) string {
 		return parts[0] + "." + parts[1] + "." + parts[2]
 	}
 	return "10.66.0"
+}
+
+// deleteRouterNASSQL removes the router's tier-A RADIUS client. nas.router_id
+// has no FK, so without this a deleted router left a live client (and its org
+// secret) for its old tunnel IP. The CGNAT catch-all is never touched.
+const deleteRouterNASSQL = `
+		DELETE FROM nas
+		 WHERE router_id = $1 AND org_id = $2
+		   AND nasname IS DISTINCT FROM '0.0.0.0/0'
+		   AND shortname IS DISTINCT FROM 'syntropy-cgnat'`
+
+// cleanupDeletedRouter drops state that outlives the routers row: the SQL
+// NAS client and the hub WireGuard peer. Best-effort; failures are logged.
+func (s *Service) cleanupDeletedRouter(ctx context.Context, orgID, routerID uuid.UUID) {
+	if _, err := s.pool.Exec(ctx, deleteRouterNASSQL, routerID, orgID); err != nil {
+		slog.Warn("router delete: nas cleanup", "router_id", routerID, "error", err, "component", "fleet")
+	}
+	hub := s.hub
+	if hub == nil || !hub.Enabled() {
+		return
+	}
+	go func(rid string) {
+		pctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		peers, err := hub.ListStorePeers(pctx)
+		if err != nil {
+			slog.Warn("router delete: hub peer list", "error", err, "component", "fleet")
+			return
+		}
+		for _, peer := range peers {
+			if peer.RouterID != rid {
+				continue
+			}
+			if err := hub.RemovePeer(pctx, peer.PublicKey); err != nil {
+				slog.Warn("router delete: hub peer remove", "error", err, "component", "fleet")
+			}
+		}
+	}(routerID.String())
 }

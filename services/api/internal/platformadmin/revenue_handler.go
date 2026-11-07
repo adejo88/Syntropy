@@ -111,3 +111,21 @@ func (h *Handler) GetOrgSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, sub)
 }
+
+// GetSubscription handles GET /v1/platform/orgs/{orgId}/subscription.
+// The definer returns status and amount and omits Paystack identifiers.
+func (h *Handler) GetSubscription(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.principal(w, r); !ok {
+		return
+	}
+	orgID, ok := pathOrg(w, r)
+	if !ok {
+		return
+	}
+	sub, err := h.svc.Subscription(r.Context(), orgID)
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, sub)
+}

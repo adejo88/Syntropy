@@ -406,6 +406,18 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// ApplyWorkerDatabaseURL points a worker process at SYNTROPY_WORKER_DATABASE_URL
+// when that value is set. The API must not call this. OpenShip injects one
+// project env into every service and does not expand ${VAR}, so this URL is a
+// separate full connection string. An empty value keeps SYNTROPY_DATABASE_URL,
+// which local compose overrides on the worker service only.
+func ApplyWorkerDatabaseURL(cfg Config, workerURL string) Config {
+	if u := strings.TrimSpace(workerURL); u != "" {
+		cfg.DatabaseURL = u
+	}
+	return cfg
+}
+
 // RejectWorkerDatabaseURL refuses an API process whose database user is the
 // BYPASSRLS worker. Load does not call this: the worker process uses Load too.
 func RejectWorkerDatabaseURL(databaseURL string) error {

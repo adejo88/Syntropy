@@ -25,6 +25,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/paystack"
 	"github.com/salanium/syntropy/services/api/internal/platform/config"
 	"github.com/salanium/syntropy/services/api/internal/platform/db"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/retention"
@@ -38,6 +39,7 @@ func main() {
 		slog.Error("config", "error", err)
 		os.Exit(1)
 	}
+	cfg = config.ApplyWorkerDatabaseURL(cfg, os.Getenv("SYNTROPY_WORKER_DATABASE_URL"))
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: config.ParseLogLevel(cfg.LogLevel)}))
 	slog.SetDefault(logger)
 
@@ -50,6 +52,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+
+	if n, err := platformbilling.Backfill(ctx, pool); err != nil {
+		slog.Error("platform subscription backfill", "error", err)
+		os.Exit(1)
+	} else if n > 0 {
+		slog.Info("platform subscription backfill", "inserted", n)
+	}
 
 	kmsProvider, err := kms.NewLocalProvider(cfg.KMSMasterKey, cfg.KMSKeyID, cfg.KMSKeyVersion)
 	if err != nil {
@@ -86,6 +95,9 @@ func main() {
 	runner := outbox.NewRunner(pool, prov, hub, cm, gr).WithFleet(fleetSvc).WithPayments(paySvc).WithRadiusSecret(cfg.RadiusSecret).
 		WithCompensation(comp).
 		WithRetention(retention.NewService(pool, cm))
+	if cfg.PlatformBilling {
+		runner = runner.WithPlatformSweep(cfg.PlatformPastDueDays)
+	}
 	if path := os.Getenv("SYNTROPY_FCM_CREDENTIALS_FILE"); path != "" {
 		fcm, err := push.NewFCM(ctx, path)
 		if err != nil {

@@ -217,3 +217,38 @@ func TestFilterBridgePorts(t *testing.T) {
 		t.Fatalf("unexpected %v", got)
 	}
 }
+
+func TestNetworkConfigOpsNoServerProfileStatusPage(t *testing.T) {
+	req := NetworkConfigRequest{}
+	req.Services.Hotspot = true
+	req.Hotspot.GatewayCIDR = "10.10.0.1/24"
+	req.Bridge.Ports = []string{"ether2"}
+	req.WANInterface = "ether1"
+	ops := NetworkConfigOps(req, "syn-test")
+	seen := false
+	for _, op := range ops {
+		if op.Menu == "/ip/hotspot/profile" {
+			seen = true
+			if _, bad := op.Params["open-status-page"]; bad {
+				t.Fatalf("open-status-page is a user-profile param; server profile op: %+v", op)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("expected hotspot profile ops")
+	}
+}
+
+// RouterOS API has no /ip/hotspot/user-profile ("no such command prefix").
+func TestNoLegacyUserProfileMenu(t *testing.T) {
+	req := NetworkConfigRequest{}
+	req.Services.Hotspot = true
+	req.Hotspot.GatewayCIDR = "10.10.0.1/24"
+	req.Bridge.Ports = []string{"ether2"}
+	req.WANInterface = "ether1"
+	for _, op := range NetworkConfigOps(req, "syn-test") {
+		if op.Menu == "/ip/hotspot/user-profile" {
+			t.Fatalf("legacy menu in op %+v", op)
+		}
+	}
+}

@@ -96,6 +96,29 @@ awk '
 ' "$tmp" > "${tmp}.class"
 mv "${tmp}.class" "$tmp"
 
+# Stock accounting-on matches nasipaddress only. A shared CGNAT address would
+# close another tenant. The active query becomes a no-op. accounting-off
+# references accounting-on.query, so this covers both. The disabled nasreload
+# -query stays. Unlang calls the definers; this file does not add
+# radacct.nasidentifier.
+awk '
+  BEGIN { in_on = 0; skip = 0; replaced = 0 }
+  /^[[:space:]]*accounting-on[[:space:]]*\{/ { in_on = 1; replaced = 0; print; next }
+  in_on && /^[[:space:]]*\}/ { in_on = 0; print; next }
+  skip {
+    if ($0 !~ /\\$/) { skip = 0 }
+    next
+  }
+  in_on && !replaced && /^[[:space:]]*query[[:space:]]*=/ {
+    print "\tquery = \"SELECT true WHERE false\""
+    replaced = 1
+    if ($0 ~ /\\$/) { skip = 1 }
+    next
+  }
+  { print }
+' "$tmp" > "${tmp}.accton"
+mv "${tmp}.accton" "$tmp"
+
 
 # cat-overwrite so a symlink (/etc/raddb → /etc/freeradius) keeps pointing at
 # the file FreeRADIUS actually parses. mv would replace the link.

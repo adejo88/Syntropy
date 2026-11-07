@@ -2,449 +2,363 @@ package platformbilling
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
 )
 
-var (
-	ErrForbidden     = errors.New("forbidden")
-	ErrBillingClosed = errors.New("billing closed")
-	ErrNotFound      = errors.New("not found")
-	ErrSamePlan      = errors.New("already on plan")
-	ErrNotCancelable = errors.New("not cancelable")
-	ErrInvalidInput  = errors.New("invalid input")
-	ErrCheckout      = errors.New("checkout failed")
-)
+const planCode = "syntropy-monthly"
 
-// Config is Syntropy's own Paystack account, never a tenant key.
+// Config is the platform Paystack account. The secret is never returned
+// to a browser and is not a tenant credential.
 type Config struct {
-	Open        bool
 	Secret      string
-	AppBase     string
+	AmountKobo  int64
 	PastDueDays int
+	TrialDays   int
 }
 
-// Service serves the company billing page and Paystack checkout.
+// Service is Syntropy's subscription book.
 type Service struct {
-	pool *pgxpool.Pool
-	pay  *paystack.Client
-	cfg  Config
+	pool        *pgxpool.Pool
+	ps          *paystack.Client
+	secret      string
+	amount      int64
+	pastDueDays int
 }
 
-func New(pool *pgxpool.Pool, pay *paystack.Client, cfg Config) *Service {
+// New constructs the platform billing service. Trial days are stored for the
+// clock the signup path will use later. This package does not start a trial.
+// The sweep is the only writer that moves trialing to past_due.
+func New(pool *pgxpool.Pool, ps *paystack.Client, cfg Config) *Service {
 	if cfg.PastDueDays <= 0 {
 		cfg.PastDueDays = 7
 	}
-	return &Service{pool: pool, pay: pay, cfg: cfg}
-}
-
-// Plan is one monthly catalog row.
-type Plan struct {
-	ID         uuid.UUID `json:"id"`
-	Code       string    `json:"code"`
-	Interval   string    `json:"interval"`
-	AmountKobo int64     `json:"amount_kobo"`
-	Currency   string    `json:"currency"`
-	MaxSites   int       `json:"max_sites"`
-	MaxRouters int       `json:"max_routers"`
-}
-
-// Subscription is the company's Syntropy fee, not a guest voucher.
-type Subscription struct {
-	Status            string     `json:"status"`
-	BillingSource     string     `json:"billing_source"`
-	Plan              *Plan      `json:"plan"`
-	TrialEndsAt       *time.Time `json:"trial_ends_at"`
-	PastDueUntil      *time.Time `json:"past_due_until"`
-	CurrentPeriodEnd  *time.Time `json:"current_period_end"`
-	CancelAtPeriodEnd bool       `json:"cancel_at_period_end"`
-}
-
-// Invoice is one Syntropy charge.
-type Invoice struct {
-	ID         uuid.UUID  `json:"id"`
-	AmountKobo int64      `json:"amount_kobo"`
-	Status     string     `json:"status"`
-	PaidAt     *time.Time `json:"paid_at"`
-	CreatedAt  time.Time  `json:"created_at"`
-}
-
-// PendingCheckout is an open Paystack session for this company.
-type PendingCheckout struct {
-	PlanCode  string    `json:"plan_code"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-// View is the Billing page.
-type View struct {
-	BillingOpen     bool             `json:"billing_open"`
-	CanManage       bool             `json:"can_manage"`
-	Subscription    Subscription     `json:"subscription"`
-	Usage           Usage            `json:"usage"`
-	Plans           []Plan           `json:"plans"`
-	Invoices        []Invoice        `json:"invoices"`
-	PendingCheckout *PendingCheckout `json:"pending_checkout"`
-}
-
-// Usage counts sites and routers against the plan cap.
-type Usage struct {
-	Sites   int `json:"sites"`
-	Routers int `json:"routers"`
-}
-
-// CheckoutResult is a hosted Paystack page. The browser never receives the secret.
-type CheckoutResult struct {
-	AuthorizationURL string `json:"authorization_url"`
-	Reference        string `json:"reference"`
-}
-
-func (s *Service) billingOpen() bool {
-	if s == nil || !s.cfg.Open || s.pay == nil {
-		return false
+	if cfg.TrialDays <= 0 {
+		cfg.TrialDays = 14
 	}
-	return s.pay.Mock() || strings.TrimSpace(s.cfg.Secret) != ""
+	// Trial length is the signup clock. This package does not start a trial;
+	// the sweep is the only writer that moves trialing to past_due.
+	_ = cfg.TrialDays
+	if ps == nil {
+		ps = paystack.NewClient(true)
+	}
+	return &Service{
+		pool: pool, ps: ps, secret: strings.TrimSpace(cfg.Secret),
+		amount: cfg.AmountKobo, pastDueDays: cfg.PastDueDays,
+	}
 }
 
-func canManage(role auth.Role, plat bool) bool {
-	return !plat && role == auth.RoleOwner
+type plan struct {
+	ID         uuid.UUID
+	Amount     int64
+	Paystack   string
+	MaxSites   int
+	MaxRouters int
 }
 
-// Get loads the billing page for the caller's company.
-func (s *Service) Get(ctx context.Context, orgID uuid.UUID, role auth.Role, plat bool) (View, error) {
-	view := View{
-		BillingOpen: s.billingOpen(),
-		CanManage:   canManage(role, plat),
-		Subscription: Subscription{
-			Status:        "active",
-			BillingSource: "operator",
-		},
-		Plans:    []Plan{},
-		Invoices: []Invoice{},
-	}
-	if s == nil || s.pool == nil || orgID == uuid.Nil {
-		return view, nil
-	}
-	s.finishReplacements(ctx, orgID)
-	var planID *uuid.UUID
-	var code, interval, currency *string
+func (p plan) ready() bool {
+	return p.ID != uuid.Nil && p.Amount > 0 && p.Paystack != ""
+}
+
+// Billing is GET /v1/platform/billing. No secret and no authorization code.
+type Billing struct {
+	Status        string     `json:"status"`
+	TrialEndsAt   *time.Time `json:"trial_ends_at"`
+	PastDueUntil  *time.Time `json:"past_due_until"`
+	AmountKobo    *int64     `json:"amount_kobo"`
+	Currency      string     `json:"currency"`
+	MaxSites      int        `json:"max_sites"`
+	MaxRouters    int        `json:"max_routers"`
+	BillingSource string     `json:"billing_source"`
+}
+
+// Get returns the JWT org's subscription. A missing price fails closed.
+func (s *Service) Get(ctx context.Context, orgID uuid.UUID) (Billing, error) {
+	var b Billing
 	var amount *int64
-	var maxSites, maxRouters *int
 	err := s.pool.QueryRow(ctx, `
-		SELECT s.status, s.billing_source, s.trial_ends_at, s.past_due_until,
-		       s.current_period_end, s.cancel_at_period_end,
-		       pl.id, pl.code, pl.interval, pl.amount_kobo, pl.currency, pl.max_sites, pl.max_routers
+		SELECT s.status, s.trial_ends_at, s.past_due_until, s.billing_source,
+		       COALESCE(
+		           (SELECT amount_kobo FROM platform_plans WHERE id = s.plan_id),
+		           (SELECT amount_kobo FROM platform_plans WHERE code = 'syntropy-monthly' AND active ORDER BY created_at LIMIT 1)
+		       ),
+		       COALESCE(
+		           (SELECT max_sites FROM platform_plans WHERE id = s.plan_id),
+		           (SELECT max_sites FROM platform_plans WHERE code = 'syntropy-monthly' AND active ORDER BY created_at LIMIT 1),
+		           1
+		       ),
+		       COALESCE(
+		           (SELECT max_routers FROM platform_plans WHERE id = s.plan_id),
+		           (SELECT max_routers FROM platform_plans WHERE code = 'syntropy-monthly' AND active ORDER BY created_at LIMIT 1),
+		           2
+		       )
 		FROM org_subscriptions s
-		LEFT JOIN platform_plans pl ON pl.id = s.plan_id
 		WHERE s.org_id = $1
-	`, orgID).Scan(
-		&view.Subscription.Status, &view.Subscription.BillingSource,
-		&view.Subscription.TrialEndsAt, &view.Subscription.PastDueUntil,
-		&view.Subscription.CurrentPeriodEnd, &view.Subscription.CancelAtPeriodEnd,
-		&planID, &code, &interval, &amount, &currency, &maxSites, &maxRouters,
-	)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return View{}, err
+	`, orgID).Scan(&b.Status, &b.TrialEndsAt, &b.PastDueUntil, &b.BillingSource, &amount, &b.MaxSites, &b.MaxRouters)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Billing{}, ErrSubscriptionRequired
 	}
-	if planID != nil && code != nil && amount != nil && maxSites != nil && maxRouters != nil {
-		view.Subscription.Plan = &Plan{
-			ID: *planID, Code: *code, Interval: deref(interval, "monthly"),
-			AmountKobo: *amount, Currency: deref(currency, "NGN"),
-			MaxSites: *maxSites, MaxRouters: *maxRouters,
-		}
-	}
-	if err := s.pool.QueryRow(ctx, `
-		SELECT
-			(SELECT count(*)::int FROM sites WHERE org_id = $1),
-			(SELECT count(*)::int FROM routers WHERE org_id = $1)
-	`, orgID).Scan(&view.Usage.Sites, &view.Usage.Routers); err != nil {
-		return View{}, err
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, code, interval, amount_kobo, currency, max_sites, max_routers
-		FROM platform_plans
-		WHERE active AND interval = 'monthly' AND amount_kobo IS NOT NULL
-		ORDER BY amount_kobo, code
-	`)
 	if err != nil {
-		return View{}, err
+		return Billing{}, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var p Plan
-		if err := rows.Scan(&p.ID, &p.Code, &p.Interval, &p.AmountKobo, &p.Currency, &p.MaxSites, &p.MaxRouters); err != nil {
-			return View{}, err
-		}
-		view.Plans = append(view.Plans, p)
+	if amount == nil && s.amount > 0 {
+		v := s.amount
+		amount = &v
 	}
-	if err := rows.Err(); err != nil {
-		return View{}, err
+	if amount == nil || *amount <= 0 {
+		return Billing{}, ErrPlanNotConfigured
 	}
-	inv, err := s.pool.Query(ctx, `
-		SELECT id, amount_kobo, status, paid_at, created_at
-		FROM platform_invoices
-		WHERE org_id = $1
-		ORDER BY created_at DESC
-		LIMIT 24
-	`, orgID)
-	if err != nil {
-		return View{}, err
-	}
-	defer inv.Close()
-	for inv.Next() {
-		var item Invoice
-		if err := inv.Scan(&item.ID, &item.AmountKobo, &item.Status, &item.PaidAt, &item.CreatedAt); err != nil {
-			return View{}, err
-		}
-		view.Invoices = append(view.Invoices, item)
-	}
-	if err := inv.Err(); err != nil {
-		return View{}, err
-	}
-	var pending PendingCheckout
-	err = s.pool.QueryRow(ctx, `
-		SELECT pl.code, c.created_at
-		FROM platform_checkouts c
-		JOIN platform_plans pl ON pl.id = c.plan_id
-		WHERE c.org_id = $1 AND c.status = 'pending' AND c.created_at > now() - interval '24 hours'
-		ORDER BY c.created_at DESC
-		LIMIT 1
-	`, orgID).Scan(&pending.PlanCode, &pending.CreatedAt)
-	if err == nil {
-		view.PendingCheckout = &pending
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return View{}, err
-	}
-	return view, nil
+	b.AmountKobo = amount
+	b.Currency = "NGN"
+	return b, nil
 }
 
-// Checkout starts a hosted Paystack subscription for one catalog plan.
-func (s *Service) Checkout(ctx context.Context, orgID uuid.UUID, role auth.Role, plat bool, email, planCode string) (CheckoutResult, error) {
-	if !canManage(role, plat) {
-		return CheckoutResult{}, ErrForbidden
-	}
-	if !s.billingOpen() {
-		return CheckoutResult{}, ErrBillingClosed
-	}
-	email = strings.ToLower(strings.TrimSpace(email))
-	planCode = strings.TrimSpace(planCode)
-	if !strings.Contains(email, "@") || planCode == "" {
-		return CheckoutResult{}, ErrInvalidInput
-	}
-	var plan Plan
-	var paystackCode *string
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, code, interval, amount_kobo, currency, max_sites, max_routers, paystack_plan_code
-		FROM platform_plans
-		WHERE code = $1 AND active AND interval = 'monthly' AND amount_kobo IS NOT NULL
-	`, planCode).Scan(&plan.ID, &plan.Code, &plan.Interval, &plan.AmountKobo, &plan.Currency, &plan.MaxSites, &plan.MaxRouters, &paystackCode)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return CheckoutResult{}, ErrNotFound
+// Checkout starts a Paystack transaction for orgID. The caller has already
+// ignored any client-supplied org id.
+func (s *Service) Checkout(ctx context.Context, orgID, userID uuid.UUID) (string, error) {
+	var orgStatus string
+	err := s.pool.QueryRow(ctx, `SELECT status FROM organizations WHERE id = $1`, orgID).Scan(&orgStatus)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && orgStatus != "active") {
+		return "", ErrOrgInactive
 	}
 	if err != nil {
-		return CheckoutResult{}, err
+		return "", err
 	}
-	var source, status string
-	var currentPlan *uuid.UUID
-	var subCode, emailToken *string
-	var cancelAt bool
-	err = s.pool.QueryRow(ctx, `
-		SELECT billing_source, status, plan_id, paystack_subscription_code, paystack_email_token, cancel_at_period_end
-		FROM org_subscriptions WHERE org_id = $1
-	`, orgID).Scan(&source, &status, &currentPlan, &subCode, &emailToken, &cancelAt)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return CheckoutResult{}, err
+	var subStatus string
+	err = s.pool.QueryRow(ctx, `SELECT status FROM org_subscriptions WHERE org_id = $1`, orgID).Scan(&subStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrSubscriptionRequired
 	}
-	same := currentPlan != nil && *currentPlan == plan.ID && source == "paystack" && (status == "active" || status == "trialing") && !cancelAt
-	if same {
-		return CheckoutResult{}, ErrSamePlan
+	if err != nil {
+		return "", err
 	}
-	var reused CheckoutResult
-	err = s.pool.QueryRow(ctx, `
-		SELECT authorization_url, reference
-		FROM platform_checkouts
-		WHERE org_id = $1 AND plan_id = $2 AND status = 'pending'
-		  AND authorization_url <> '' AND created_at > now() - interval '20 minutes'
-		ORDER BY created_at DESC
-		LIMIT 1
-	`, orgID, plan.ID).Scan(&reused.AuthorizationURL, &reused.Reference)
-	if err == nil {
-		return reused, nil
+	switch subStatus {
+	case "trialing", "past_due", "suspended":
+	default:
+		return "", ErrCheckoutStatus
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return CheckoutResult{}, err
+	var email string
+	if err := s.pool.QueryRow(ctx, `SELECT email FROM users WHERE id = $1`, userID).Scan(&email); err != nil {
+		return "", err
 	}
-	code := ""
-	if paystackCode != nil {
-		code = *paystackCode
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return "", errors.New("owner email missing")
 	}
-	if code == "" {
-		created, err := s.pay.CreatePlan(ctx, s.cfg.Secret, paystack.PlanRequest{
-			Name: planDisplay(plan.Code), Interval: "monthly", Amount: plan.AmountKobo,
-		})
-		if err != nil {
-			return CheckoutResult{}, fmt.Errorf("%w: %s", ErrCheckout, err.Error())
-		}
-		if err := s.pool.QueryRow(ctx, `SELECT syntropy_platform_bind_plan_code($1, $2)`, plan.ID, created).Scan(&code); err != nil {
-			return CheckoutResult{}, err
-		}
+	pl, err := s.ensurePlan(ctx)
+	if err != nil {
+		return "", err
 	}
-	reference := paystack.NewReference()
-	init, err := s.pay.Initialize(ctx, s.cfg.Secret, paystack.InitRequest{
-		Email: email, Amount: plan.AmountKobo, Reference: reference, Plan: code,
-		Callback:    callbackURL(s.cfg.AppBase),
-		Description: "Syntropy " + planDisplay(plan.Code),
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE org_subscriptions SET plan_id = $2, updated_at = now()
+		WHERE org_id = $1 AND plan_id IS NULL
+	`, orgID, pl.ID); err != nil {
+		return "", err
+	}
+	ref := paystack.NewReference()
+	res, err := s.ps.Initialize(ctx, s.secret, paystack.InitRequest{
+		Email:     email,
+		Amount:    pl.Amount,
+		Reference: ref,
+		Plan:      pl.Paystack,
 		Metadata: map[string]any{
-			"org_id":    orgID.String(),
-			"plan_code": plan.Code,
-			"purpose":   "platform_subscription",
+			"org_id": orgID.String(),
+			"kind":   "platform_subscription",
 		},
 	})
 	if err != nil {
-		return CheckoutResult{}, fmt.Errorf("%w: %s", ErrCheckout, err.Error())
+		return "", err
 	}
+	sum := sha256.Sum256([]byte(ref))
 	if _, err := s.pool.Exec(ctx, `
-		UPDATE platform_checkouts SET status = 'expired'
-		WHERE org_id = $1 AND status = 'pending'
-	`, orgID); err != nil {
-		return CheckoutResult{}, err
+		INSERT INTO platform_invoices (org_id, provider, provider_reference, amount_kobo, status, raw_event_sha256)
+		VALUES ($1, 'paystack', $2, $3, 'pending', $4)
+		ON CONFLICT (provider, provider_reference) DO NOTHING
+	`, orgID, ref, pl.Amount, sum[:]); err != nil {
+		return "", err
 	}
-	var replacesCode, replacesToken *string
-	if source == "paystack" && subCode != nil && *subCode != "" && emailToken != nil && *emailToken != "" {
-		replacesCode = subCode
-		replacesToken = emailToken
-	}
-	if _, err := s.pool.Exec(ctx, `
-		INSERT INTO platform_checkouts (
-			org_id, plan_id, reference, amount_kobo, status, authorization_url,
-			replaces_subscription_code, replaces_email_token
-		) VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7)
-	`, orgID, plan.ID, init.Reference, plan.AmountKobo, init.AuthorizationURL, replacesCode, replacesToken); err != nil {
-		return CheckoutResult{}, err
-	}
-	return CheckoutResult{AuthorizationURL: init.AuthorizationURL, Reference: init.Reference}, nil
+	return res.AuthorizationURL, nil
 }
 
-// Cancel tells Paystack not to renew. Access stays until the period ends.
-func (s *Service) Cancel(ctx context.Context, orgID uuid.UUID, role auth.Role, plat bool) error {
-	if !canManage(role, plat) {
-		return ErrForbidden
+func (s *Service) ensurePlan(ctx context.Context) (plan, error) {
+	current, err := s.loadPlan(ctx, nil)
+	if err != nil {
+		return plan{}, err
 	}
-	if !s.billingOpen() {
-		return ErrBillingClosed
+	if current.ready() {
+		return current, nil
 	}
-	var source, status, subCode, emailToken string
-	var cancelAt bool
-	err := s.pool.QueryRow(ctx, `
-		SELECT billing_source, status, COALESCE(paystack_subscription_code, ''),
-		       COALESCE(paystack_email_token, ''), cancel_at_period_end
-		FROM org_subscriptions WHERE org_id = $1
-	`, orgID).Scan(&source, &status, &subCode, &emailToken, &cancelAt)
+	if s.amount <= 0 || (!s.ps.Mock() && s.secret == "") {
+		return plan{}, ErrPlanNotConfigured
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return plan{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(61061)`); err != nil {
+		return plan{}, err
+	}
+	current, err = s.loadPlan(ctx, tx)
+	if err != nil {
+		return plan{}, err
+	}
+	if !current.ready() {
+		code, err := s.ps.CreatePlan(ctx, s.secret, "Syntropy monthly", "monthly", s.amount)
+		if err != nil {
+			return plan{}, err
+		}
+		var amount *int64
+		var payCode *string
+		err = tx.QueryRow(ctx, `
+			SELECT id, amount_kobo, paystack_plan_code, max_sites, max_routers
+			FROM syntropy_platform_store_plan($1, $2)
+		`, s.amount, code).Scan(&current.ID, &amount, &payCode, &current.MaxSites, &current.MaxRouters)
+		if err != nil {
+			return plan{}, err
+		}
+		if amount != nil {
+			current.Amount = *amount
+		}
+		if payCode != nil {
+			current.Paystack = *payCode
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return plan{}, err
+	}
+	if !current.ready() {
+		return plan{}, ErrPlanNotConfigured
+	}
+	return current, nil
+}
+
+type planQuery interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func (s *Service) loadPlan(ctx context.Context, q planQuery) (plan, error) {
+	if q == nil {
+		q = s.pool
+	}
+	var (
+		p       plan
+		amount  *int64
+		payCode *string
+	)
+	err := q.QueryRow(ctx, `
+		SELECT id, amount_kobo, paystack_plan_code, max_sites, max_routers
+		FROM platform_plans
+		WHERE code = $1 AND active
+		ORDER BY created_at
+		LIMIT 1
+	`, planCode).Scan(&p.ID, &amount, &payCode, &p.MaxSites, &p.MaxRouters)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotCancelable
+		return plan{}, nil
 	}
 	if err != nil {
-		return err
+		return plan{}, err
 	}
-	if cancelAt {
-		return nil
+	if amount != nil {
+		p.Amount = *amount
 	}
-	if source != "paystack" || subCode == "" || emailToken == "" || status == "suspended" {
-		return ErrNotCancelable
+	if payCode != nil {
+		p.Paystack = *payCode
 	}
-	if err := s.pay.DisableSubscription(ctx, s.cfg.Secret, subCode, emailToken); err != nil {
-		return fmt.Errorf("%w: %s", ErrCheckout, err.Error())
-	}
-	_, err = s.pool.Exec(ctx, `
-		UPDATE org_subscriptions
-		SET cancel_at_period_end = true, updated_at = now()
-		WHERE org_id = $1 AND billing_source = 'paystack'
-	`, orgID)
-	return err
+	return p, nil
 }
 
-func (s *Service) finishReplacements(ctx context.Context, orgID uuid.UUID) {
-	if !s.billingOpen() {
-		return
+type incoming struct {
+	Event string          `json:"event"`
+	ID    json.RawMessage `json:"id"`
+	Data  struct {
+		Reference        string     `json:"reference"`
+		Amount           *int64     `json:"amount"`
+		Status           string     `json:"status"`
+		PaidAt           *time.Time `json:"paid_at"`
+		CreatedAt        *time.Time `json:"created_at"`
+		SubscriptionCode string     `json:"subscription_code"`
+		InvoiceCode      string     `json:"invoice_code"`
+		NextPaymentDate  *time.Time `json:"next_payment_date"`
+		Customer         struct {
+			CustomerCode string `json:"customer_code"`
+		} `json:"customer"`
+		Subscription struct {
+			SubscriptionCode string `json:"subscription_code"`
+		} `json:"subscription"`
+		Metadata map[string]any `json:"metadata"`
+	} `json:"data"`
+}
+
+// ApplyWebhook verifies nothing itself. The handler has already checked HMAC.
+// The raw body is hashed and not logged. authorization_code is not read.
+func (s *Service) ApplyWebhook(ctx context.Context, body []byte) (string, error) {
+	var ev incoming
+	if err := json.Unmarshal(body, &ev); err != nil {
+		ev.Event = "invalid"
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT replaces_subscription_code, replaces_email_token
-		FROM platform_checkouts
-		WHERE org_id = $1 AND status = 'paid' AND replace_finished_at IS NULL
-		  AND COALESCE(replaces_subscription_code, '') <> ''
-		  AND COALESCE(replaces_email_token, '') <> ''
-		ORDER BY created_at DESC
-		LIMIT 3
-	`, orgID)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-	type pair struct{ code, token string }
-	var pending []pair
-	for rows.Next() {
-		var item pair
-		if err := rows.Scan(&item.code, &item.token); err != nil {
-			return
+	key := eventKey(ev.ID, body)
+	sum := sha256.Sum256(body)
+	var orgID *uuid.UUID
+	if raw, ok := ev.Data.Metadata["org_id"].(string); ok {
+		if id, err := uuid.Parse(raw); err == nil {
+			orgID = &id
 		}
-		pending = append(pending, item)
 	}
-	for _, item := range pending {
-		s.stopReplaced(ctx, orgID, item.code, item.token)
+	sub := ev.Data.SubscriptionCode
+	if sub == "" {
+		sub = ev.Data.Subscription.SubscriptionCode
 	}
+	ref := ev.Data.Reference
+	when := ev.Data.PaidAt
+	if when == nil {
+		when = ev.Data.CreatedAt
+	}
+	var outcome string
+	err := s.pool.QueryRow(ctx, `
+		SELECT syntropy_platform_apply_webhook($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+	`, key, ev.Event, orgID, ev.Data.Amount, ref, ev.Data.InvoiceCode, ev.Data.Customer.CustomerCode,
+		sub, ev.Data.NextPaymentDate, when, sum[:], s.pastDueDays, invoiceStatus(ev.Data.Status),
+	).Scan(&outcome)
+	return outcome, err
 }
 
-func (s *Service) stopReplaced(ctx context.Context, orgID uuid.UUID, code, token string) {
-	if code == "" || token == "" || s.pay == nil {
-		return
+func eventKey(id json.RawMessage, body []byte) string {
+	trimmed := strings.TrimSpace(string(id))
+	if trimmed != "" && trimmed != "null" {
+		return "paystack:" + strings.Trim(trimmed, `"`)
 	}
-	if err := s.pay.DisableSubscription(ctx, s.cfg.Secret, code, token); err != nil {
-		slog.Error("platform billing: stop previous subscription", "org_id", orgID.String(), "error", err)
-		return
-	}
-	if _, err := s.pool.Exec(ctx, `SELECT syntropy_platform_mark_replaced($1, $2)`, orgID, code); err != nil {
-		slog.Error("platform billing: mark replaced", "org_id", orgID.String(), "error", err)
-	}
+	sum := sha256.Sum256(body)
+	return "sha256:" + hexEncode(sum[:])
 }
 
-func callbackURL(base string) string {
-	base = strings.TrimRight(strings.TrimSpace(base), "/")
-	if base == "" {
-		base = "http://localhost:3000"
+func hexEncode(b []byte) string {
+	const hexdigits = "0123456789abcdef"
+	out := make([]byte, len(b)*2)
+	for i, c := range b {
+		out[i*2] = hexdigits[c>>4]
+		out[i*2+1] = hexdigits[c&0x0f]
 	}
-	return base + "/admin/settings?tab=billing&checkout=return"
+	return string(out)
 }
 
-func planDisplay(code string) string {
-	switch code {
-	case "starter-monthly":
-		return "Starter"
-	case "growth-monthly":
-		return "Growth"
-	case "scale-monthly":
-		return "Scale"
-	case "enterprise-monthly":
-		return "Enterprise"
+func invoiceStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "success", "paid":
+		return "success"
+	case "failed", "abandoned":
+		return "failed"
+	case "refunded", "reversed":
+		return "refunded"
 	default:
-		name := strings.TrimSuffix(code, "-monthly")
-		if name == "" {
-			return "Syntropy"
-		}
-		return strings.ToUpper(name[:1]) + name[1:]
+		return "pending"
 	}
-}
-
-func deref(value *string, fallback string) string {
-	if value == nil || *value == "" {
-		return fallback
-	}
-	return *value
 }

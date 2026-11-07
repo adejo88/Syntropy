@@ -56,7 +56,7 @@ jobs:
         run: |
           go fmt ./...
           go vet ./...
-          go test ./...
+          go test -p 1 ./...
           go build -o /tmp/syntropy-api ./cmd/api
           go build -o /tmp/syntropy-worker ./cmd/worker
       - name: Test & build hub-agent
@@ -64,7 +64,7 @@ jobs:
         run: |
           go fmt ./...
           go vet ./...
-          go test ./...
+          go test -p 1 ./...
           go build -o /tmp/syntropy-hub-agent ./cmd/hub-agent
 
   web:
@@ -129,3 +129,18 @@ jobs:
           SYNTROPY_HUB_SMOKE_URL=http://127.0.0.1:8090 \
             ./scripts/compose-smoke.sh
           docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down -v
+
+  radius-xc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: radius config tests
+        run: |
+          sh deploy/radius/patch-sql-queries.test.sh
+          sh deploy/radius/site-authz.test.sh
+          sh deploy/radius/clients.conf.test.sh
+          sh deploy/openship/tunnel-radius.test.sh
+      - name: freeradius -XC
+        env:
+          SYNTROPY_REQUIRE_RADIUS_XC: "1"
+        run: sh deploy/radius/freeradius-xc.sh

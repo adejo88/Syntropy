@@ -198,6 +198,21 @@ func TestAllowSignupDefaultFollowsProductionLock(t *testing.T) {
 	}
 }
 
+func TestApplyWorkerDatabaseURL(t *testing.T) {
+	base := Config{DatabaseURL: "postgres://syntropy_app:pw@127.0.0.1:5433/syntropy"}
+	kept := ApplyWorkerDatabaseURL(base, "  ")
+	if kept.DatabaseURL != base.DatabaseURL {
+		t.Fatalf("empty worker URL changed the API URL: %s", kept.DatabaseURL)
+	}
+	worker := ApplyWorkerDatabaseURL(base, " postgres://syntropy_worker:pw@127.0.0.1:5433/syntropy ")
+	if worker.DatabaseURL != "postgres://syntropy_worker:pw@127.0.0.1:5433/syntropy" {
+		t.Fatalf("worker URL: %s", worker.DatabaseURL)
+	}
+	if base.DatabaseURL != "postgres://syntropy_app:pw@127.0.0.1:5433/syntropy" {
+		t.Fatal("apply mutated the API config")
+	}
+}
+
 func TestRejectWorkerDatabaseURL(t *testing.T) {
 	if err := RejectWorkerDatabaseURL("postgres://syntropy_app:pw@127.0.0.1:5433/syntropy_test?sslmode=disable"); err != nil {
 		t.Fatal(err)

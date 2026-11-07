@@ -291,6 +291,393 @@ paths:
         "409":
           description: Code was not in the unused state
 
+  /v1/platform/orgs:
+    get:
+      tags: [Platform]
+      operationId: listPlatformOrgs
+      summary: List organizations
+      description: |
+        Platform administrator only. Returns id, name, status, created_at,
+        and subscription_status from org_subscriptions. No secrets and no
+        Paystack identifiers.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Organization directory
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  organizations:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PlatformOrg"
+        "403":
+          description: Not a platform administrator, including a support token
+
+  /v1/platform/orgs/{orgId}:
+    get:
+      tags: [Platform]
+      operationId: getPlatformOrg
+      summary: Read one organization
+      description: Platform administrator only. Same fields as the directory. No secrets.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      responses:
+        "200":
+          description: Organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformOrg"
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+
+  /v1/platform/orgs/{orgId}/subscription:
+    get:
+      tags: [Platform]
+      operationId: getPlatformOrgSubscription
+      summary: Read one organization's platform subscription
+      description: |
+        Platform administrator only. Returns org_subscriptions status,
+        billing_source, trial_ends_at, past_due_until, and the plan amount
+        in kobo. Does not change the row. Does not return Paystack
+        customer, subscription, or plan codes. Abuse suspend is
+        organizations.status, not this route.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      responses:
+        "200":
+          description: Subscription
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformSubscription"
+        "403":
+          description: Not a platform administrator, including a support token
+        "404":
+          description: No subscription row
+
+  /v1/platform/plans:
+    get:
+      tags: [Platform]
+      operationId: listPlatformPlans
+      summary: List the monthly platform plan
+      description: |
+        Platform administrator only. Read-only. Returns the active monthly
+        plan and not the Paystack plan code.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Plans
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plans]
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PlatformPlan"
+        "403":
+          description: Not a platform administrator, including a support token
+
+  /v1/platform/orgs/{orgId}/suspend:
+    post:
+      tags: [Platform]
+      operationId: suspendPlatformOrg
+      summary: Suspend an organization
+      description: |
+        Requires the organization name. Sets status to suspended through
+        syntropy_platform_set_org_status and audits platform.org_suspend.
+        Login fails closed. RADIUS is unchanged. The production organization
+        is refused. A support token is refused.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformOrgConfirm"
+      responses:
+        "200":
+          description: Organization suspended
+        "400":
+          description: Invalid body
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+        "409":
+          description: Name does not match, or the production organization is protected
+
+  /v1/platform/orgs/{orgId}/restore:
+    post:
+      tags: [Platform]
+      operationId: restorePlatformOrg
+      summary: Restore an organization
+      description: Requires the organization name. Sets status to active and audits platform.org_restore.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformOrgConfirm"
+      responses:
+        "200":
+          description: Organization restored
+        "400":
+          description: Invalid body
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+        "409":
+          description: Name does not match
+
+  /v1/platform/orgs/{orgId}/delete:
+    post:
+      tags: [Platform]
+      operationId: deletePlatformOrg
+      summary: Mark an organization deleted
+      description: |
+        Requires the organization name and confirm equal to delete.
+        Sets status to deleted. Does not drop rows. The production
+        organization is refused.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PlatformOrgConfirm"
+                - type: object
+                  required: [confirm]
+                  properties:
+                    confirm:
+                      type: string
+                      const: delete
+      responses:
+        "200":
+          description: Organization marked deleted
+        "400":
+          description: Invalid body
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+        "409":
+          description: Name or confirm does not match, or the production organization is protected
+
+  /v1/platform/orgs/{orgId}/export:
+    post:
+      tags: [Platform]
+      operationId: exportPlatformOrg
+      summary: Store an organization export
+      description: |
+        Writes a gzip of org-scoped rows into platform_org_exports.payload.
+        Returns export_id and not the gzip. Secret columns are omitted.
+        The production organization is refused. Audits platform.org_export.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      responses:
+        "200":
+          description: Export stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [export_id]
+                properties:
+                  export_id:
+                    type: string
+                    format: uuid
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+        "409":
+          description: Production organization is protected
+
+  /v1/platform/orgs/{orgId}/exports/{exportId}:
+    get:
+      tags: [Platform]
+      operationId: downloadPlatformOrgExport
+      summary: Download an organization export once
+      description: |
+        Streams the gzip. Audits platform.org_export_download and deletes
+        the row only after the body is fully written. A second GET is 404.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+        - name: exportId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Gzip payload
+          content:
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Export not found
+
+  /v1/platform/orgs/{orgId}/support-session:
+    post:
+      tags: [Platform]
+      operationId: startPlatformSupportSession
+      summary: Open a read-only support session
+      description: |
+        Returns an access token with role viewer, typ member, plat false,
+        and sup true. It expires in 15 minutes. No refresh token is issued.
+        The token cannot call platform routes.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      responses:
+        "200":
+          description: Support access token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, expires_in, token_type]
+                properties:
+                  access_token:
+                    type: string
+                  expires_in:
+                    type: integer
+                  token_type:
+                    type: string
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+
+  /v1/platform/orgs/{orgId}/support-session/end:
+    post:
+      tags: [Platform]
+      operationId: endPlatformSupportSession
+      summary: End a support session
+      description: |
+        Called with the original platform token, not the support token.
+        Audits platform.support_exit.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PlatformOrgId"
+      responses:
+        "200":
+          description: Exit audited
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: Organization not found
+
+  /v1/platform/admins:
+    post:
+      tags: [Platform]
+      operationId: grantPlatformAdmin
+      summary: Grant platform administrator
+      description: |
+        Sets is_platform_admin on an existing active user who already has
+        an active membership. Does not create a user or an organization.
+        Audits platform.admin_grant.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        "200":
+          description: Flag set
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id:
+                    type: string
+                    format: uuid
+                  is_platform_admin:
+                    type: boolean
+        "400":
+          description: Email missing
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: User not found
+        "409":
+          description: User is not active, or has no active membership
+
+  /v1/platform/admins/{userId}/revoke:
+    post:
+      tags: [Platform]
+      operationId: revokePlatformAdmin
+      summary: Revoke platform administrator
+      description: |
+        Clears is_platform_admin. Refuses when no platform administrator
+        would remain. Does not create a user or an organization.
+        Audits platform.admin_revoke.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Flag cleared
+        "403":
+          description: Not a platform administrator
+        "404":
+          description: User is not a platform administrator
+        "409":
+          description: Last platform administrator
+
   /healthz:
     get:
       tags: [System]
@@ -339,7 +726,26 @@ paths:
       tags: [Auth]
       operationId: authLogin
       summary: Member email/password login
+      description: |
+        syntropy.com.ng receives JSON access_token and refresh_token with plat=false,
+        even when users.is_platform_admin is true. Origin https://admin.syntropy.com.ng
+        mints plat from that flag, sets the syntropy_refresh cookie, and omits
+        refresh_token from the body. A missing Origin may also set the cookie when
+        X-Syntropy-Client is present. A present Origin other than the admin origin
+        does not set the cookie, even when that header is set, and still mints plat=false.
       security: []
+      parameters:
+        - in: header
+          name: Origin
+          required: false
+          schema:
+            type: string
+        - in: header
+          name: X-Syntropy-Client
+          required: false
+          schema:
+            type: string
+          description: When Origin is absent, a non-empty value may set syntropy_refresh. A different Origin does not.
       requestBody:
         required: true
         content:
@@ -352,6 +758,14 @@ paths:
       responses:
         "200":
           description: Access JWT issued
+          headers:
+            Set-Cookie:
+              description: |
+                syntropy_refresh for the admin origin, or when Origin is absent and
+                X-Syntropy-Client is set. HttpOnly; Secure; SameSite=None; Path=/v1/auth.
+                No Domain attribute.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -376,37 +790,96 @@ paths:
       tags: [Auth]
       operationId: authRefresh
       summary: Rotate access token
+      description: |
+        A JSON refresh_token is honored with no custom header and mints plat=false,
+        even when syntropy_refresh is also present. An empty body uses that cookie
+        and requires X-Syntropy-Client; without the header the response is 403.
+        A present Origin other than https://admin.syntropy.com.ng is also 403
+        before the cookie is rotated, even when that header is set.
+        Cookie refresh from https://admin.syntropy.com.ng mints plat from
+        users.is_platform_admin and omits refresh_token from the JSON body.
       security: []
+      parameters:
+        - in: header
+          name: X-Syntropy-Client
+          required: false
+          schema:
+            type: string
+          description: Required only when the cookie is the only refresh credential.
+        - in: cookie
+          name: syntropy_refresh
+          required: false
+          schema:
+            type: string
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
               type: object
-              required: [refresh_token]
               properties:
                 refresh_token:
                   type: string
+                  description: Organization app refresh. When present, it wins over the cookie.
       responses:
         "200":
           description: New tokens
+          headers:
+            Set-Cookie:
+              description: Replacement syntropy_refresh when the cookie is being rotated for the platform client.
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/TokenResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/auth/logout:
     post:
       tags: [Auth]
       operationId: authLogout
       summary: Invalidate session / refresh token
+      description: |
+        Does not require a Bearer token. A JSON refresh_token is revoked with no
+        custom header. Revoking the syntropy_refresh cookie requires
+        X-Syntropy-Client or Origin https://admin.syntropy.com.ng. That call
+        clears the cookie and returns 204. A request with neither does not revoke it.
+      security: []
+      parameters:
+        - in: header
+          name: X-Syntropy-Client
+          required: false
+          schema:
+            type: string
+          description: Required, unless Origin is the admin origin, before the cookie is revoked.
+        - in: cookie
+          name: syntropy_refresh
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token:
+                  type: string
       responses:
         "204":
           description: Logged out
-        "401":
-          $ref: "#/components/responses/Unauthorized"
+          headers:
+            Set-Cookie:
+              description: Clears syntropy_refresh with the same flags used to set it.
+              schema:
+                type: string
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/auth/agent/login:
     post:
@@ -1962,6 +2435,145 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/webhooks/platform/paystack:
+    post:
+      tags: [Webhooks]
+      operationId: webhookPlatformPaystack
+      summary: Platform Paystack subscription events
+      description: |
+        Mounted only when SYNTROPY_PLATFORM_BILLING=1. HMAC-SHA512 of the raw
+        body with the platform secret (header x-paystack-signature). Idempotent
+        on the Paystack event id, or a SHA-256 of the body when no id is present.
+        Does not write venue payment_intents, payments, webhook_events, or finance_journals.
+        Does not change organizations.status and does not delete RADIUS rows.
+      security: []
+      parameters:
+        - name: x-paystack-signature
+          in: header
+          required: true
+          schema:
+            type: string
+          description: HMAC-SHA512 hex of the raw body with the platform secret
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            example:
+              event: charge.success
+              data:
+                amount: 500000
+                reference: syn_example
+                metadata:
+                  org_id: 00000000-0000-4000-8000-000000000001
+                  kind: platform_subscription
+      responses:
+        "200":
+          description: ACK, including ignored event names and replays
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+        "401":
+          description: Bad signature
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/platform/billing:
+    get:
+      tags: [Platform]
+      operationId: getPlatformBilling
+      summary: JWT org platform subscription
+      description: |
+        Owner or admin of the JWT org. A client org id is not accepted.
+        Mounted only when SYNTROPY_PLATFORM_BILLING=1. No secret and no
+        authorization code. 503 when the plan amount is not configured.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Subscription view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformBilling"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          description: Plan amount is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /v1/platform/billing/checkout:
+    post:
+      tags: [Platform]
+      operationId: checkoutPlatformBilling
+      summary: Start platform checkout for the JWT org
+      description: |
+        Owner of the JWT org only. Any body org_id is ignored. The org must be
+        active and the subscription must be trialing, past_due, or suspended.
+        Returns authorization_url only. Mounted only when SYNTROPY_PLATFORM_BILLING=1.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              description: Ignored. A body org_id does not select another company.
+      responses:
+        "200":
+          description: Hosted checkout URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorization_url]
+                properties:
+                  authorization_url:
+                    type: string
+                    format: uri
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not the owner, or the organization is not active
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Subscription status cannot check out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "502":
+          description: Paystack initialize failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Plan amount is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
   /v1/webhooks/telegram/{pathToken}:
     post:
       tags: [Webhooks]
@@ -3378,10 +3990,17 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Member JWT claims: sub, org_id, role, typ=member, exp.
+        Member JWT claims: sub, org_id, role, typ=member, exp. plat is a platform administrator. sup is a 15-minute read-only support session (role=viewer, plat=false). A token never carries both plat and sup.
         Agent JWT claims: sub=agent_id, org_id, typ=agent, exp.
 
   parameters:
+    PlatformOrgId:
+      name: orgId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
     IdempotencyKeyRequired:
       name: Idempotency-Key
       in: header
@@ -3573,6 +4192,109 @@ components:
               message: Database not ready
 
   schemas:
+    PlatformOrg:
+      type: object
+      required: [id, name, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended, deleted]
+        created_at:
+          type: string
+          format: date-time
+        subscription_status:
+          type: string
+          nullable: true
+          enum: [pending, trialing, active, past_due, suspended]
+          description: org_subscriptions.status. Null when the organization has no subscription row.
+    PlatformSubscription:
+      type: object
+      required: [status, billing_source, trial_ends_at, past_due_until, amount_kobo]
+      properties:
+        status:
+          type: string
+          enum: [pending, trialing, active, past_due, suspended]
+        billing_source:
+          type: string
+          enum: [paystack, operator]
+        trial_ends_at:
+          type: string
+          format: date-time
+          nullable: true
+        past_due_until:
+          type: string
+          format: date-time
+          nullable: true
+        amount_kobo:
+          type: integer
+          format: int64
+          nullable: true
+          description: Plan amount in kobo. Not a Paystack secret.
+    PlatformPlan:
+      type: object
+      required: [id, code, interval, amount_kobo, currency, max_sites, max_routers, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        interval:
+          type: string
+          enum: [monthly]
+        amount_kobo:
+          type: integer
+          format: int64
+          nullable: true
+        currency:
+          type: string
+          enum: [NGN]
+        max_sites:
+          type: integer
+        max_routers:
+          type: integer
+        active:
+          type: boolean
+    PlatformOrgConfirm:
+      type: object
+      required: [confirm_name]
+      properties:
+        confirm_name:
+          type: string
+    PlatformBilling:
+      type: object
+      required: [status, currency, max_sites, max_routers, billing_source]
+      properties:
+        status:
+          type: string
+          enum: [pending, trialing, active, past_due, suspended]
+        trial_ends_at:
+          type: string
+          format: date-time
+          nullable: true
+        past_due_until:
+          type: string
+          format: date-time
+          nullable: true
+        amount_kobo:
+          type: integer
+          format: int64
+          nullable: true
+        currency:
+          type: string
+          enum: [NGN]
+        max_sites:
+          type: integer
+        max_routers:
+          type: integer
+        billing_source:
+          type: string
+          enum: [paystack, operator]
     ErrorEnvelope:
       type: object
       required: [error]
@@ -3926,6 +4648,9 @@ components:
           example: 3600
         refresh_token:
           type: string
+          description: |
+            Present for syntropy.com.ng login and any JSON-body refresh.
+            Omitted when an admin-origin login or a cookie refresh stores syntropy_refresh instead.
         member:
           type: object
           properties:

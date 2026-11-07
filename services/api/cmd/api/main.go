@@ -32,6 +32,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/grace"
 	"github.com/salanium/syntropy/services/api/internal/health"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/metrics"
 	"github.com/salanium/syntropy/services/api/internal/monnify"
 	"github.com/salanium/syntropy/services/api/internal/onboard"
 	"github.com/salanium/syntropy/services/api/internal/opay"
@@ -66,6 +67,10 @@ func main() {
 		slog.Error("config", "error", err)
 		os.Exit(1)
 	}
+	if err := config.RejectWorkerDatabaseURL(cfg.DatabaseURL); err != nil {
+		slog.Error("config", "error", err)
+		os.Exit(1)
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: config.ParseLogLevel(cfg.LogLevel)}))
 	slog.SetDefault(logger)
 
@@ -83,6 +88,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+
+	if n, err := platformbilling.Backfill(ctx, pool); err != nil {
+		slog.Error("platform subscription backfill", "error", err)
+		os.Exit(1)
+	} else if n > 0 {
+		slog.Info("platform subscription backfill", "inserted", n)
+	}
 
 	kmsProvider, err := kms.NewLocalProvider(cfg.KMSMasterKey, cfg.KMSKeyID, cfg.KMSKeyVersion)
 	if err != nil {
@@ -166,13 +178,19 @@ func main() {
 		WithSyslogEnabled(cfg.SyslogEnable).
 		WithRadiusSecret(cfg.RadiusSecret).
 		WithOutageGaps(compensation.NewService(pool))
+	if cfg.PlatformBilling {
+		fleetSvc = fleetSvc.WithPlatformBilling(true)
+	}
 	if err := fleetSvc.EnsurePlatformNAS(ctx); err != nil {
 		slog.Error("seed platform NAS catch-all", "error", err)
 		os.Exit(1)
 	}
 	pkgSvc := packages.NewService(pool)
+	if cfg.PlatformBilling {
+		pkgSvc = pkgSvc.WithPlatformBilling(true)
+	}
 	psClient := paystack.NewClient(cfg.PaystackMock)
-	billingH := platformbilling.NewHandler(platformbilling.New(pool, psClient, platformbilling.Config{
+	billingH := platformbilling.NewOwnerHandler(platformbilling.NewOwner(pool, psClient, platformbilling.OwnerConfig{
 		Open:        cfg.PlatformBilling,
 		Secret:      cfg.PlatformPaystackSecret,
 		AppBase:     cfg.PublicAppBase,
@@ -185,10 +203,16 @@ func main() {
 		gateway.Opay:     opay.NewClient(cfg.PaystackMock),
 	}
 	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase).WithGateways(gwReg)
+	if cfg.PlatformBilling {
+		paySvc = paySvc.WithPlatformBilling(true)
+	}
 	graceSvc := grace.NewService(pool)
 	restoreSvc := restore.NewService(pool)
 	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
 	agentSvc := agents.NewService(pool, tokenSvc).WithKMS(kmsProvider).WithCodeHasher(codeHasher).WithProvisioner(prov).WithRestore(restoreSvc)
+	if cfg.PlatformBilling {
+		agentSvc = agentSvc.WithPlatformBilling(true)
+	}
 	paySvc = paySvc.WithVouchers(agentSvc)
 	custSvc := customers.NewService(pool)
 	paySvc = paySvc.WithCustomers(custSvc)
@@ -220,6 +244,15 @@ func main() {
 	}
 	pushH := push.NewHandler(push.NewService(pool))
 	radiusOpsH := radiusops.NewHandler(radiusOpsSvc)
+	var platformBillH *platformbilling.Handler
+	if cfg.PlatformBilling {
+		platformBillH = platformbilling.NewHandler(platformbilling.New(pool, psClient, platformbilling.Config{
+			Secret:      cfg.PlatformPaystackSecret,
+			AmountKobo:  cfg.PlatformPlanAmountKobo,
+			PastDueDays: cfg.PlatformPastDueDays,
+			TrialDays:   cfg.PlatformTrialDays,
+		}))
+	}
 	healthH := health.NewHandler(pool)
 	docsH := docsapi.NewHandler()
 
@@ -230,23 +263,7 @@ func main() {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Source)
 	r.Use(middleware.AccessLog)
-	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins: cfg.CORSOrigins,
-		AllowedMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders: []string{
-			"Authorization",
-			"Content-Type",
-			"X-Syntropy-Client",
-			"X-Request-Id",
-			"X-Customer-CSRF",
-			"X-Handoff-Token",
-			"X-Proof-Code",
-			"X-Onboarding-Token",
-		},
-		ExposedHeaders:   []string{"X-Request-Id"},
-		AllowCredentials: true,
-		MaxAge:           300,
-	}))
+	r.Use(cors.Handler(apiCORS(cfg.CORSOrigins)))
 
 	// Browser-friendly root for the dedicated API host: a bare chi 404 at /
 	// read as "the API is down" when the host is opened in a browser.
@@ -277,7 +294,8 @@ func main() {
 		r.Post("/auth/login", authH.Login)
 		r.Post("/auth/agent/login", agentH.Login)
 		r.Post("/auth/refresh", authH.Refresh)
-		r.With(middleware.Authenticate(tokenSvc)).Post("/auth/logout", authH.Logout)
+		// Logout clears the platform refresh cookie without a Bearer token.
+		r.Post("/auth/logout", authH.Logout)
 
 		r.Get("/public/sites/{siteId}/media/{kind}", fleetH.GetPublicSiteMedia)
 		r.Get("/captive/{routerSlug}", captiveH.State)
@@ -420,9 +438,11 @@ func main() {
 			}
 			httpx.WriteJSON(w, http.StatusOK, out)
 		})
-		// Syntropy's own subscription account. Distinct from a tenant BYOK webhook.
-		r.Post("/webhooks/platform/paystack", billingH.Webhook)
-		// Specific webhook paths before the generic {provider} matcher
+		// Specific webhook paths before the generic {provider} matcher.
+		// The owner checkout webhook stays unmounted unless SYNTROPY_PLATFORM_BILLING=1.
+		if cfg.PlatformBilling {
+			r.Post("/webhooks/platform/paystack", billingH.Webhook)
+		}
 		r.Post("/webhooks/paystack/{pathToken}", whH.Paystack)
 		r.Post("/webhooks/telegram/{pathToken}", whH.Telegram)
 		r.Post("/webhooks/{provider}/{pathToken}", whH.Provider)
@@ -437,10 +457,14 @@ func main() {
 		r.Get("/edge/telemetry/{token}", fleetH.EdgeTelemetry)
 		r.Post("/edge/telemetry/{token}", fleetH.EdgeTelemetry)
 		// Enrollment (EN-14): seed script exchanges a single-use token for its
-		// per-router config. Rate-limited per source; every rejection is generic.
+		// per-router config. 30/minute per source IP here. 30/hour per org is
+		// applied in EnrollEdge after the token resolves an organization.
+		// Both limiters are process-local. A second API replica would need a
+		// shared store; do not add one on this single-process VPS.
 		enrollRL := ratelimit.New(30, time.Minute)
 		r.Post("/edge/enroll", func(w http.ResponseWriter, req *http.Request) {
 			if !enrollRL.Allow("enroll:" + req.RemoteAddr) {
+				metrics.NoteRateLimitDenied("edge/enroll", "ip")
 				httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
 				return
 			}
@@ -475,12 +499,16 @@ func main() {
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Authenticate(tokenSvc))
+			// Agent tokens have plat=false. A plat member token is rejected.
+			r.Use(middleware.ForbidPlat())
 			r.Post("/agents/{agentId}/vouchers/batches", agentH.IssueVouchers)
 		})
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Authenticate(tokenSvc))
 			r.Use(middleware.RequireTyp("member"))
+			// Tenant routes reject plat. Platform routes are a separate group.
+			r.Use(middleware.ForbidPlat())
 
 			r.Get("/auth/memberships", orgH.ListMemberships)
 			r.Post("/auth/switch-org", orgH.SwitchOrg)
@@ -516,12 +544,14 @@ func main() {
 			r.Get("/routers/{routerId}", fleetH.GetRouter)
 			r.Patch("/routers/{routerId}", fleetH.PatchRouter)
 			r.Delete("/routers/{routerId}", fleetH.DeleteRouter)
+			r.Post("/routers/{routerId}/admin-credentials/reveal", fleetH.RevealRouterAdmin)
 			r.Post("/routers/{routerId}/bootstrap", fleetH.Bootstrap)
 			r.Get("/routers/{routerId}/hardening-rsc", fleetH.HardeningPackScript)
 			// EN-18: onboarding artifact metadata (kind/generation/superseded).
 			r.Get("/routers/{routerId}/bootstrap-artifacts", fleetH.ListBootstrapArtifacts)
 			r.Post("/routers/{routerId}/hardening-rsc", fleetH.HardeningPackScript)
 			r.Get("/routers/{routerId}/devices", fleetH.ListDevices)
+			r.Get("/routers/{routerId}/online-devices", fleetH.ListOnlineDevices)
 			r.Post("/routers/{routerId}/devices", fleetH.RegisterDevice)
 			r.Get("/routers/{routerId}/access-points", fleetH.ListAccessPoints)
 			r.Post("/routers/{routerId}/access-points", fleetH.AddAccessPoint)
@@ -598,33 +628,40 @@ func main() {
 			r.Post("/finance/expense-payments", financeH.PayExpense)
 			r.Post("/finance/period-closes", financeH.ClosePeriod)
 
-			// Platform-only surfaces (users.is_platform_admin via the plat
-			// claim): mint/list/void tenant activation codes, org directory, etc.
-			r.Group(func(r chi.Router) {
-				r.Use(middleware.RequirePlatformAdmin())
-				r.Post("/activation/codes", activationH.Mint)
-				r.Get("/activation/codes", activationH.List)
-				r.Post("/activation/codes/{codeId}/void", activationH.Void)
+			// Tenant billing for the JWT org. Not inside RequirePlatformAdmin:
+			// that middleware is the operator console and would set the platform GUC.
+			if cfg.PlatformBilling {
+				platformbilling.MountMember(r, platformBillH)
+			}
+		})
 
-				r.Get("/platform/analytics/revenue", platformAdminH.GetRevenueAnalytics)
-				r.Get("/platform/plans", platformAdminH.ListPlans)
-				r.Post("/platform/plans", platformAdminH.CreatePlan)
-				r.Patch("/platform/plans/{planId}", platformAdminH.UpdatePlan)
-				r.Delete("/platform/plans/{planId}", platformAdminH.DeletePlan)
-				r.Get("/platform/orgs/{orgId}/subscription", platformAdminH.GetOrgSubscription)
+		// Platform routes still accept plat. Not mounted with ForbidPlat.
+		// The platform GUC is set only when the path is /v1/platform/*.
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Authenticate(tokenSvc))
+			r.Use(middleware.RequireTyp("member"))
+			r.Use(middleware.RequirePlatformAdmin())
+			r.Post("/activation/codes", activationH.Mint)
+			r.Get("/activation/codes", activationH.List)
+			r.Post("/activation/codes/{codeId}/void", activationH.Void)
 
-				r.Get("/platform/orgs", platformAdminH.ListOrgs)
-				r.Get("/platform/orgs/{orgId}", platformAdminH.GetOrg)
-				r.Post("/platform/orgs/{orgId}/suspend", platformAdminH.Suspend)
-				r.Post("/platform/orgs/{orgId}/restore", platformAdminH.Restore)
-				r.Post("/platform/orgs/{orgId}/delete", platformAdminH.Delete)
-				r.Post("/platform/orgs/{orgId}/support-session", platformAdminH.StartSupport)
-				r.Post("/platform/orgs/{orgId}/support-session/end", platformAdminH.EndSupport)
-				r.Post("/platform/orgs/{orgId}/export", platformAdminH.Export)
-				r.Get("/platform/orgs/{orgId}/exports/{exportId}", platformAdminH.DownloadExport)
-				r.Post("/platform/admins", platformAdminH.GrantAdmin)
-				r.Post("/platform/admins/{userId}/revoke", platformAdminH.RevokeAdmin)
-			})
+			r.Get("/platform/analytics/revenue", platformAdminH.GetRevenueAnalytics)
+			r.Get("/platform/plans", platformAdminH.ListPlans)
+			r.Post("/platform/plans", platformAdminH.CreatePlan)
+			r.Patch("/platform/plans/{planId}", platformAdminH.UpdatePlan)
+			r.Delete("/platform/plans/{planId}", platformAdminH.DeletePlan)
+			r.Get("/platform/orgs", platformAdminH.ListOrgs)
+			r.Get("/platform/orgs/{orgId}", platformAdminH.GetOrg)
+			r.Get("/platform/orgs/{orgId}/subscription", platformAdminH.GetSubscription)
+			r.Post("/platform/orgs/{orgId}/suspend", platformAdminH.Suspend)
+			r.Post("/platform/orgs/{orgId}/restore", platformAdminH.Restore)
+			r.Post("/platform/orgs/{orgId}/delete", platformAdminH.Delete)
+			r.Post("/platform/orgs/{orgId}/support-session", platformAdminH.StartSupport)
+			r.Post("/platform/orgs/{orgId}/support-session/end", platformAdminH.EndSupport)
+			r.Post("/platform/orgs/{orgId}/export", platformAdminH.Export)
+			r.Get("/platform/orgs/{orgId}/exports/{exportId}", platformAdminH.DownloadExport)
+			r.Post("/platform/admins", platformAdminH.GrantAdmin)
+			r.Post("/platform/admins/{userId}/revoke", platformAdminH.RevokeAdmin)
 		})
 	})
 
@@ -657,6 +694,41 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
 	slog.Info("shutdown complete")
+}
+
+// apiCORS is credentialed. Origins stay an explicit list, and so do headers.
+// A wildcard header list is illegal with AllowCredentials.
+func apiCORS(origins []string) cors.Options {
+	return cors.Options{
+		AllowedOrigins: ensureAdminOrigin(origins),
+		AllowedMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowedHeaders: []string{
+			"Authorization",
+			"Content-Type",
+			"Accept",
+			"X-Syntropy-Client",
+			"X-Request-Id",
+			"Idempotency-Key",
+			"X-Customer-CSRF",
+			"X-Handoff-Token",
+			"X-Onboarding-Token",
+			"X-Proof-Code",
+		},
+		ExposedHeaders:   []string{"X-Request-Id"},
+		AllowCredentials: true,
+		MaxAge:           300,
+	}
+}
+
+func ensureAdminOrigin(origins []string) []string {
+	for _, o := range origins {
+		if o == auth.AdminOrigin {
+			return origins
+		}
+	}
+	out := make([]string, 0, len(origins)+1)
+	out = append(out, origins...)
+	return append(out, auth.AdminOrigin)
 }
 
 func firstNonEmpty(vals ...string) string {

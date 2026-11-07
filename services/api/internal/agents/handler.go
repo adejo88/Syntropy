@@ -59,7 +59,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	if agentPINLimit.Locked("pin:" + req.Phone) {
 		h.svc.recordAudit(r.Context(), auditlog.Event{
-			OrgID:    org,
 			Action:   "auth.agent_login",
 			Outcome:  auditlog.OutcomeDenied,
 			Reason:   "AGENT_PIN_LOCKED",
@@ -73,7 +72,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrAuth) {
 			agentPINLimit.Record("pin:" + req.Phone)
 			h.svc.recordAudit(r.Context(), auditlog.Event{
-				OrgID:    org,
 				Action:   "auth.agent_login",
 				Outcome:  auditlog.OutcomeFailure,
 				Reason:   "AGENT_INVALID_PIN",
@@ -85,7 +83,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrInvalidInput) {
 			// Ambiguous phone across orgs with no org_id in the request.
 			h.svc.recordAudit(r.Context(), auditlog.Event{
-				OrgID:    org,
 				Action:   "auth.agent_login",
 				Outcome:  auditlog.OutcomeFailure,
 				Reason:   "AGENT_LOGIN_AMBIGUOUS_ORG",
@@ -96,7 +93,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orgID := agent.OrgID
-	h.svc.recordAudit(r.Context(), auditlog.Event{
+	h.svc.recordAudit(auth.WithResolvedOrg(r.Context(), orgID), auditlog.Event{
 		OrgID:        &orgID,
 		ActorAgentID: &agent.ID,
 		ActorType:    auditlog.ActorAgent,
@@ -114,11 +111,16 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// List GET /v1/agents
+// List GET /v1/agents. Wallet balances are owner/admin only. An agent's own
+// login response still includes that agent's balance.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
 		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	if !auth.CanWriteOrg(c.Role) {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
 		return
 	}
 	items, err := h.svc.ListAgents(r.Context(), c.OrgID)
@@ -240,7 +242,7 @@ func (h *Handler) IssueVouchers(w http.ResponseWriter, r *http.Request) {
 	format, _ := ParseCodeFormat(req.Format)
 	batchID, codes, err := h.svc.IssueBatch(r.Context(), c.OrgID, agentID, pkgID, req.Quantity, req.UnitPriceKobo, by, req.IdempotencyKey, format)
 	if err != nil {
-		if platformbilling.WriteHTTP(w, err, false) {
+		if platformbilling.WriteHTTP(w, err) {
 			return
 		}
 		if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrPackageNotFound) || errors.Is(err, ErrPackageInactive) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInsufficientFunds) {
@@ -294,7 +296,7 @@ func (h *Handler) IssueOrgVouchers(w http.ResponseWriter, r *http.Request) {
 	format, _ := ParseCodeFormat(req.Format)
 	batchID, codes, err := h.svc.IssueOrgBatch(r.Context(), c.OrgID, pkgID, req.Quantity, req.UnitPriceKobo, &by, req.IdempotencyKey, format)
 	if err != nil {
-		if platformbilling.WriteHTTP(w, err, false) {
+		if platformbilling.WriteHTTP(w, err) {
 			return
 		}
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPackageNotFound) || errors.Is(err, ErrPackageInactive) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) {
@@ -478,7 +480,12 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 		if customeraccounts.WritePublicError(w, err) {
 			return
 		}
+		if platformbilling.WriteHTTP(w, err) {
+			return
+		}
 		switch {
+		case errors.Is(err, ErrRateLimited):
+			httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
 		case errors.Is(err, ErrNotFound):
 			redeemFailed(r, codeKey)
 			httpx.WriteError(w, http.StatusNotFound, "VOUCHER_NOT_FOUND", "Invalid code")
@@ -547,7 +554,7 @@ func itoa(n int64) string {
 }
 
 func writeAgentErr(w http.ResponseWriter, err error) {
-	if platformbilling.WriteHTTP(w, err, false) {
+	if platformbilling.WriteHTTP(w, err) {
 		return
 	}
 	switch {

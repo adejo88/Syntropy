@@ -17,13 +17,13 @@ import (
 type Handler struct{ svc *Service }
 
 func NewHandler(s *Service) *Handler { return &Handler{svc: s} }
-func principal(w http.ResponseWriter, r *http.Request, write bool) (*auth.Claims, bool) {
+func principal(w http.ResponseWriter, r *http.Request) (*auth.Claims, bool) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok || c.Typ != "member" {
 		httpx.WriteError(w, 401, "AUTH_UNAUTHORIZED", "Member authentication required")
 		return nil, false
 	}
-	if write && !auth.CanWriteOrg(c.Role) {
+	if !auth.CanWriteOrg(c.Role) {
 		httpx.WriteError(w, 403, "AUTH_FORBIDDEN", "Owner or admin approval required")
 		return nil, false
 	}
@@ -58,7 +58,7 @@ func period(w http.ResponseWriter, r *http.Request) (Period, bool) {
 	return p, true
 }
 func (h *Handler) Summary(w http.ResponseWriter, r *http.Request) {
-	c, ok := principal(w, r, false)
+	c, ok := principal(w, r)
 	if !ok {
 		return
 	}
@@ -75,7 +75,7 @@ func (h *Handler) Summary(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, 200, rep)
 }
 func (h *Handler) Journal(w http.ResponseWriter, r *http.Request) {
-	c, ok := principal(w, r, false)
+	c, ok := principal(w, r)
 	if !ok {
 		return
 	}
@@ -94,7 +94,7 @@ func (h *Handler) Journal(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, 200, rep)
 }
 func (h *Handler) Exceptions(w http.ResponseWriter, r *http.Request) {
-	c, ok := principal(w, r, false)
+	c, ok := principal(w, r)
 	if !ok {
 		return
 	}
@@ -110,7 +110,7 @@ func (h *Handler) Exceptions(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, 200, map[string]any{"items": rows, "truncated": truncated, "generated_at": time.Now().UTC()})
 }
 func (h *Handler) Receipts(w http.ResponseWriter, r *http.Request) {
-	c, ok := principal(w, r, false)
+	c, ok := principal(w, r)
 	if !ok {
 		return
 	}
@@ -126,7 +126,7 @@ func (h *Handler) Receipts(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, 200, map[string]any{"items": rows, "limit": 500})
 }
 func (h *Handler) Settlements(w http.ResponseWriter, r *http.Request) {
-	c, ok := principal(w, r, false)
+	c, ok := principal(w, r)
 	if !ok {
 		return
 	}
@@ -142,7 +142,7 @@ func (h *Handler) Settlements(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, 200, map[string]any{"items": rows, "limit": 500})
 }
 func (h *Handler) RecordSettlement(w http.ResponseWriter, r *http.Request) {
-	c, ok := principal(w, r, true)
+	c, ok := principal(w, r)
 	if !ok {
 		return
 	}
@@ -159,7 +159,7 @@ func (h *Handler) RecordSettlement(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, 201, map[string]any{"id": id})
 }
 func (h *Handler) MatchBank(w http.ResponseWriter, r *http.Request) {
-	c, ok := principal(w, r, true)
+	c, ok := principal(w, r)
 	if !ok {
 		return
 	}
@@ -176,7 +176,7 @@ func (h *Handler) MatchBank(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, 201, map[string]any{"id": id})
 }
 func (h *Handler) ClosePeriod(w http.ResponseWriter, r *http.Request) {
-	c, ok := principal(w, r, true)
+	c, ok := principal(w, r)
 	if !ok {
 		return
 	}
@@ -203,7 +203,7 @@ func csvCell(s string) string {
 	return s
 }
 func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
-	c, ok := principal(w, r, false)
+	c, ok := principal(w, r)
 	if !ok {
 		return
 	}
@@ -237,7 +237,7 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) PayExpense(w http.ResponseWriter, r *http.Request) {
-	c, ok := principal(w, r, true)
+	c, ok := principal(w, r)
 	if !ok {
 		return
 	}

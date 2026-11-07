@@ -24,6 +24,9 @@ RUN apt-get update \
 
 COPY raddb/clients.conf /etc/raddb/clients.conf
 COPY raddb/mods-available/sql /etc/raddb/mods-available/sql
+COPY raddb/mods-available/site_authz_would_reject /etc/raddb/mods-available/site_authz_would_reject
+COPY raddb/policy.d/syntropy-site-authz /etc/raddb/policy.d/syntropy-site-authz
+COPY raddb/sites-available/dynamic_clients /etc/raddb/sites-available/dynamic_clients
 COPY docker-entrypoint.sh /usr/local/bin/syntropy-radius-entrypoint.sh
 COPY patch-sql-queries.sh /usr/local/bin/patch-sql-queries.sh
 COPY aaa-grant-probe.sh /usr/local/bin/aaa-grant-probe.sh
@@ -35,8 +38,11 @@ RUN chmod 0755 \
 		/usr/local/bin/aaa-grant-probe.sh \
 		/usr/local/bin/syntropy-radius-healthcheck.sh \
 	&& ln -sfr /etc/raddb/mods-available/sql /etc/raddb/mods-enabled/sql \
+	&& ln -sfr /etc/raddb/mods-available/site_authz_would_reject /etc/raddb/mods-enabled/site_authz_would_reject \
 	&& ln -sfr /etc/raddb/mods-available/expiration /etc/raddb/mods-enabled/expiration \
 	&& ln -sfr /etc/raddb/mods-available/session /etc/raddb/mods-enabled/session \
+	&& ln -sfr /etc/raddb/sites-available/dynamic_clients /etc/raddb/sites-enabled/dynamic_clients \
+	&& test -s /etc/raddb/sites-enabled/dynamic_clients \
 	&& rm -f /etc/raddb/sites-enabled/inner-tunnel \
 	&& chown -R freerad:freerad /etc/freeradius
 

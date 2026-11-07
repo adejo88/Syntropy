@@ -1,8 +1,11 @@
 package fleet
 
 import (
+	"time"
+
 	"encoding/json"
 	"errors"
+	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 	"io"
 	"log/slog"
 	"net/http"
@@ -153,6 +156,11 @@ func (h *Handler) EdgeEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := h.svc.EnrollEdge(r.Context(), in)
+	if errors.Is(err, ErrBootstrapFrozen) {
+		// Do not build enrollResponseData. The token stays unconsumed.
+		httpx.WriteError(w, http.StatusConflict, "BOOTSTRAP_FROZEN", "Bootstrap is frozen for this router")
+		return
+	}
 	if err != nil {
 		// Include the machine-readable reason so the seed script and operator
 		// can see exactly which check failed.
@@ -231,8 +239,8 @@ func (h *Handler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
 		return
 	}
-	// Default RadiusOverWG=false (KD-HLD-14 hybrid AAA). Opt in via ?radius_over_wg=1 or body.
-	opts := BootstrapOptions{Mode: BootstrapModeFull, RadiusOverWG: false}
+	// RadiusOverWG defaults true in the render when the router has a tunnel address.
+	opts := BootstrapOptions{Mode: BootstrapModeFull}
 	// Query overrides
 	if m := r.URL.Query().Get("mode"); m != "" {
 		opts.Mode = BootstrapMode(m)
@@ -718,6 +726,26 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"devices": out})
 }
 
+// ListOnlineDevices handles GET /v1/routers/{routerId}/online-devices.
+func (h *Handler) ListOnlineDevices(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	out, err := h.svc.ListOnlineDevices(r.Context(), c.OrgID, id)
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"devices": out})
+}
+
 // ListAccessPoints handles GET /v1/routers/{routerId}/access-points.
 func (h *Handler) ListAccessPoints(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
@@ -1101,10 +1129,12 @@ func (h *Handler) GetPublicSiteMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeFleetErr(w http.ResponseWriter, err error) {
-	if platformbilling.WriteHTTP(w, err, false) {
+	if platformbilling.WriteHTTP(w, err) {
 		return
 	}
 	switch {
+	case errors.Is(err, ErrBootstrapFrozen):
+		httpx.WriteError(w, http.StatusConflict, "BOOTSTRAP_FROZEN", "Bootstrap is frozen for this router")
 	case errors.Is(err, ErrForbidden):
 		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
 	case errors.Is(err, ErrNotFound):
@@ -1142,4 +1172,37 @@ func (h *Handler) ListBootstrapArtifacts(w http.ResponseWriter, r *http.Request)
 		arts = []BootstrapArtifactRow{}
 	}
 	httpx.WriteJSON(w, http.StatusOK, arts)
+}
+
+var revealAdminRL = ratelimit.New(5, 10*time.Minute)
+
+// RevealRouterAdmin handles POST /v1/routers/{routerId}/admin-credentials/reveal.
+// Owner-only, org-scoped (404 cross-org), audited, rate-limited per user.
+func (h *Handler) RevealRouterAdmin(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	if !revealAdminRL.Allow("router-admin:" + c.UserID.String()) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+		return
+	}
+	u, p, err := h.svc.RevealRouterAdminCredential(r.Context(), c.OrgID, id, c.UserID, c.Role)
+	if errors.Is(err, ErrRouterAdminUnavailable) {
+		httpx.WriteError(w, http.StatusConflict, "ROUTER_ADMIN_UNAVAILABLE", "No router admin credential is stored yet; bootstrap the router first")
+		return
+	}
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"username": u, "password": p})
 }

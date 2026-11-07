@@ -7,56 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 )
-
-// PlanRequest creates a recurring plan on Syntropy's Paystack account.
-type PlanRequest struct {
-	Name     string
-	Interval string
-	Amount   int64
-}
-
-// CreatePlan returns the Paystack plan code.
-func (c *Client) CreatePlan(ctx context.Context, secretKey string, req PlanRequest) (string, error) {
-	if c.mock {
-		name := strings.ToLower(strings.TrimSpace(req.Name))
-		name = strings.Map(func(r rune) rune {
-			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-				return r
-			}
-			return -1
-		}, name)
-		if name == "" {
-			name = "plan"
-		}
-		return "PLN_mock_" + name, nil
-	}
-	if secretKey == "" {
-		return "", fmt.Errorf("paystack secret key is required")
-	}
-	if req.Amount <= 0 || req.Name == "" {
-		return "", fmt.Errorf("paystack plan: name and amount required")
-	}
-	interval := req.Interval
-	if interval == "" {
-		interval = "monthly"
-	}
-	body, _ := json.Marshal(map[string]any{
-		"name":     req.Name,
-		"interval": interval,
-		"amount":   req.Amount,
-		"currency": "NGN",
-	})
-	code, err := c.postData(ctx, secretKey, "/plan", body)
-	if err != nil {
-		return "", err
-	}
-	if code == "" {
-		return "", fmt.Errorf("paystack plan: plan_code missing")
-	}
-	return code, nil
-}
 
 // DisableSubscription stops the next renewal. Paystack sends not_renew now
 // and subscription.disable when the current period ends.

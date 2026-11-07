@@ -27,7 +27,7 @@ func TestCheckoutRejectsNonOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(New(nil, paystack.NewClient(true), Config{Open: true, Secret: "sk_test"}))
+	h := NewOwnerHandler(NewOwner(nil, paystack.NewClient(true), OwnerConfig{Open: true, Secret: "sk_test"}))
 	r := chi.NewRouter()
 	r.Use(middleware.Authenticate(tokens))
 	r.Post("/v1/orgs/me/billing/checkout", h.Checkout)
@@ -53,7 +53,7 @@ func TestCheckoutRejectsNonOwner(t *testing.T) {
 }
 
 func TestWebhookRejectsBadSignature(t *testing.T) {
-	h := NewHandler(New(nil, paystack.NewClient(true), Config{Open: true, Secret: "sk_test_platform"}))
+	h := NewOwnerHandler(NewOwner(nil, paystack.NewClient(true), OwnerConfig{Open: true, Secret: "sk_test_platform"}))
 	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/platform/paystack", strings.NewReader(`{"event":"charge.success","data":{}}`))
 	req.Header.Set("x-paystack-signature", "nope")
 	rec := httptest.NewRecorder()

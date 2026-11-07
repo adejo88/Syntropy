@@ -35,6 +35,7 @@ var (
 	ErrInvalidInput   = errors.New("platformadmin: invalid input")
 	ErrDuplicateCode  = errors.New("platformadmin: plan code already exists")
 	ErrPlanInUse      = errors.New("platformadmin: plan in use by subscriptions")
+	ErrNoSubscription = errors.New("platformadmin: no subscription")
 )
 
 // Org is a comprehensive platform directory row.

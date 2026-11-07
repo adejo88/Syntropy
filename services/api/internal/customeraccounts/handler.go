@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/customeraccess"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 )
@@ -80,7 +81,8 @@ func (h *Handler) Optional(next http.Handler) http.Handler {
 			httpx.WriteError(w, 403, "CUSTOMER_CSRF", "Refresh this page before trying again")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(customeraccess.WithPrincipal(r.Context(), p)))
+		ctx := auth.WithResolvedOrg(r.Context(), p.OrgID)
+		next.ServeHTTP(w, r.WithContext(customeraccess.WithPrincipal(ctx, p)))
 	})
 }
 func (h *Handler) Routes(r chi.Router) {
@@ -125,7 +127,7 @@ func (h *Handler) required(next http.Handler) http.Handler {
 			writeError(w, customeraccess.ErrDenied)
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(auth.WithResolvedOrg(r.Context(), org)))
 	})
 }
 func (h *Handler) authContext(w http.ResponseWriter, r *http.Request) {
@@ -135,6 +137,7 @@ func (h *Handler) authContext(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	r = r.WithContext(auth.WithResolvedOrg(r.Context(), org))
 	register, buy, err := h.svc.settings(r.Context(), org)
 	if err != nil {
 		writeError(w, err)
@@ -186,9 +189,10 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	ctx := auth.WithResolvedOrg(r.Context(), org)
 	// Forwarding headers are considered only behind an explicit proxy allowlist.
 	ip := h.clientIP(r)
-	raw, _, err := h.svc.authenticate(r.Context(), org, in.Phone, in.Password, r.UserAgent(), ip, strings.HasSuffix(r.URL.Path, "/register"))
+	raw, _, err := h.svc.authenticate(ctx, org, in.Phone, in.Password, r.UserAgent(), ip, strings.HasSuffix(r.URL.Path, "/register"))
 	if err != nil {
 		writeError(w, err)
 		return

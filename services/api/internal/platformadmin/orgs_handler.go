@@ -255,6 +255,8 @@ func writeOrgErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusNotFound, "EXPORT_NOT_FOUND", "Export not found")
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "ORG_NOT_FOUND", "Organization not found")
+	case errors.Is(err, ErrNoSubscription):
+		httpx.WriteError(w, http.StatusNotFound, "SUBSCRIPTION_NOT_FOUND", "Subscription not found")
 	case errors.Is(err, ErrNameMismatch):
 		httpx.WriteError(w, http.StatusConflict, "ORG_NAME_MISMATCH", "Organization name does not match")
 	case errors.Is(err, ErrLiveOrg):
@@ -276,7 +278,7 @@ func writeOrgErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrPlanInUse):
 		httpx.WriteError(w, http.StatusConflict, "PLAN_IN_USE", "Plan has subscribers and cannot be deleted. Archive it instead.")
 	case errors.Is(err, ErrInvalidInput):
-		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "Invalid plan input. Check code, amount, and quotas.")
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "Invalid platform request")
 	case errors.Is(err, ErrForbidden):
 		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Platform admin required")
 	default:

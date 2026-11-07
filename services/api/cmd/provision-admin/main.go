@@ -30,6 +30,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/orgs"
 	"github.com/salanium/syntropy/services/api/internal/platform/config"
 	"github.com/salanium/syntropy/services/api/internal/platform/db"
+	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
 
 func main() {
@@ -109,7 +110,8 @@ func run(email, orgName, owner, phone, site, country, currency string) error {
 		return fmt.Errorf("create organization: %w", err)
 	}
 
-	job, err := svc.GetJob(ctx, res.JobID)
+	// The job row is org-scoped under RLS; read it in the new org's context.
+	job, err := svc.GetJob(middleware.WithResolvedOrg(ctx, res.OrgID), res.JobID)
 	if err != nil {
 		return fmt.Errorf("tenant created but status unreadable: %w", err)
 	}

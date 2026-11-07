@@ -39,9 +39,9 @@ type Querier interface {
 func Check(ctx context.Context, db Querier, kind string, id uuid.UUID) error {
 	var org uuid.UUID
 	var owner *uuid.UUID
-	q := `SELECT org_id,customer_account_id FROM entitlements WHERE id=$1`
+	q := `SELECT org_id, customer_account_id FROM syntropy_entitlement_org($1)`
 	if kind == "intent" {
-		q = `SELECT org_id,customer_account_id FROM payment_intents WHERE id=$1`
+		q = `SELECT org_id, customer_account_id FROM syntropy_payment_intent_org($1)`
 	}
 	if err := db.QueryRow(ctx, q, id).Scan(&org, &owner); err != nil {
 		return ErrDenied

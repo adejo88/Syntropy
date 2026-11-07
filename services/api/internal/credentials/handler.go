@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
@@ -53,9 +54,8 @@ func (h *Handler) PutPaystack(w http.ResponseWriter, r *http.Request) {
 
 // GetPaystack handles GET /v1/orgs/me/paystack (masked).
 func (h *Handler) GetPaystack(w http.ResponseWriter, r *http.Request) {
-	c, ok := middleware.Principal(r.Context())
+	c, ok := credentialReader(w, r)
 	if !ok {
-		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
 		return
 	}
 	out, err := h.svc.GetPaystack(r.Context(), c.OrgID)
@@ -111,9 +111,8 @@ func (h *Handler) PutComms(w http.ResponseWriter, r *http.Request) {
 
 // ListPaymentProviders GET /v1/orgs/me/payment-providers
 func (h *Handler) ListPaymentProviders(w http.ResponseWriter, r *http.Request) {
-	c, ok := middleware.Principal(r.Context())
+	c, ok := credentialReader(w, r)
 	if !ok {
-		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
 		return
 	}
 	items, err := h.svc.ListProviders(r.Context(), c.OrgID)
@@ -219,9 +218,8 @@ func (h *Handler) PatchPaymentProvider(w http.ResponseWriter, r *http.Request) {
 
 // GetComms handles GET /v1/orgs/me/comms.
 func (h *Handler) GetComms(w http.ResponseWriter, r *http.Request) {
-	c, ok := middleware.Principal(r.Context())
+	c, ok := credentialReader(w, r)
 	if !ok {
-		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
 		return
 	}
 	out, err := h.svc.GetComms(r.Context(), c.OrgID)
@@ -234,4 +232,17 @@ func (h *Handler) GetComms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func credentialReader(w http.ResponseWriter, r *http.Request) (*auth.Claims, bool) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return nil, false
+	}
+	if !auth.CanManageCredentials(c.Role) {
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
+		return nil, false
+	}
+	return c, true
 }

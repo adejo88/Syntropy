@@ -61,6 +61,55 @@ func TestRegisterIdempotentAndViewerAllowed(t *testing.T) {
 	}
 }
 
+func TestCashierRegistersAndDeletesOwnDevice(t *testing.T) {
+	id := uuid.New()
+	user := uuid.New()
+	store := &memStore{device: Device{ID: id}}
+	h := NewHandler(store)
+	req := httptest.NewRequest(http.MethodPost, "/v1/me/devices", strings.NewReader(`{"platform":"ios","push_token":"tok","app_version":"1.0.0"}`))
+	req = req.WithContext(middleware.WithPrincipal(req.Context(), &auth.Claims{
+		UserID: user, OrgID: uuid.New(), Role: auth.RoleCashier,
+	}))
+	rec := httptest.NewRecorder()
+	h.Register(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register %d %s", rec.Code, rec.Body.String())
+	}
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", id.String())
+	del := httptest.NewRequest(http.MethodDelete, "/v1/me/devices/"+id.String(), nil)
+	del = del.WithContext(context.WithValue(middleware.WithPrincipal(del.Context(), &auth.Claims{
+		UserID: user, OrgID: uuid.New(), Role: auth.RoleCashier,
+	}), chi.RouteCtxKey, rctx))
+	rec = httptest.NewRecorder()
+	h.Delete(rec, del)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete %d", rec.Code)
+	}
+}
+
+func TestPushRejectsUnknownRole(t *testing.T) {
+	h := NewHandler(&memStore{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/me/devices", strings.NewReader(`{"platform":"ios","push_token":"tok","app_version":"1.0.0"}`))
+	req = req.WithContext(middleware.WithPrincipal(req.Context(), &auth.Claims{
+		UserID: uuid.New(), OrgID: uuid.New(), Role: "agent",
+	}))
+	rec := httptest.NewRecorder()
+	h.Register(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("register %d", rec.Code)
+	}
+	del := httptest.NewRequest(http.MethodDelete, "/v1/me/devices/"+uuid.NewString(), nil)
+	del = del.WithContext(middleware.WithPrincipal(del.Context(), &auth.Claims{
+		UserID: uuid.New(), OrgID: uuid.New(), Role: "agent",
+	}))
+	rec = httptest.NewRecorder()
+	h.Delete(rec, del)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("delete %d", rec.Code)
+	}
+}
+
 func TestDeleteOtherMemberIsNotFound(t *testing.T) {
 	id := uuid.New()
 	store := &memStore{device: Device{ID: id}}

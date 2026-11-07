@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/platformbilling"
 )
 
 var (
@@ -45,10 +46,19 @@ type Package struct {
 }
 
 // Service manages packages.
-type Service struct{ pool *pgxpool.Pool }
+type Service struct {
+	pool            *pgxpool.Pool
+	platformBilling bool
+}
 
 // NewService constructs packages Service.
 func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
+
+// WithPlatformBilling turns on the sell gate. Off by default.
+func (s *Service) WithPlatformBilling(on bool) *Service {
+	s.platformBilling = on
+	return s
+}
 
 // WriteInput for create/patch.
 type WriteInput struct {
@@ -113,6 +123,11 @@ func ValidateWrite(in WriteInput) error {
 func (s *Service) Create(ctx context.Context, orgID uuid.UUID, role auth.Role, in WriteInput) (Package, error) {
 	if !auth.CanWriteOrg(role) {
 		return Package{}, ErrForbidden
+	}
+	if s.platformBilling {
+		if err := platformbilling.Allow(ctx, s.pool, orgID, platformbilling.ActSell); err != nil {
+			return Package{}, err
+		}
 	}
 	if in.ServiceType == "" {
 		in.ServiceType = "hotspot"
@@ -294,9 +309,27 @@ func (s *Service) SoftDelete(ctx context.Context, orgID, id uuid.UUID, role auth
 	return nil
 }
 
-// ListActiveForOrg portal helper.
-func (s *Service) ListActiveForOrg(ctx context.Context, orgID uuid.UUID) ([]Package, error) {
-	return s.List(ctx, orgID, true, "")
+// ListActiveForOrg returns active packages a guest on siteID can buy.
+// site_id NULL is every site of the org. Another site's package is omitted.
+func (s *Service) ListActiveForOrg(ctx context.Context, orgID, siteID uuid.UUID) ([]Package, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+packageSelectCols+` FROM packages
+		WHERE org_id = $1 AND active = true AND (site_id IS NULL OR site_id = $2)
+		ORDER BY price_kobo
+	`, orgID, siteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Package
+	for rows.Next() {
+		p, err := scanPackage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 func itoa(n int) string {
