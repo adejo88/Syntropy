@@ -45,6 +45,8 @@ func writeUserOutcome(w http.ResponseWriter, outcome string) bool {
 		httpx.WriteError(w, http.StatusConflict, "LAST_SUPERADMIN", "The last superadmin cannot be locked")
 	case "not_active":
 		httpx.WriteError(w, http.StatusConflict, "USER_NOT_ACTIVE", "The user is not active")
+	case "platform_admin":
+		httpx.WriteError(w, http.StatusConflict, "PLATFORM_ADMIN_TARGET", "Reset links cannot be issued for platform administrators")
 	case "not_locked":
 		httpx.WriteError(w, http.StatusConflict, "USER_NOT_LOCKED", "The user is not locked by the platform")
 	default:

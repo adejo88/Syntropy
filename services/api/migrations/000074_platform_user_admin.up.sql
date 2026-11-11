@@ -94,6 +94,9 @@ BEGIN
 END $$;
 
 -- The old password keeps working until the link is used (FR-55).
+-- A platform admin is never a target: an on-screen link for another admin's
+-- account would let one admin take over another (MFA is optional). Platform
+-- admins recover through the seed setup link or cmd/provision-admin.
 CREATE OR REPLACE FUNCTION syntropy_platform_issue_reset(
     p_actor uuid, p_user uuid, p_token_hash bytea, p_expires timestamptz,
     p_email_subject text, p_email_body text)
@@ -106,11 +109,18 @@ DECLARE
     v_email text;
     v_status text;
     v_mail uuid;
+    v_admin boolean;
 BEGIN
     PERFORM syntropy_platform_guard();
-    SELECT u.email, u.status INTO v_email, v_status FROM users u WHERE u.id = p_user FOR UPDATE;
+    SELECT u.email, u.status, u.is_platform_admin INTO v_email, v_status, v_admin FROM users u WHERE u.id = p_user FOR UPDATE;
     IF NOT FOUND THEN
         RETURN QUERY SELECT 'not_found'::text, NULL::uuid;
+        RETURN;
+    END IF;
+    IF v_admin THEN
+        PERFORM syntropy_platform_audit(NULL, p_actor, 'platform.user_password_reset_refused', 'user', p_user,
+            jsonb_build_object('reason', 'platform_admin_target'));
+        RETURN QUERY SELECT 'platform_admin'::text, NULL::uuid;
         RETURN;
     END IF;
     IF v_status <> 'active' THEN

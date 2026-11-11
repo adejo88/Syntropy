@@ -103,18 +103,35 @@ func TestPlatformUserLockResetRevoke(t *testing.T) {
 	if rec.Code != 200 || reset.Delivery != "console_link" || !strings.HasPrefix(reset.ResetURL, "https://app.example.test/set-password?t=") {
 		t.Fatalf("reset %d %s", rec.Code, rec.Body.String())
 	}
-	if _, err := authSvc.Login(ctx, "tenant@example.test", "tenant-password-1", false); err != nil {
+	oldPair, err := authSvc.Login(ctx, "tenant@example.test", "tenant-password-1", false)
+	if err != nil {
 		t.Fatalf("old password must work until reset: %v", err)
 	}
 	raw := strings.TrimPrefix(reset.ResetURL, "https://app.example.test/set-password?t=")
 	if err := CompleteSetup(ctx, app, raw, "tenant-password-2"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := authSvc.Refresh(ctx, oldPair.RefreshToken, false); err == nil {
+		t.Fatal("sessions from before the reset must end")
+	}
 	if err := CompleteSetup(ctx, app, raw, "tenant-password-3"); err == nil {
 		t.Fatal("reset link must be single use")
 	}
 	if _, err := authSvc.Login(ctx, "tenant@example.test", "tenant-password-2", false); err != nil {
 		t.Fatalf("new password: %v", err)
+	}
+	// No reset links for platform admins: one superadmin must not be able to
+	// take over another (or a support admin) through an on-screen link.
+	for _, target := range []uuid.UUID{supportID, superID} {
+		rec = postRec(router, "/v1/platform/users/"+target.String()+"/password-reset", sup, `{}`)
+		if rec.Code != 409 || !strings.Contains(rec.Body.String(), "PLATFORM_ADMIN_TARGET") || strings.Contains(rec.Body.String(), "set-password") {
+			t.Fatalf("admin reset %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	var refused int
+	_ = adminPool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE action='platform.user_password_reset_refused'`).Scan(&refused)
+	if refused != 2 {
+		t.Fatalf("refused audits %d", refused)
 	}
 	// Email mode queues and hides the link.
 	h.svc.life.EmailEnabled = true
