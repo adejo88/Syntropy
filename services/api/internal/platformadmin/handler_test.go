@@ -101,7 +101,7 @@ func TestPlanInputValidation(t *testing.T) {
 	// Create with empty code
 	_, err := s.CreatePlan(ctx, actor, CreatePlanInput{
 		Code:       "",
-		AmountKobo: 5000,
+		AmountKobo: i64(5000),
 		MaxSites:   1,
 		MaxRouters: 2,
 	})
@@ -112,7 +112,7 @@ func TestPlanInputValidation(t *testing.T) {
 	// Create with negative or zero amount
 	_, err = s.CreatePlan(ctx, actor, CreatePlanInput{
 		Code:       "starter",
-		AmountKobo: 0,
+		AmountKobo: i64(0),
 		MaxSites:   1,
 		MaxRouters: 2,
 	})
@@ -123,7 +123,7 @@ func TestPlanInputValidation(t *testing.T) {
 	// Create with zero max sites
 	_, err = s.CreatePlan(ctx, actor, CreatePlanInput{
 		Code:       "starter",
-		AmountKobo: 5000,
+		AmountKobo: i64(5000),
 		MaxSites:   0,
 		MaxRouters: 2,
 	})
@@ -134,7 +134,7 @@ func TestPlanInputValidation(t *testing.T) {
 	// Create with zero max routers
 	_, err = s.CreatePlan(ctx, actor, CreatePlanInput{
 		Code:       "starter",
-		AmountKobo: 5000,
+		AmountKobo: i64(5000),
 		MaxSites:   1,
 		MaxRouters: 0,
 	})
@@ -142,3 +142,5 @@ func TestPlanInputValidation(t *testing.T) {
 		t.Fatalf("zero routers: want ErrInvalidInput, got %v", err)
 	}
 }
+
+func i64(v int64) *int64 { return &v }

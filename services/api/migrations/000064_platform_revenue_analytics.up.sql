@@ -32,11 +32,5 @@ BEGIN
     END IF;
 END $$;
 
--- Seed default catalog tiers if none present
-INSERT INTO platform_plans (code, interval, amount_kobo, currency, max_sites, max_routers, active)
-VALUES 
-  ('starter-monthly', 'monthly', 2500000, 'NGN', 1, 2, true),
-  ('growth-monthly', 'monthly', 7500000, 'NGN', 5, 10, true),
-  ('scale-monthly', 'monthly', 18000000, 'NGN', 20, 50, true),
-  ('enterprise-monthly', 'monthly', 50000000, 'NGN', 100, 250, true)
-ON CONFLICT (code) DO NOTHING;
+-- No priced plans are seeded here: prices are a business decision made in the
+-- console (000078 seeds only the unbilled operator plan).

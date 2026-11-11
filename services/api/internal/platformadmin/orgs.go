@@ -36,6 +36,7 @@ var (
 	ErrInvalidInput   = errors.New("platformadmin: invalid input")
 	ErrDuplicateCode  = errors.New("platformadmin: plan code already exists")
 	ErrPlanInUse      = errors.New("platformadmin: plan in use by subscriptions")
+	ErrPlanProtected  = errors.New("platformadmin: operator plan cannot be deleted")
 	ErrNoSubscription = errors.New("platformadmin: no subscription")
 	ErrOrgDeleted     = errors.New("platformadmin: org deleted")
 	ErrOrgPurged      = errors.New("platformadmin: org purged")

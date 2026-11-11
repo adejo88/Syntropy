@@ -138,8 +138,15 @@ func TestPlatformSubscriptionMigration(t *testing.T) {
 	if err := p.QueryRow(ctx, `SELECT count(*) FROM platform_plans WHERE code IN ('starter-monthly','growth-monthly','scale-monthly','enterprise-monthly')`).Scan(&catalog); err != nil {
 		t.Fatal(err)
 	}
-	if catalog != 4 {
-		t.Fatalf("catalog plans: %d", catalog)
+	if catalog != 0 {
+		t.Fatalf("priced catalog plans must not be seeded: %d", catalog)
+	}
+	var operatorPlans int
+	if err := p.QueryRow(ctx, `SELECT count(*) FROM platform_plans WHERE code = 'operator' AND amount_kobo IS NULL AND max_sites = 1 AND max_routers = 2`).Scan(&operatorPlans); err != nil {
+		t.Fatal(err)
+	}
+	if operatorPlans != 1 {
+		t.Fatalf("operator plan: %d", operatorPlans)
 	}
 	var status, source string
 	if err := p.QueryRow(ctx, `SELECT status, billing_source FROM org_subscriptions WHERE org_id = $1`, orgID).Scan(&status, &source); err != nil {

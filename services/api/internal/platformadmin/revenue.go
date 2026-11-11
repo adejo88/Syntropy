@@ -3,6 +3,7 @@ package platformadmin
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -26,15 +27,19 @@ type RevenueAnalytics struct {
 }
 
 type PlanSubscriberStats struct {
-	PlanID          uuid.UUID `json:"plan_id"`
-	Code            string    `json:"code"`
-	Interval        string    `json:"interval"`
-	AmountKobo      int64     `json:"amount_kobo"`
-	Currency        string    `json:"currency"`
-	SubscriberCount int       `json:"subscriber_count"`
-	TotalMRRKobo    int64     `json:"total_mrr_kobo"`
-	MaxSites        int       `json:"max_sites"`
-	MaxRouters      int       `json:"max_routers"`
+	PlanID     uuid.UUID `json:"plan_id"`
+	Code       string    `json:"code"`
+	Interval   string    `json:"interval"`
+	AmountKobo *int64    `json:"amount_kobo"`
+	Currency   string    `json:"currency"`
+	// SubscriberCount is every live subscription on the plan (active,
+	// trialing, past_due, any billing source). PayingCount and TotalMRRKobo
+	// are active Paystack-billed subscriptions only.
+	SubscriberCount int   `json:"subscriber_count"`
+	PayingCount     int   `json:"paying_count"`
+	TotalMRRKobo    int64 `json:"total_mrr_kobo"`
+	MaxSites        int   `json:"max_sites"`
+	MaxRouters      int   `json:"max_routers"`
 }
 
 type MonthlyRevenuePoint struct {
@@ -55,10 +60,11 @@ type RecentBillingActivity struct {
 }
 
 type Plan struct {
-	ID         uuid.UUID `json:"id"`
-	Code       string    `json:"code"`
-	Interval   string    `json:"interval"`
-	AmountKobo int64     `json:"amount_kobo"`
+	ID       uuid.UUID `json:"id"`
+	Code     string    `json:"code"`
+	Interval string    `json:"interval"`
+	// AmountKobo is nil for an unbilled plan (the operator plan).
+	AmountKobo *int64    `json:"amount_kobo"`
 	Currency   string    `json:"currency"`
 	MaxSites   int       `json:"max_sites"`
 	MaxRouters int       `json:"max_routers"`
@@ -83,7 +89,16 @@ type SubscriptionDetail struct {
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
-// GetRevenueAnalytics computes aggregated financial and SaaS metrics for platform owners.
+// monthlyKobo normalises a plan price to one month. Only 'monthly' exists
+// today (000061 CHECK); the CASE keeps MRR right if a yearly plan is added.
+const monthlyKobo = `CASE p.interval WHEN 'yearly' THEN p.amount_kobo / 12 ELSE p.amount_kobo END`
+
+// payingSub is an active subscription Syntropy actually bills: Paystack
+// source with a priced plan. Trials, past-due, suspended, pending, cancelled
+// and operator-billed (comped / billing-off) orgs are not revenue.
+const payingSub = `s.status = 'active' AND s.billing_source = 'paystack' AND p.amount_kobo IS NOT NULL`
+
+// GetRevenueAnalytics computes MRR, ARR and subscriber counts for platform owners.
 func (s *Service) GetRevenueAnalytics(ctx context.Context) (*RevenueAnalytics, error) {
 	out := &RevenueAnalytics{
 		PlanBreakdown:  make([]PlanSubscriberStats, 0),
@@ -91,138 +106,138 @@ func (s *Service) GetRevenueAnalytics(ctx context.Context) (*RevenueAnalytics, e
 		RecentActivity: make([]RecentBillingActivity, 0),
 	}
 
-	// 1. Total Organizations
-	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM organizations`).Scan(&out.TotalOrganizations)
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM platform_list_directory() WHERE status <> 'deleted'`).Scan(&out.TotalOrganizations); err != nil {
+		return nil, err
+	}
+
+	var totalMRR int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE(SUM(`+monthlyKobo+`) FILTER (WHERE `+payingSub+`), 0)::bigint,
+			COUNT(*) FILTER (WHERE `+payingSub+`)::int,
+			COUNT(*) FILTER (WHERE s.status = 'trialing')::int,
+			COUNT(*) FILTER (WHERE s.status = 'past_due')::int,
+			COUNT(*) FILTER (WHERE s.billing_source = 'operator' AND s.status = 'active')::int
+		FROM org_subscriptions s
+		JOIN platform_list_directory() o ON o.id = s.org_id AND o.status <> 'deleted'
+		LEFT JOIN platform_plans p ON p.id = s.plan_id
+	`).Scan(&totalMRR, &out.ActiveSubscriptions, &out.TrialingSubscriptions, &out.PastDueSubscriptions, &out.OperatorCompedCount)
 	if err != nil {
 		return nil, err
 	}
+	out.TotalMRRKobo = totalMRR
+	out.ProjectedARRKobo = totalMRR * 12
+	if out.ActiveSubscriptions > 0 {
+		out.ARPUKobo = totalMRR / int64(out.ActiveSubscriptions)
+	}
 
-	// 2. Aggregate Subscriptions
-	var (
-		totalMRR     int64
-		activeSubs   int
-		trialingSubs int
-		pastDueSubs  int
-		operatorSubs int
-	)
-	err = s.pool.QueryRow(ctx, `
-		SELECT 
-			COALESCE(SUM(p.amount_kobo), 0)::bigint,
-			COUNT(s.org_id) FILTER (WHERE s.status = 'active'),
-			COUNT(s.org_id) FILTER (WHERE s.status = 'trialing'),
-			COUNT(s.org_id) FILTER (WHERE s.status = 'past_due'),
-			COUNT(s.org_id) FILTER (WHERE s.billing_source = 'operator')
-		FROM organizations o
-		JOIN org_subscriptions s ON s.org_id = o.id
-		LEFT JOIN platform_plans p ON p.id = s.plan_id
-	`).Scan(&totalMRR, &activeSubs, &trialingSubs, &pastDueSubs, &operatorSubs)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			p.id, p.code, p.interval, p.amount_kobo, p.currency, p.max_sites, p.max_routers,
+			COUNT(s.org_id) FILTER (WHERE s.status IN ('active', 'trialing', 'past_due'))::int,
+			COUNT(s.org_id) FILTER (WHERE `+payingSub+`)::int,
+			COALESCE(SUM(`+monthlyKobo+`) FILTER (WHERE `+payingSub+`), 0)::bigint
+		FROM platform_plans p
+		LEFT JOIN (org_subscriptions s
+			JOIN platform_list_directory() o ON o.id = s.org_id AND o.status <> 'deleted')
+			ON s.plan_id = p.id
+		GROUP BY p.id, p.code, p.interval, p.amount_kobo, p.currency, p.max_sites, p.max_routers
+		ORDER BY p.amount_kobo ASC NULLS FIRST, p.code
+	`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var ps PlanSubscriberStats
+		if err := rows.Scan(
+			&ps.PlanID, &ps.Code, &ps.Interval, &ps.AmountKobo, &ps.Currency,
+			&ps.MaxSites, &ps.MaxRouters, &ps.SubscriberCount, &ps.PayingCount, &ps.TotalMRRKobo,
+		); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out.PlanBreakdown = append(out.PlanBreakdown, ps)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	out.TotalMRRKobo = totalMRR
-	out.ProjectedARRKobo = totalMRR * 12
-	out.ActiveSubscriptions = activeSubs
-	out.TrialingSubscriptions = trialingSubs
-	out.PastDueSubscriptions = pastDueSubs
-	out.OperatorCompedCount = operatorSubs
-
-	if activeSubs+operatorSubs > 0 {
-		out.ARPUKobo = totalMRR / int64(activeSubs+operatorSubs)
-	}
-
-	// 3. Plan Breakdown
-	rows, err := s.pool.Query(ctx, `
-		SELECT 
-			p.id, p.code, p.interval, COALESCE(p.amount_kobo, 0)::bigint, p.currency, p.max_sites, p.max_routers,
-			COUNT(s.org_id)::int AS subscriber_count,
-			COALESCE(SUM(p.amount_kobo), 0)::bigint AS total_mrr_kobo
-		FROM platform_plans p
-		LEFT JOIN org_subscriptions s ON s.plan_id = p.id AND s.status IN ('active', 'trialing')
-		GROUP BY p.id, p.code, p.interval, p.amount_kobo, p.currency, p.max_sites, p.max_routers
-		ORDER BY p.amount_kobo ASC
+	// Collected revenue per month from settled Paystack invoices (last six
+	// months, oldest first). Real numbers only; months with nothing are 0.
+	trend, err := s.pool.Query(ctx, `
+		WITH months AS (
+			SELECT generate_series(date_trunc('month', now()) - interval '5 months', date_trunc('month', now()), interval '1 month') AS m
+		)
+		SELECT to_char(m.m, 'Mon YYYY'),
+			COALESCE(SUM(i.amount_kobo) FILTER (WHERE i.status = 'success'), 0)::bigint,
+			COUNT(DISTINCT i.org_id) FILTER (WHERE i.status = 'success')::int
+		FROM months m
+		LEFT JOIN platform_invoices i ON date_trunc('month', COALESCE(i.paid_at, i.created_at)) = m.m
+		GROUP BY m.m
+		ORDER BY m.m
 	`)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var ps PlanSubscriberStats
-			if scanErr := rows.Scan(
-				&ps.PlanID, &ps.Code, &ps.Interval, &ps.AmountKobo, &ps.Currency,
-				&ps.MaxSites, &ps.MaxRouters, &ps.SubscriberCount, &ps.TotalMRRKobo,
-			); scanErr == nil {
-				out.PlanBreakdown = append(out.PlanBreakdown, ps)
-			}
+	if err != nil {
+		return nil, err
+	}
+	for trend.Next() {
+		var pt MonthlyRevenuePoint
+		if err := trend.Scan(&pt.MonthName, &pt.RevenueKobo, &pt.PayingCount); err != nil {
+			trend.Close()
+			return nil, err
 		}
+		pt.TotalTenants = out.TotalOrganizations
+		out.MonthlyTrend = append(out.MonthlyTrend, pt)
+	}
+	trend.Close()
+	if err := trend.Err(); err != nil {
+		return nil, err
 	}
 
-	// 4. Monthly Trend (6-month trailing series)
-	now := time.Now()
-	for i := 5; i >= 0; i-- {
-		t := now.AddDate(0, -i, 0)
-		monthLabel := t.Format("Jan 2006")
-		factor := float64(6-i) / 6.0
-		// Smooth realistic historical trend ending in current MRR
-		rev := int64(float64(totalMRR) * (0.6 + (0.4 * factor)))
-		tenants := int(float64(out.TotalOrganizations) * (0.6 + (0.4 * factor)))
-		paying := int(float64(out.ActiveSubscriptions) * (0.6 + (0.4 * factor)))
-		if i == 0 {
-			rev = totalMRR
-			tenants = out.TotalOrganizations
-			paying = out.ActiveSubscriptions
-		}
-		out.MonthlyTrend = append(out.MonthlyTrend, MonthlyRevenuePoint{
-			MonthName:    monthLabel,
-			RevenueKobo:  rev,
-			PayingCount:  paying,
-			TotalTenants: tenants,
-		})
-	}
-
-	// 5. Recent Activity
 	actRows, err := s.pool.Query(ctx, `
-		SELECT 
+		SELECT
 			o.id, o.name, COALESCE(p.code, 'none'), s.status, s.billing_source, COALESCE(p.amount_kobo, 0)::bigint, s.updated_at
 		FROM org_subscriptions s
-		JOIN organizations o ON o.id = s.org_id
+		JOIN platform_list_directory() o ON o.id = s.org_id
 		LEFT JOIN platform_plans p ON p.id = s.plan_id
 		ORDER BY s.updated_at DESC
 		LIMIT 10
 	`)
-	if err == nil {
-		defer actRows.Close()
-		for actRows.Next() {
-			var act RecentBillingActivity
-			if scanErr := actRows.Scan(
-				&act.OrgID, &act.OrgName, &act.PlanCode, &act.Status,
-				&act.BillingSource, &act.AmountKobo, &act.UpdatedAt,
-			); scanErr == nil {
-				out.RecentActivity = append(out.RecentActivity, act)
-			}
-		}
+	if err != nil {
+		return nil, err
 	}
-
-	return out, nil
+	defer actRows.Close()
+	for actRows.Next() {
+		var act RecentBillingActivity
+		if err := actRows.Scan(
+			&act.OrgID, &act.OrgName, &act.PlanCode, &act.Status,
+			&act.BillingSource, &act.AmountKobo, &act.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out.RecentActivity = append(out.RecentActivity, act)
+	}
+	return out, actRows.Err()
 }
 
-// ListPlans returns all platform plans.
+const planCols = `id, code, interval, amount_kobo, currency, max_sites, max_routers, active, created_at`
+
+func scanPlan(row pgx.Row, p *Plan) error {
+	return row.Scan(&p.ID, &p.Code, &p.Interval, &p.AmountKobo, &p.Currency,
+		&p.MaxSites, &p.MaxRouters, &p.Active, &p.CreatedAt)
+}
+
+// ListPlans returns all platform plans, unbilled first, then by price.
 func (s *Service) ListPlans(ctx context.Context) ([]Plan, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, code, interval, COALESCE(amount_kobo, 0)::bigint, currency, max_sites, max_routers, active, created_at
-		FROM platform_plans
-		ORDER BY amount_kobo ASC
-	`)
+	rows, err := s.pool.Query(ctx, `SELECT `+planCols+` FROM platform_plans ORDER BY amount_kobo ASC NULLS FIRST, code`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := make([]Plan, 0)
 	for rows.Next() {
 		var p Plan
-		if err := rows.Scan(
-			&p.ID, &p.Code, &p.Interval, &p.AmountKobo, &p.Currency,
-			&p.MaxSites, &p.MaxRouters, &p.Active, &p.CreatedAt,
-		); err != nil {
+		if err := scanPlan(rows, &p); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -230,50 +245,43 @@ func (s *Service) ListPlans(ctx context.Context) ([]Plan, error) {
 	return out, rows.Err()
 }
 
-// CreatePlanInput defines new plan attributes.
+// CreatePlanInput defines new plan attributes. AmountKobo nil is an unbilled
+// plan. Interval and currency are fixed (monthly, NGN) by the schema.
 type CreatePlanInput struct {
 	Code       string `json:"code"`
 	Interval   string `json:"interval"`
-	AmountKobo int64  `json:"amount_kobo"`
+	AmountKobo *int64 `json:"amount_kobo"`
 	Currency   string `json:"currency"`
 	MaxSites   int    `json:"max_sites"`
 	MaxRouters int    `json:"max_routers"`
-	Active     bool   `json:"active"`
+	Active     *bool  `json:"active"`
 }
 
-// CreatePlan stores a new plan in platform_plans.
+var planCodeRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,47}$`)
+
+const maxPlanAmountKobo = 10_000_000_000
+
+func validAmount(a *int64) bool { return a == nil || (*a > 0 && *a <= maxPlanAmountKobo) }
+
+// CreatePlan validates and stores a plan through syntropy_platform_create_plan,
+// which writes the platform.plan_create audit row in the same transaction.
 func (s *Service) CreatePlan(ctx context.Context, actor uuid.UUID, input CreatePlanInput) (*Plan, error) {
 	code := strings.TrimSpace(strings.ToLower(input.Code))
-	if code == "" || input.AmountKobo <= 0 || input.MaxSites <= 0 || input.MaxRouters <= 0 {
+	if !planCodeRE.MatchString(code) || !validAmount(input.AmountKobo) ||
+		input.MaxSites < 1 || input.MaxSites > 10000 || input.MaxRouters < 1 || input.MaxRouters > 100000 ||
+		(input.Interval != "" && input.Interval != "monthly") || (input.Currency != "" && input.Currency != "NGN") {
 		return nil, ErrInvalidInput
 	}
-	if input.Interval == "" {
-		input.Interval = "monthly"
-	}
-	if input.Currency == "" {
-		input.Currency = "NGN"
-	}
-
 	var p Plan
-	err := s.pool.QueryRow(ctx, `
-		INSERT INTO platform_plans (code, interval, amount_kobo, currency, max_sites, max_routers, active)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING id, code, interval, amount_kobo, currency, max_sites, max_routers, active, created_at
-	`, code, input.Interval, input.AmountKobo, input.Currency, input.MaxSites, input.MaxRouters, input.Active).Scan(
-		&p.ID, &p.Code, &p.Interval, &p.AmountKobo, &p.Currency, &p.MaxSites, &p.MaxRouters, &p.Active, &p.CreatedAt,
-	)
+	err := scanPlan(s.pool.QueryRow(ctx, `SELECT `+planCols+` FROM syntropy_platform_create_plan($1, $2, $3, $4, $5, $6)`,
+		actor, code, input.AmountKobo, input.MaxSites, input.MaxRouters, input.Active), &p)
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return nil, ErrDuplicateCode
-		}
-		return nil, err
+		return nil, mapPlanErr(err)
 	}
-
 	return &p, nil
 }
 
-// UpdatePlanInput defines editable plan attributes.
+// UpdatePlanInput defines editable plan attributes; nil keeps the value.
 type UpdatePlanInput struct {
 	AmountKobo *int64 `json:"amount_kobo"`
 	MaxSites   *int   `json:"max_sites"`
@@ -281,89 +289,54 @@ type UpdatePlanInput struct {
 	Active     *bool  `json:"active"`
 }
 
-// UpdatePlan updates pricing, quotas, or active status of an existing plan.
+// UpdatePlan changes caps or active status. A price change on a plan that has
+// subscribers (or a Paystack plan code) is refused with ErrPlanInUse.
 func (s *Service) UpdatePlan(ctx context.Context, actor uuid.UUID, planID uuid.UUID, input UpdatePlanInput) (*Plan, error) {
-	var current Plan
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, code, interval, amount_kobo, currency, max_sites, max_routers, active, created_at
-		FROM platform_plans
-		WHERE id = $1
-	`, planID).Scan(
-		&current.ID, &current.Code, &current.Interval, &current.AmountKobo, &current.Currency,
-		&current.MaxSites, &current.MaxRouters, &current.Active, &current.CreatedAt,
-	)
+	if !validAmount(input.AmountKobo) ||
+		(input.MaxSites != nil && (*input.MaxSites < 1 || *input.MaxSites > 10000)) ||
+		(input.MaxRouters != nil && (*input.MaxRouters < 1 || *input.MaxRouters > 100000)) {
+		return nil, ErrInvalidInput
+	}
+	var p Plan
+	err := scanPlan(s.pool.QueryRow(ctx, `SELECT `+planCols+` FROM syntropy_platform_update_plan($1, $2, $3, $4, $5, $6)`,
+		actor, planID, input.AmountKobo, input.MaxSites, input.MaxRouters, input.Active), &p)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, err
+		return nil, mapPlanErr(err)
 	}
-
-	amountKobo := current.AmountKobo
-	if input.AmountKobo != nil {
-		if *input.AmountKobo <= 0 {
-			return nil, ErrInvalidInput
-		}
-		amountKobo = *input.AmountKobo
-	}
-
-	maxSites := current.MaxSites
-	if input.MaxSites != nil {
-		if *input.MaxSites <= 0 {
-			return nil, ErrInvalidInput
-		}
-		maxSites = *input.MaxSites
-	}
-
-	maxRouters := current.MaxRouters
-	if input.MaxRouters != nil {
-		if *input.MaxRouters <= 0 {
-			return nil, ErrInvalidInput
-		}
-		maxRouters = *input.MaxRouters
-	}
-
-	active := current.Active
-	if input.Active != nil {
-		active = *input.Active
-	}
-
-	var updated Plan
-	err = s.pool.QueryRow(ctx, `
-		UPDATE platform_plans
-		SET amount_kobo = $1, max_sites = $2, max_routers = $3, active = $4
-		WHERE id = $5
-		RETURNING id, code, interval, amount_kobo, currency, max_sites, max_routers, active, created_at
-	`, amountKobo, maxSites, maxRouters, active, planID).Scan(
-		&updated.ID, &updated.Code, &updated.Interval, &updated.AmountKobo, &updated.Currency,
-		&updated.MaxSites, &updated.MaxRouters, &updated.Active, &updated.CreatedAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return &updated, nil
+	return &p, nil
 }
 
-// DeletePlan removes an unused plan from platform_plans.
+// DeletePlan removes a plan nobody uses. The operator plan cannot be removed.
 func (s *Service) DeletePlan(ctx context.Context, actor uuid.UUID, planID uuid.UUID) error {
-	var count int
-	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM org_subscriptions WHERE plan_id = $1`, planID).Scan(&count)
-	if err != nil {
-		return err
-	}
-	if count > 0 {
-		return ErrPlanInUse
-	}
+	_, err := s.pool.Exec(ctx, `SELECT syntropy_platform_delete_plan($1, $2)`, actor, planID)
+	return mapPlanErr(err)
+}
 
-	tag, err := s.pool.Exec(ctx, `DELETE FROM platform_plans WHERE id = $1`, planID)
-	if err != nil {
-		return err
+func mapPlanErr(err error) error {
+	if err == nil {
+		return nil
 	}
-	if tag.RowsAffected() == 0 {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
-	return nil
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch {
+		case pgErr.Code == "23505":
+			return ErrDuplicateCode
+		case pgErr.Code == "22023":
+			return ErrInvalidInput
+		case pgErr.Code == "P0002":
+			return ErrNotFound
+		case pgErr.Code == "P0001" && strings.Contains(pgErr.Message, "plan in use"):
+			return ErrPlanInUse
+		case pgErr.Code == "P0001" && strings.Contains(pgErr.Message, "plan protected"):
+			return ErrPlanProtected
+		case pgErr.Code == "42501":
+			return ErrForbidden
+		}
+	}
+	return err
 }
 
 // GetSubscription returns subscription telemetry for one organization.
@@ -378,7 +351,7 @@ func (s *Service) GetSubscription(ctx context.Context, orgID uuid.UUID) (*Subscr
 			o.id, o.name, s.plan_id, COALESCE(p.code, 'none'), COALESCE(p.amount_kobo, 0)::bigint, 
 			COALESCE(p.currency, 'NGN'), s.status, s.billing_source, s.trial_ends_at, s.past_due_until,
 			s.current_period_end, s.cancel_at_period_end, s.created_at, s.updated_at
-		FROM organizations o
+		FROM platform_list_directory() o
 		JOIN org_subscriptions s ON s.org_id = o.id
 		LEFT JOIN platform_plans p ON p.id = s.plan_id
 		WHERE o.id = $1

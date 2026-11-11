@@ -189,14 +189,14 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 	if reqPlan != "" {
 		_ = tx.QueryRow(ctx, `
 			SELECT id FROM platform_plans
-			WHERE code = $1 AND active AND interval = 'monthly'
+			WHERE code = $1 AND active AND interval = 'monthly' AND amount_kobo IS NOT NULL
 			LIMIT 1
 		`, reqPlan).Scan(&subPlanID)
 	}
 	if subPlanID == nil {
 		_ = tx.QueryRow(ctx, `
 			SELECT id FROM platform_plans
-			WHERE active AND interval = 'monthly'
+			WHERE active AND interval = 'monthly' AND amount_kobo IS NOT NULL
 			ORDER BY amount_kobo ASC
 			LIMIT 1
 		`).Scan(&subPlanID)

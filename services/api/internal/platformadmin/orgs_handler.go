@@ -327,7 +327,9 @@ func writeOrgErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrDuplicateCode):
 		httpx.WriteError(w, http.StatusConflict, "PLAN_CODE_EXISTS", "A plan with this code already exists")
 	case errors.Is(err, ErrPlanInUse):
-		httpx.WriteError(w, http.StatusConflict, "PLAN_IN_USE", "Plan has subscribers and cannot be deleted. Archive it instead.")
+		httpx.WriteError(w, http.StatusConflict, "PLAN_IN_USE", "Plan has subscribers or a Paystack plan. Deactivate it, or create a new plan for a new price.")
+	case errors.Is(err, ErrPlanProtected):
+		httpx.WriteError(w, http.StatusConflict, "PLAN_PROTECTED", "The operator plan is required while billing is off and cannot be deleted")
 	case errors.Is(err, ErrLastSuperadmin):
 		httpx.WriteError(w, http.StatusConflict, "LAST_SUPERADMIN", "At least one superadmin must remain")
 	case errors.Is(err, ErrInvalidRole):
