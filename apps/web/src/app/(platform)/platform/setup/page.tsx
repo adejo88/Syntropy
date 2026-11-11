@@ -5,14 +5,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { CheckCircle2, KeyRound, Loader2 } from "lucide-react";
-import { completeAdminSetup } from "@/lib/api";
+import { completePlatformSetup } from "@/lib/platform-api";
 import {
   adminSetupSchema,
   type AdminSetupValues,
 } from "@/lib/validation/onboarding";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -50,7 +49,7 @@ function SetupAdminInner() {
   const token = params.get("t") || "";
   const [error, setError] = useState<string | null>(
     !token
-      ? "This setup link is missing its token. Copy the full setup_url from the api startup logs."
+      ? "This setup link is missing its token. Copy the full setup_url from the api startup logs (it opens on the admin host)."
       : null,
   );
   const [done, setDone] = useState(false);
@@ -63,9 +62,9 @@ function SetupAdminInner() {
   const submit = async (values: AdminSetupValues) => {
     setError(null);
     try {
-      await completeAdminSetup(token, values.password);
+      await completePlatformSetup(token, values.password);
       setDone(true);
-      window.setTimeout(() => router.push("/login"), 2500);
+      window.setTimeout(() => router.push("/platform"), 2500);
     } catch (e) {
       const code = (e as Error & { code?: string }).code;
       setError(
@@ -89,7 +88,7 @@ function SetupAdminInner() {
           <p className="text-sm text-muted-foreground">
             Taking you to sign in…
           </p>
-          <Button className="w-full" onClick={() => router.push("/login")}>
+          <Button className="w-full" onClick={() => router.push("/platform")}>
             Sign in now
           </Button>
         </div>
@@ -160,7 +159,7 @@ function SetupAdminInner() {
           </Button>
           <p className="text-center text-xs text-muted-foreground">
             Already set up?{" "}
-            <a href="/login" className="underline-offset-4 hover:underline">
+            <a href="/platform" className="underline-offset-4 hover:underline">
               Sign in
             </a>
           </p>

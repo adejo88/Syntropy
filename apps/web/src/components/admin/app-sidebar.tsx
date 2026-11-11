@@ -4,20 +4,16 @@ import type { ComponentProps } from "react";
 import Link from "next/link";
 import {
   Activity,
-  Building2,
   CreditCard,
   Database,
   History,
   KeyRound,
-  Layers,
   LayoutDashboard,
   Package,
   Radio,
   Receipt,
   ScrollText,
   Settings,
-  ShieldCheck,
-  TrendingUp,
   UserCheck,
   Users,
   Wallet,
@@ -35,7 +31,6 @@ import {
 import { NavMain } from "@/components/admin/nav-main";
 import { NavSecondary } from "@/components/admin/nav-secondary";
 import { NavUser } from "@/components/admin/nav-user";
-import { getTokenClaims } from "@/components/admin/use-admin-session";
 import { SyntropyIcon } from "@/components/brand/syntropy-logo";
 
 const navGroups = [
@@ -74,17 +69,6 @@ const navGroups = [
   },
 ];
 
-const platformGroup = {
-  label: "Platform",
-  items: [
-    { href: "/admin/platform/organizations", label: "Organizations", icon: Building2 },
-    { href: "/admin/platform/revenue", label: "Revenue & metrics", icon: TrendingUp },
-    { href: "/admin/platform/plans", label: "Platform plans", icon: Layers },
-    { href: "/admin/platform/activation-codes", label: "Activation codes", icon: KeyRound },
-    { href: "/admin/platform/admins", label: "Platform owners", icon: ShieldCheck },
-  ],
-};
-
 const navSecondary = [
   { href: "/admin/settings", label: "Settings", icon: Settings },
   { href: "/admin/audit", label: "Audit log", icon: History },
@@ -99,9 +83,8 @@ export function AppSidebar({
   token: string | null;
   onLogout: () => void;
 }) {
-  const claims = token ? getTokenClaims(token) : null;
-  const isPlatformAdmin = Boolean(claims?.plat);
-  const groups = isPlatformAdmin ? [...navGroups, platformGroup] : navGroups;
+  // Platform administration lives on the admin host, never in tenant nav.
+  const groups = navGroups;
 
   return (
     <Sidebar collapsible="offcanvas" {...props}>

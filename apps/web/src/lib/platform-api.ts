@@ -1,7 +1,12 @@
-import { resolveApiBase } from "./api-base.ts";
+import { platformFetch } from "./platform-session.ts";
 
+/**
+ * The platform console only runs on the admin host and always calls the API
+ * same-origin through the Next /v1 proxy, so the refresh cookie stays
+ * host-only and the API sees the admin Origin.
+ */
 export function apiBase(): string {
-  return resolveApiBase();
+  return "";
 }
 
 export const protectedOrgID = "506a3ec4-2337-492c-9897-8a0d213bace8";
@@ -28,8 +33,16 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The session is gone: 401 after the silent refresh, or 403 AUTH_FORBIDDEN
+ * (platform access revoked). PLATFORM_ROLE_FORBIDDEN is a support admin
+ * trying a superadmin action, which is an error message, not a logout.
+ */
 export function authFailed(err: unknown): boolean {
-  return err instanceof ApiError && (err.status === 401 || err.status === 403);
+  return (
+    err instanceof ApiError &&
+    (err.status === 401 || (err.status === 403 && err.code !== "PLATFORM_ROLE_FORBIDDEN"))
+  );
 }
 
 let supportToken: string | null = null;
@@ -75,28 +88,16 @@ async function readError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, message);
 }
 
-function platformHeaders(token?: string | null): Headers {
-  const value = new Headers({
-    Accept: "application/json",
-    "Content-Type": "application/json",
-    "X-Syntropy-Client": "admin",
-  });
-  if (token) value.set("Authorization", `Bearer ${token}`);
-  return value;
-}
-
 async function platformSend(
   path: string,
-  token: string,
+  _token: string,
   init?: RequestInit,
 ): Promise<unknown> {
   let res: Response;
   try {
-    res = await fetch(`${apiBase()}${path}`, {
+    res = await platformFetch(`${apiBase()}${path}`, {
       method: init?.method ?? "GET",
       body: init?.body,
-      credentials: "include",
-      headers: platformHeaders(token),
     });
   } catch (err) {
     if (err instanceof ApiError) throw err;
@@ -113,9 +114,13 @@ export type PlanBreakdown = {
   plan_id: string;
   code: string;
   interval: string;
-  amount_kobo: number;
+  /** null for an unbilled plan (operator). */
+  amount_kobo: number | null;
   currency: string;
+  /** Active, trialing and past-due orgs on the plan. */
   subscriber_count: number;
+  /** Active Paystack subscriptions on a priced plan: the only revenue. */
+  paying_count: number;
   total_mrr_kobo: number;
   max_sites: number;
   max_routers: number;
@@ -255,7 +260,8 @@ export type PlanRow = {
 export type CreatePlanPayload = {
   code: string;
   interval?: string;
-  amount_kobo: number;
+  /** null creates an unbilled plan. */
+  amount_kobo: number | null;
   currency?: string;
   max_sites: number;
   max_routers: number;
@@ -351,14 +357,74 @@ export async function voidActivationCode(
   });
 }
 
+export type PlatformRole = "superadmin" | "support";
+
+export type PlatformAdminRow = {
+  user_id: string;
+  email: string;
+  display_name: string | null;
+  role: PlatformRole | string;
+  status: string;
+  mfa_enrolled: boolean;
+  last_login_at: string | null;
+  created_at: string;
+};
+
+export type PlatformMe = { user_id: string; email: string; role: PlatformRole | string };
+
+/** The caller's live role (re-read from the database on every request). */
+export async function getPlatformMe(token: string): Promise<PlatformMe> {
+  return (await platformSend("/v1/platform/me", token)) as PlatformMe;
+}
+
+export async function listAdmins(token: string): Promise<PlatformAdminRow[]> {
+  const body = (await platformSend("/v1/platform/admins", token)) as { admins?: PlatformAdminRow[] };
+  return body.admins ?? [];
+}
+
 export async function grantAdmin(
   email: string,
   token: string,
+  role: PlatformRole = "support",
 ): Promise<{ user_id: string }> {
   return (await platformSend("/v1/platform/admins", token, {
     method: "POST",
-    body: JSON.stringify({ email: email.trim().toLowerCase() }),
+    body: JSON.stringify({ email: email.trim().toLowerCase(), role }),
   })) as { user_id: string };
+}
+
+export async function setAdminRole(userID: string, role: PlatformRole, token: string): Promise<void> {
+  await platformSend(`/v1/platform/admins/${encodeURIComponent(userID)}`, token, {
+    method: "PATCH",
+    body: JSON.stringify({ role }),
+  });
+}
+
+export type MfaStatus = { enabled: boolean; pending: boolean };
+
+export async function getMfaStatus(token: string): Promise<MfaStatus> {
+  return (await platformSend("/v1/platform/mfa", token)) as MfaStatus;
+}
+
+export async function enrollMfa(token: string): Promise<{ secret: string; otpauth_uri: string }> {
+  return (await platformSend("/v1/platform/mfa/enroll", token, { method: "POST", body: "{}" })) as {
+    secret: string;
+    otpauth_uri: string;
+  };
+}
+
+export async function confirmMfa(code: string, token: string): Promise<void> {
+  await platformSend("/v1/platform/mfa/confirm", token, {
+    method: "POST",
+    body: JSON.stringify({ code: code.replace(/\s+/g, "") }),
+  });
+}
+
+export async function disableMfa(code: string, token: string): Promise<void> {
+  await platformSend("/v1/platform/mfa/disable", token, {
+    method: "POST",
+    body: JSON.stringify({ code: code.replace(/\s+/g, "") }),
+  });
 }
 
 export async function revokeAdmin(
@@ -396,15 +462,9 @@ export async function exportOrg(id: string, token: string): Promise<void> {
   }
   let res: Response;
   try {
-    res = await fetch(
+    res = await platformFetch(
       `${apiBase()}/v1/platform/orgs/${encodeURIComponent(id)}/exports/${encodeURIComponent(issued.export_id)}`,
-      {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "X-Syntropy-Client": "admin",
-        },
-      },
+      { method: "GET", headers: { Accept: "application/gzip" } },
     );
   } catch {
     throw new ApiError(0, "NETWORK", "Could not reach the API.");
@@ -416,8 +476,12 @@ export async function exportOrg(id: string, token: string): Promise<void> {
     const link = document.createElement("a");
     link.href = url;
     link.download = `syntropy-org-${id}.gz`;
+    link.rel = "noopener";
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
+    link.remove();
+    // Revoking synchronously can cancel the download in some browsers.
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 }
 
@@ -572,4 +636,20 @@ export function formatTrialRemaining(trialEndsAt: string | null | undefined): st
 
 export function message(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
+}
+
+/** One-time platform-admin setup (token from the api startup log). Public. */
+export async function completePlatformSetup(token: string, password: string): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase()}/v1/platform/admin/setup`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Syntropy-Client": "admin" },
+      body: JSON.stringify({ token, password }),
+    });
+  } catch {
+    throw new ApiError(0, "NETWORK", "Could not reach the API.");
+  }
+  if (!res.ok) throw await readError(res);
 }

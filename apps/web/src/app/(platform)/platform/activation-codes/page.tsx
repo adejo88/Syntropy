@@ -12,9 +12,8 @@ import {
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
-import { AdminShell } from "@/components/admin/admin-shell";
-import { PlatformGuard } from "@/components/admin/platform-guard";
-import { useAdminSession } from "@/components/admin/use-admin-session";
+import { PlatformShell } from "@/components/platform/platform-shell";
+import { usePlatformSession } from "@/components/platform/use-platform-session";
 import {
   authFailed,
   formatWhen,
@@ -48,11 +47,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 type FilterStatus = "all" | "pending" | "redeemed" | "voided";
 
 export default function PlatformActivationCodesPage() {
-  const { token, logout } = useAdminSession();
+  const { token, logout } = usePlatformSession();
 
   return (
-    <PlatformGuard>
-      <AdminShell
+      <PlatformShell
         title="Activation Codes"
         subtitle="Mint and govern invite codes for tenant workspace onboarding"
         onLogout={logout}
@@ -61,8 +59,7 @@ export default function PlatformActivationCodesPage() {
           token={token ?? ""}
           onForbidden={() => logout("Session expired or unauthorized")}
         />
-      </AdminShell>
-    </PlatformGuard>
+      </PlatformShell>
   );
 }
 

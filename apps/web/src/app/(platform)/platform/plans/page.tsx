@@ -15,9 +15,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { AdminShell } from "@/components/admin/admin-shell";
-import { PlatformGuard } from "@/components/admin/platform-guard";
-import { useAdminSession } from "@/components/admin/use-admin-session";
+import { PlatformShell } from "@/components/platform/platform-shell";
+import { usePlatformSession } from "@/components/platform/use-platform-session";
 import {
   authFailed,
   createPlan,
@@ -30,7 +29,7 @@ import {
   type PlanRow,
   type UpdatePlanPayload,
 } from "@/lib/platform-api";
-import { formatNaira } from "@/lib/api";
+import { formatNaira } from "@/lib/platform-api";
 import {
   Card,
   CardContent,
@@ -56,11 +55,10 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function PlatformPlansPage() {
-  const { token, logout } = useAdminSession();
+  const { token, logout } = usePlatformSession();
 
   return (
-    <PlatformGuard>
-      <AdminShell
+      <PlatformShell
         title="Platform Plans"
         subtitle="Configure and manage subscription tiers, hardware quotas, and pricing"
         onLogout={logout}
@@ -69,8 +67,7 @@ export default function PlatformPlansPage() {
           token={token ?? ""}
           onForbidden={() => logout("Session expired or unauthorized")}
         />
-      </AdminShell>
-    </PlatformGuard>
+      </PlatformShell>
   );
 }
 
@@ -206,8 +203,9 @@ function PlansContent({
       setCreateError("Plan code is required.");
       return;
     }
-    if (isNaN(amountNairaNum) || amountNairaNum <= 0) {
-      setCreateError("Price must be a valid positive amount.");
+    const unbilled = createForm.amountNaira.trim() === "";
+    if (!unbilled && (isNaN(amountNairaNum) || amountNairaNum <= 0)) {
+      setCreateError("Price must be a positive naira amount, or left blank for an unbilled plan.");
       return;
     }
     if (isNaN(maxSitesNum) || maxSitesNum < 1) {
@@ -225,7 +223,7 @@ function PlansContent({
     const payload: CreatePlanPayload = {
       code,
       interval: "monthly",
-      amount_kobo: Math.round(amountNairaNum * 100),
+      amount_kobo: unbilled ? null : Math.round(amountNairaNum * 100),
       currency: "NGN",
       max_sites: maxSitesNum,
       max_routers: maxRoutersNum,
@@ -267,8 +265,9 @@ function PlansContent({
     const maxSitesNum = Number(editForm.maxSites.trim());
     const maxRoutersNum = Number(editForm.maxRouters.trim());
 
-    if (isNaN(amountNairaNum) || amountNairaNum <= 0) {
-      setEditError("Price must be a valid positive amount.");
+    const unbilled = editForm.amountNaira.trim() === "";
+    if (!unbilled && (isNaN(amountNairaNum) || amountNairaNum <= 0)) {
+      setEditError("Price must be a positive naira amount, or left blank for an unbilled plan.");
       return;
     }
     if (isNaN(maxSitesNum) || maxSitesNum < 1) {
@@ -284,7 +283,7 @@ function PlansContent({
     setEditError(null);
 
     const payload: UpdatePlanPayload = {
-      amount_kobo: Math.round(amountNairaNum * 100),
+      amount_kobo: unbilled ? undefined : Math.round(amountNairaNum * 100),
       max_sites: maxSitesNum,
       max_routers: maxRoutersNum,
       active: editForm.active,
@@ -302,7 +301,10 @@ function PlansContent({
         onForbidden();
         return;
       }
-      setEditError(message(err, "Failed to update plan."));
+      const code = (err as { code?: string }).code;
+      if (code === "PLAN_IN_USE") setEditError("This plan is in use: its price cannot change. You can still change caps or archive it.");
+      else if (code === "PLAN_PROTECTED") setEditError("The operator plan cannot be changed that way.");
+      else setEditError(message(err, "Failed to update plan."));
     } finally {
       setEditLoading(false);
     }
@@ -348,7 +350,10 @@ function PlansContent({
         onForbidden();
         return;
       }
-      toast.error(message(err, "Could not delete plan."));
+      const code = (err as { code?: string }).code;
+      if (code === "PLAN_IN_USE") toast.error("This plan is in use and cannot be deleted. Archive it instead.");
+      else if (code === "PLAN_PROTECTED") toast.error("The operator plan cannot be deleted.");
+      else toast.error(message(err, "Could not delete plan."));
     } finally {
       setActionLoading(false);
     }
@@ -426,8 +431,8 @@ function PlansContent({
               Price Range
             </span>
             <div className="mt-1 text-lg font-bold font-mono tracking-tight text-foreground truncate">
-              {stats.minNaira > 0 ? formatNaira(stats.minNaira) : "Free"} –{" "}
-              {stats.maxNaira > 0 ? formatNaira(stats.maxNaira) : "Free"}
+              {stats.minNaira > 0 ? formatNaira(stats.minNaira)  : "Not billed"} –{" "}
+              {stats.maxNaira > 0 ? formatNaira(stats.maxNaira)  : "Not billed"}
             </div>
             <p className="mt-0.5 text-[11px] text-muted-foreground">Monthly billing</p>
           </div>
@@ -515,7 +520,7 @@ function PlansContent({
       {!loading && filteredPlans.length > 0 ? (
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {filteredPlans.map((p) => {
-            const naira = p.amount_kobo != null ? formatNaira(p.amount_kobo) : "Free";
+            const naira = p.amount_kobo != null ? formatNaira(p.amount_kobo) : "Not billed";
             const kobo = formatKobo(p.amount_kobo);
 
             return (

@@ -6,9 +6,8 @@ import {
   RefreshCw,
   ShieldAlert,
 } from "lucide-react";
-import { AdminShell } from "@/components/admin/admin-shell";
-import { PlatformGuard } from "@/components/admin/platform-guard";
-import { useAdminSession } from "@/components/admin/use-admin-session";
+import { PlatformShell } from "@/components/platform/platform-shell";
+import { usePlatformSession } from "@/components/platform/use-platform-session";
 import {
   authFailed,
   formatWhen,
@@ -16,7 +15,7 @@ import {
   message,
   type RevenueAnalytics,
 } from "@/lib/platform-api";
-import { formatNaira } from "@/lib/api";
+import { formatNaira } from "@/lib/platform-api";
 import {
   Card,
   CardContent,
@@ -38,11 +37,10 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function PlatformRevenuePage() {
-  const { token, logout } = useAdminSession();
+  const { token, logout } = usePlatformSession();
 
   return (
-    <PlatformGuard>
-      <AdminShell
+      <PlatformShell
         title="Revenue & Metrics"
         subtitle="Global platform financial performance and subscription analytics"
         onLogout={logout}
@@ -51,8 +49,7 @@ export default function PlatformRevenuePage() {
           token={token ?? ""}
           onForbidden={() => logout("Session expired or unauthorized")}
         />
-      </AdminShell>
-    </PlatformGuard>
+      </PlatformShell>
   );
 }
 
@@ -243,6 +240,7 @@ function RevenueContent({
                 <TableHead>Interval</TableHead>
                 <TableHead>Price</TableHead>
                 <TableHead className="text-right">Subscribers</TableHead>
+                  <TableHead className="text-right">Paying</TableHead>
                 <TableHead className="text-right">Total MRR</TableHead>
                 <TableHead className="text-right">Quotas</TableHead>
               </TableRow>
@@ -261,6 +259,9 @@ function RevenueContent({
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
                     {pb.subscriber_count}
+                  </TableCell>
+                  <TableCell className="text-right font-mono">
+                    {pb.paying_count}
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums font-semibold text-emerald-500">
                     {formatNaira(pb.total_mrr_kobo)}
@@ -345,7 +346,7 @@ function RevenueContent({
                   >
                     <div>
                       <Link
-                        href={`/admin/platform/organizations/${act.org_id}`}
+                        href={`/platform/organizations/${act.org_id}`}
                         className="font-medium hover:text-primary transition-colors"
                       >
                         {act.org_name}

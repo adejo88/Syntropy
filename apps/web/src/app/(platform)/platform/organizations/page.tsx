@@ -13,14 +13,11 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
-  ShieldCheck,
-  SlidersHorizontal,
   TrendingUp,
   User,
 } from "lucide-react";
-import { AdminShell } from "@/components/admin/admin-shell";
-import { PlatformGuard } from "@/components/admin/platform-guard";
-import { useAdminSession } from "@/components/admin/use-admin-session";
+import { PlatformShell } from "@/components/platform/platform-shell";
+import { usePlatformSession } from "@/components/platform/use-platform-session";
 import {
   authFailed,
   formatNaira,
@@ -54,11 +51,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 type FilterTab = "all" | "active" | "trialing" | "paying" | "operator" | "suspended";
 
 export default function PlatformOrganizationsPage() {
-  const { token, logout } = useAdminSession();
+  const { token, logout } = usePlatformSession();
 
   return (
-    <PlatformGuard>
-      <AdminShell
+      <PlatformShell
         title="Organizations"
         subtitle="Platform directory and tenant overview"
         onLogout={logout}
@@ -67,8 +63,7 @@ export default function PlatformOrganizationsPage() {
           token={token ?? ""}
           onForbidden={() => logout("Session expired or unauthorized")}
         />
-      </AdminShell>
-    </PlatformGuard>
+      </PlatformShell>
   );
 }
 
@@ -450,7 +445,7 @@ function OrganizationsContent({
                     <TableCell>
                       <div className="space-y-1">
                         <Link
-                          href={`/admin/platform/organizations/${org.id}`}
+                          href={`/platform/organizations/${org.id}`}
                           className="font-semibold text-foreground hover:text-primary transition-colors inline-flex items-center gap-1.5"
                         >
                           <span>{org.name}</span>
@@ -614,7 +609,7 @@ function OrganizationsContent({
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1.5">
                         <Link
-                          href={`/admin/platform/organizations/${org.id}`}
+                          href={`/platform/organizations/${org.id}`}
                           className={cn(
                             buttonVariants({ variant: "ghost", size: "sm" }),
                             "h-7 px-2 text-xs font-semibold tracking-wider uppercase text-muted-foreground hover:text-foreground",
@@ -623,7 +618,7 @@ function OrganizationsContent({
                           Manage
                         </Link>
                         <Link
-                          href={`/admin/platform/organizations/${org.id}/subscription`}
+                          href={`/platform/organizations/${org.id}/subscription`}
                           className={cn(
                             buttonVariants({ variant: "outline", size: "sm" }),
                             "h-7 px-2 text-xs font-semibold tracking-wider uppercase",
@@ -633,7 +628,7 @@ function OrganizationsContent({
                           Billing
                         </Link>
                         <Link
-                          href={`/admin/platform/organizations/${org.id}?support=true`}
+                          href={`/platform/organizations/${org.id}`}
                           className={cn(
                             buttonVariants({ variant: "outline", size: "sm" }),
                             "h-7 px-2 gap-1 text-xs font-semibold tracking-wider uppercase",

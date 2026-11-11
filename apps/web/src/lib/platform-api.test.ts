@@ -70,7 +70,8 @@ test("the live organization is protected against mutation and export", async () 
 
 test("authFailed recognises 401 and 403 only", () => {
   assert.equal(authFailed(new ApiError(401, "UNAUTHORIZED", "nope")), true);
-  assert.equal(authFailed(new ApiError(403, "FORBIDDEN", "nope")), true);
+  assert.equal(authFailed(new ApiError(403, "AUTH_FORBIDDEN", "nope")), true);
+  assert.equal(authFailed(new ApiError(403, "PLATFORM_ROLE_FORBIDDEN", "nope")), false);
   assert.equal(authFailed(new ApiError(409, "LIVE_ORG_PROTECTED", "nope")), false);
   assert.equal(authFailed(new ApiError(500, "INTERNAL", "nope")), false);
   assert.equal(authFailed(new ApiError(503, "PLATFORM_CHECK_FAILED", "nope")), false);

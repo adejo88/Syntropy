@@ -2,7 +2,6 @@
 
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -16,9 +15,8 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { AdminShell } from "@/components/admin/admin-shell";
-import { PlatformGuard } from "@/components/admin/platform-guard";
-import { useAdminSession } from "@/components/admin/use-admin-session";
+import { PlatformShell } from "@/components/platform/platform-shell";
+import { usePlatformSession } from "@/components/platform/use-platform-session";
 import {
   authFailed,
   clearSupportSession,
@@ -61,11 +59,10 @@ export default function PlatformOrgDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
-  const { token, logout } = useAdminSession();
+  const { token, logout } = usePlatformSession();
 
   return (
-    <PlatformGuard>
-      <AdminShell
+      <PlatformShell
         title="Organization Details"
         subtitle="Tenant configuration and platform authority controls"
         onLogout={logout}
@@ -75,8 +72,7 @@ export default function PlatformOrgDetailPage({
           token={token ?? ""}
           onForbidden={() => logout("Session expired or unauthorized")}
         />
-      </AdminShell>
-    </PlatformGuard>
+      </PlatformShell>
   );
 }
 
@@ -89,8 +85,6 @@ function OrgDetailContent({
   token: string;
   onForbidden: () => void;
 }) {
-  const searchParams = useSearchParams();
-  const shouldAutoSupport = searchParams.get("support") === "true";
 
   const [org, setOrg] = useState<OrgRow | null>(null);
   const [loading, setLoading] = useState(true);
@@ -117,15 +111,6 @@ function OrgDetailContent({
         if (!cancel) {
           setOrg(row);
           setLoading(false);
-          if (shouldAutoSupport) {
-            void openSupport(id, token)
-              .then((sup) => {
-                if (!cancel) setSupport(sup);
-              })
-              .catch((err) => {
-                if (!cancel) setError(message(err, "Could not open support session."));
-              });
-          }
         }
       })
       .catch((err: unknown) => {
@@ -145,7 +130,7 @@ function OrgDetailContent({
         void endSupport(id, token).catch(() => clearSupportSession());
       }
     };
-  }, [id, token, shouldAutoSupport, onForbidden]);
+  }, [id, token, onForbidden]);
 
   const copyId = () => {
     navigator.clipboard.writeText(id);
@@ -246,7 +231,7 @@ function OrgDetailContent({
     <div className="space-y-6">
       <div>
         <Link
-          href="/admin/platform/organizations"
+          href="/platform/organizations"
           className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase text-muted-foreground hover:text-foreground transition-colors mb-2"
         >
           <ArrowLeft className="size-3" />
@@ -290,7 +275,7 @@ function OrgDetailContent({
 
         <div className="flex flex-wrap items-center gap-3">
           <Link
-            href={`/admin/platform/organizations/${id}/subscription`}
+            href={`/platform/organizations/${id}/subscription`}
             className={cn(buttonVariants({ variant: "outline", size: "sm" }), "gap-1.5")}
           >
             <span>View Subscription</span>
@@ -575,7 +560,7 @@ function OrgDetailContent({
             <p className="text-xs text-muted-foreground leading-relaxed">
               Suspending an organization immediately terminates active member
               sessions and denies hotspot RADIUS queries for the company&apos;s sites.
-              Deletion permanently removes all company records.
+              Deletion marks the organization as deleted. You can restore it for 30 days; after that it is purged.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -631,7 +616,7 @@ function OrgDetailContent({
             <DialogTitle className="uppercase font-semibold tracking-wider">
               {actionModal === "suspend" && "Confirm Organization Suspension"}
               {actionModal === "restore" && "Confirm Organization Restoration"}
-              {actionModal === "delete" && "Permanently Delete Organization"}
+              {actionModal === "delete" && "Delete organization (30-day restore)"}
             </DialogTitle>
             <DialogDescription className="text-xs leading-relaxed pt-2">
               {actionModal === "suspend" &&

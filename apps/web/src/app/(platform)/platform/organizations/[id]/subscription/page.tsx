@@ -8,9 +8,8 @@ import {
   Info,
   ShieldAlert,
 } from "lucide-react";
-import { AdminShell } from "@/components/admin/admin-shell";
-import { PlatformGuard } from "@/components/admin/platform-guard";
-import { useAdminSession } from "@/components/admin/use-admin-session";
+import { PlatformShell } from "@/components/platform/platform-shell";
+import { usePlatformSession } from "@/components/platform/use-platform-session";
 import {
   authFailed,
   formatKobo,
@@ -21,7 +20,7 @@ import {
   type OrgRow,
   type OrgSubscription,
 } from "@/lib/platform-api";
-import { formatNaira } from "@/lib/api";
+import { formatNaira } from "@/lib/platform-api";
 import {
   Card,
   CardContent,
@@ -39,11 +38,10 @@ export default function PlatformOrgSubscriptionPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
-  const { token, logout } = useAdminSession();
+  const { token, logout } = usePlatformSession();
 
   return (
-    <PlatformGuard>
-      <AdminShell
+      <PlatformShell
         title="Tenant Subscription"
         subtitle="Platform plan tier, billing state, and feature capabilities"
         onLogout={logout}
@@ -53,8 +51,7 @@ export default function PlatformOrgSubscriptionPage({
           token={token ?? ""}
           onForbidden={() => logout("Session expired or unauthorized")}
         />
-      </AdminShell>
-    </PlatformGuard>
+      </PlatformShell>
   );
 }
 
@@ -146,7 +143,7 @@ function OrgSubscriptionContent({
     <div className="space-y-6">
       <div>
         <Link
-          href={`/admin/platform/organizations/${id}`}
+          href={`/platform/organizations/${id}`}
           className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase text-muted-foreground hover:text-foreground transition-colors mb-2"
         >
           <ArrowLeft className="size-3" />
