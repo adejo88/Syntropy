@@ -110,6 +110,15 @@ func NewRunner(pool *pgxpool.Pool, sender Sender) *Runner {
 	return &Runner{pool: pool, sender: sender, interval: 15 * time.Second, now: time.Now}
 }
 
+// Enabled is the single "email is on" check shared by the api (which decides
+// whether to queue mail or show a link) and the worker (which sends). Both
+// RESEND_API_KEY and SYNTROPY_EMAIL_FROM must be set; with only the key the api
+// used to hide invite links while the worker refused to start.
+func Enabled(getenv func(string) string) bool {
+	_, reason := FromEnv(getenv)
+	return reason == ""
+}
+
 // FromEnv returns a Resend sender, or nil and a reason when mail is off.
 func FromEnv(getenv func(string) string) (Sender, string) {
 	key := strings.TrimSpace(getenv("RESEND_API_KEY"))

@@ -276,7 +276,7 @@ func (h *Handler) SwitchOrg(w http.ResponseWriter, r *http.Request) {
 	// switch-org always mints plat=false. The cookie follows WantsRefreshCookie.
 	// The JSON refresh token stays.
 	if auth.WantsRefreshCookie(r) {
-		auth.SetRefreshCookie(w, pair.RefreshToken, h.auth.Tokens().RefreshTTL())
+		auth.SetRefreshCookie(w, r, pair.RefreshToken, h.auth.Tokens().RefreshTTL())
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"access_token":  pair.AccessToken,

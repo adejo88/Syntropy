@@ -37,7 +37,7 @@ func TestSeedFR58(t *testing.T) {
 		t.Fatal(err)
 	}
 	url, err := Seed(ctx, adminPool, SeedConfig{Email: "First@Example.test"})
-	if err != nil || !strings.HasPrefix(url, "https://admin.syntropy.com.ng/setup?t=") {
+	if err != nil || !strings.HasPrefix(url, "https://admin.syntropy.com.ng/platform/setup?t=") {
 		t.Fatalf("setup url %q %v", url, err)
 	}
 	var isAdmin bool
@@ -50,7 +50,7 @@ func TestSeedFR58(t *testing.T) {
 		t.Fatalf("seed audit %d %v", n, err)
 	}
 	// The token works once in the console setup flow.
-	raw := strings.TrimPrefix(url, "https://admin.syntropy.com.ng/setup?t=")
+	raw := strings.TrimPrefix(url, "https://admin.syntropy.com.ng/platform/setup?t=")
 	if err := CompleteSetup(ctx, adminPool, raw, "a-long-enough-password"); err != nil {
 		t.Fatalf("complete setup: %v", err)
 	}

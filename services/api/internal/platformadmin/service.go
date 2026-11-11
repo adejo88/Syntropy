@@ -46,8 +46,8 @@ var (
 // SeedConfig is the env-driven platform admin bootstrap.
 type SeedConfig struct {
 	Email string
-	// ConsoleBase is the admin console origin the setup URL points at
-	// (default auth.AdminOrigin).
+	// ConsoleBase is the platform host origin the setup URL points at
+	// (default auth.PrimaryAdminOrigin()).
 	ConsoleBase string
 }
 
@@ -63,7 +63,7 @@ var ErrSeedUnknownEmail = errors.New("platformadmin: SYNTROPY_PLATFORM_ADMIN_EMA
 
 // Seed promotes an existing account to platform admin and, while it has not
 // set a password through the console, logs a one-time console setup URL
-// (<console>/setup?t=...). Idempotent:
+// (<admin host>/platform/setup?t=...). Idempotent:
 //
 //   - email empty                  -> no-op (feature off)
 //   - user missing                 -> ErrSeedUnknownEmail; nothing is written
@@ -110,9 +110,9 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, cfg SeedConfig) (string, erro
 		}
 		base := strings.TrimRight(cfg.ConsoleBase, "/")
 		if base == "" {
-			base = auth.AdminOrigin
+			base = strings.TrimRight(auth.PrimaryAdminOrigin(), "/")
 		}
-		setupURL = base + "/setup?t=" + raw
+		setupURL = base + "/platform/setup?t=" + raw
 	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
@@ -148,14 +148,22 @@ func CompleteSetup(ctx context.Context, pool *pgxpool.Pool, rawToken, password s
 	}
 
 	var userID uuid.UUID
+	// Setting a password through a link also ends every existing session, so
+	// a reset after a suspected compromise actually locks the old holder out.
 	err = pool.QueryRow(ctx, `
-		UPDATE users SET password_hash = $2, setup_token_hash = NULL, setup_token_expires_at = NULL, updated_at = NOW()
-		WHERE id = (
-			SELECT id FROM users
-			WHERE setup_token_hash = $1 AND setup_token_expires_at > NOW() AND status = 'active'
-			FOR UPDATE
+		WITH u AS (
+			UPDATE users SET password_hash = $2, setup_token_hash = NULL, setup_token_expires_at = NULL, updated_at = NOW()
+			WHERE id = (
+				SELECT id FROM users
+				WHERE setup_token_hash = $1 AND setup_token_expires_at > NOW() AND status = 'active'
+				FOR UPDATE
+			)
+			RETURNING id
+		), r AS (
+			UPDATE refresh_tokens SET revoked_at = NOW()
+			WHERE user_id IN (SELECT id FROM u) AND revoked_at IS NULL
 		)
-		RETURNING id
+		SELECT id FROM u
 	`, hashSetupToken(rawToken), hash).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrInvalidToken

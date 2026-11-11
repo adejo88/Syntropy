@@ -230,3 +230,27 @@ func TestRejectWorkerDatabaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminOriginsParsedAndHTTPSInProduction(t *testing.T) {
+	t.Setenv("SYNTROPY_JWT_ACCESS_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("SYNTROPY_JWT_REFRESH_SECRET", "abcdef0123456789abcdef0123456789")
+	t.Setenv("SYNTROPY_KMS_MASTER_KEY_B64", "5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ=")
+	t.Setenv("SYNTROPY_DATABASE_URL", "postgres://x@localhost/x")
+	t.Setenv("SYNTROPY_ADMIN_ORIGINS", "http://admin.localhost:3000/, https://admin.example.test")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.AdminOrigins) != 2 || cfg.AdminOrigins[0] != "http://admin.localhost:3000" {
+		t.Fatalf("origins %v", cfg.AdminOrigins)
+	}
+	cfg.Env = "production"
+	cfg.RadiusSecret = "a-real-looking-radius-secret-9f2c1"
+	if err := ApplyProductionPolicy(&cfg); err == nil {
+		t.Fatal("http admin origin accepted in production")
+	}
+	t.Setenv("SYNTROPY_ADMIN_ORIGINS", "https://admin.example.test/path")
+	if _, err := Load(); err == nil {
+		t.Fatal("origin with a path accepted")
+	}
+}

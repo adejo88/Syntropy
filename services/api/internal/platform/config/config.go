@@ -21,7 +21,14 @@ type Config struct {
 	PublicPortalBase          string
 	PublicAppBase             string
 	CORSOrigins               []string
-	LogLevel                  string
+	// AdminOrigins are the exact browser origins of the platform host
+	// (SYNTROPY_ADMIN_ORIGINS, default https://admin.syntropy.com.ng). plat is
+	// minted and the refresh cookie set only for these.
+	AdminOrigins []string
+	// TrustedProxyCIDRs are the reverse proxies (edge, Next.js /v1 proxy) whose
+	// X-Forwarded-For is believed (SYNTROPY_TRUSTED_PROXY_CIDRS). Empty trusts none.
+	TrustedProxyCIDRs string
+	LogLevel          string
 
 	JWTAccessSecret  []byte
 	JWTRefreshSecret []byte
@@ -123,6 +130,19 @@ func Load() (Config, error) {
 			cfg.CORSOrigins = append(cfg.CORSOrigins, o)
 		}
 	}
+
+	for _, o := range strings.Split(getenv("SYNTROPY_ADMIN_ORIGINS", "https://admin.syntropy.com.ng"), ",") {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o == "" {
+			continue
+		}
+		u, err := url.Parse(o)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+			return Config{}, fmt.Errorf("SYNTROPY_ADMIN_ORIGINS: %q must be scheme://host[:port]", o)
+		}
+		cfg.AdminOrigins = append(cfg.AdminOrigins, o)
+	}
+	cfg.TrustedProxyCIDRs = firstNonEmpty(os.Getenv("SYNTROPY_TRUSTED_PROXY_CIDRS"), cfg.CustomerTrustedProxyCIDRs)
 
 	accessTTL, err := time.ParseDuration(getenv("SYNTROPY_JWT_ACCESS_TTL", "15m"))
 	if err != nil {
@@ -258,6 +278,11 @@ func ApplyProductionPolicy(cfg *Config) error {
 	}
 	if IsPlaceholderSecret(cfg.RadiusSecret) {
 		return fmt.Errorf("SYNTROPY_RADIUS_SECRET looks like a placeholder; generate a real secret")
+	}
+	for _, o := range cfg.AdminOrigins {
+		if !strings.HasPrefix(o, "https://") {
+			return fmt.Errorf("SYNTROPY_ADMIN_ORIGINS must be https in production (got %q)", o)
+		}
 	}
 	return nil
 }

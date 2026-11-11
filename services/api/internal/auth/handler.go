@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,16 @@ import (
 )
 
 var loginLimit = ratelimit.New(20, time.Minute)
+
+// accountLockout is the per-account limit (FR-49): five consecutive failed
+// passwords or authenticator codes lock that email for 15 minutes, doubling up
+// to an hour. It keys on the account, not the caller, so rotating IPs or
+// forwarding headers does not reset it. Process-local, like loginLimit.
+var accountLockout = ratelimit.NewFailureBackoff(5, 100, 15*time.Minute, time.Hour, 50000)
+
+func accountKey(email string) string {
+	return "acct:" + strings.ToLower(strings.TrimSpace(email))
+}
 
 // Handler serves /v1/auth/* routes.
 type Handler struct {
@@ -55,6 +66,20 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "email and password are required")
 		return
 	}
+	acct := accountKey(req.Email)
+	if accountLockout.Locked(acct) {
+		h.svc.RecordAudit(r.Context(), auditlog.Event{
+			Action:   "auth.login",
+			Outcome:  auditlog.OutcomeDenied,
+			Reason:   "ACCOUNT_LOCKED",
+			Metadata: map[string]any{"email": req.Email},
+		})
+		if d := accountLockout.RetryAfter(acct); d > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
+		}
+		httpx.WriteError(w, http.StatusTooManyRequests, "ACCOUNT_LOCKED", "Too many failed sign-ins for this account. Try again later.")
+		return
+	}
 	// plat only when this login comes from the platform origin.
 	allowPlat := AdminOriginRequest(r)
 	pair, err := h.svc.LoginCode(r.Context(), req.Email, req.Password, req.TOTPCode, allowPlat)
@@ -64,6 +89,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 			code, reason := "MFA_REQUIRED", "MFA_REQUIRED"
 			if errors.Is(err, ErrMFAInvalid) {
 				code, reason = "MFA_INVALID", "MFA_INVALID"
+				accountLockout.Record(acct)
 			}
 			h.svc.RecordAudit(r.Context(), auditlog.Event{
 				Action:   "auth.login",
@@ -84,12 +110,16 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 				Reason:   loginFailReason(err),
 				Metadata: map[string]any{"email": req.Email},
 			})
+			if errors.Is(err, ErrInvalidCredentials) {
+				accountLockout.Record(acct)
+			}
 			httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Invalid credentials")
 		default:
 			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Login failed")
 		}
 		return
 	}
+	accountLockout.Reset(acct)
 	orgID := pair.Member.OrgID
 	userID := pair.Member.UserID
 	h.svc.RecordAudit(WithResolvedOrg(r.Context(), orgID), auditlog.Event{
@@ -198,7 +228,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Logout failed")
 		return
 	}
-	ClearRefreshCookie(w)
+	ClearRefreshCookie(w, r)
 	if raw != "" {
 		// Audit only when the caller presented a Bearer token we can parse.
 		// A cookie-only logout still returns 204.
@@ -218,7 +248,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 // absent and X-Syntropy-Client is set. It drops refresh_token when omitRefresh.
 func (h *Handler) writeTokens(w http.ResponseWriter, r *http.Request, pair TokenPair, omitRefresh bool) {
 	if WantsRefreshCookie(r) {
-		SetRefreshCookie(w, pair.RefreshToken, h.svc.Tokens().RefreshTTL())
+		SetRefreshCookie(w, r, pair.RefreshToken, h.svc.Tokens().RefreshTTL())
 	}
 	body := map[string]any{
 		"access_token": pair.AccessToken,

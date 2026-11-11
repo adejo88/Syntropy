@@ -47,6 +47,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/platformadmin"
 	"github.com/salanium/syntropy/services/api/internal/platformbilling"
+	"github.com/salanium/syntropy/services/api/internal/platformmail"
 	"github.com/salanium/syntropy/services/api/internal/portal"
 	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiusops"
@@ -133,6 +134,14 @@ func main() {
 		slog.Info("seed admin skipped (no SYNTROPY_SEED_ADMIN_EMAIL/PASSWORD)")
 	}
 
+	// Platform host origins: plat and the refresh cookie are issued only here.
+	auth.SetAdminOrigins(cfg.AdminOrigins)
+	trustedProxies, err := middleware.ParseTrustedProxies(cfg.TrustedProxyCIDRs)
+	if err != nil {
+		slog.Error("SYNTROPY_TRUSTED_PROXY_CIDRS", "error", err)
+		os.Exit(1)
+	}
+
 	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL).
 		WithIssuerAudience(cfg.JWTIssuer, cfg.JWTAudience)
 	authSvc := auth.NewService(pool, tokenSvc).WithMFA(kmsProvider)
@@ -153,7 +162,7 @@ func main() {
 	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup)
 
 	// Platform admin seed (SYNTROPY_PLATFORM_ADMIN_EMAIL), FR-58: promotes an
-	// existing account and logs a one-time console /setup?t= link. It never
+	// existing account and logs a one-time /platform/setup?t= link on the admin host. It never
 	// creates an org or user; an unknown email is logged as an error and the
 	// api keeps serving (no crash loop on a fresh deploy).
 	if _, err := platformadmin.Seed(ctx, pool, platformadmin.SeedConfig{Email: cfg.PlatformAdminEmail}); err != nil {
@@ -168,13 +177,13 @@ func main() {
 	activationH := activation.NewHandler(activationSvc)
 	// Console org creation goes through the same onboarding pipeline as
 	// self-serve, without an activation code. Mail is sent by the worker; the
-	// api only needs to know whether RESEND_API_KEY is set (never its value).
+	// api only needs to know whether mail is configured (never the key value).
 	// FR-52: the api reports its own heartbeat; the console reads rows only.
 	go platformhealth.Loop(ctx, "api", func(c context.Context) error { return platformhealth.ReportAPI(c, pool) })
 	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithKMS(kmsProvider).WithLifecycle(platformadmin.Lifecycle{
 		Provisioner:  onboardSvc,
 		AppBase:      cfg.PublicAppBase,
-		EmailEnabled: os.Getenv("RESEND_API_KEY") != "",
+		EmailEnabled: platformmail.Enabled(os.Getenv),
 	})
 	credSvc := credentials.NewService(pool, kmsProvider, cfg.PublicAPIBase)
 	hubClient := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
@@ -266,7 +275,8 @@ func main() {
 
 	r := chi.NewRouter()
 	r.Use(chimw.Recoverer)
-	r.Use(chimw.RealIP)
+	// Spoof-proof client address: X-Forwarded-For only from trusted proxies.
+	r.Use(middleware.ClientIP(trustedProxies))
 	r.Use(accountH.Optional)
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Source)
@@ -699,7 +709,7 @@ func main() {
 // A wildcard header list is illegal with AllowCredentials.
 func apiCORS(origins []string) cors.Options {
 	return cors.Options{
-		AllowedOrigins: ensureAdminOrigin(origins),
+		AllowedOrigins: origins,
 		AllowedMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders: []string{
 			"Authorization",
@@ -717,17 +727,6 @@ func apiCORS(origins []string) cors.Options {
 		AllowCredentials: true,
 		MaxAge:           300,
 	}
-}
-
-func ensureAdminOrigin(origins []string) []string {
-	for _, o := range origins {
-		if o == auth.AdminOrigin {
-			return origins
-		}
-	}
-	out := make([]string, 0, len(origins)+1)
-	out = append(out, origins...)
-	return append(out, auth.AdminOrigin)
 }
 
 func firstNonEmpty(vals ...string) string {
