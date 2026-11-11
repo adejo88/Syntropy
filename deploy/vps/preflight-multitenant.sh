@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Read-only preflight before upgrading a single-tenant Syntropy database to
-# the multitenant stack (migrations 000054-000065).
+# the multitenant stack (migrations 000054-000078).
 #
 # Every SQL statement runs inside BEGIN TRANSACTION READ ONLY ... ROLLBACK,
 # so the database cannot be changed by this script. Secrets are never printed:
@@ -61,7 +61,7 @@ else
   elif (( ver < 53 )); then
     warn "schema version $ver is older than the pre-multitenant main (53-55); the upgrade will also apply $((ver + 1))-000053"
   elif (( ver <= 55 )); then
-    pass "schema version $ver (pre-multitenant); 000056-000065 will apply"
+    pass "schema version $ver (pre-multitenant); 000056-000078 will apply"
   elif (( ver == 56 )) && [[ "$has56" != "t" ]]; then
     fail "schema version 56 but commerce_org_keys is NOT applied: this is the old 000056 audit migration (now 000063). golang-migrate would skip 000056_commerce_org_keys. After a backup, set the version to 55 (000063 re-drops the FK with IF EXISTS) and re-run this preflight."
   else
@@ -122,14 +122,14 @@ else
   if [[ "$ca_n" -ge 1 && "$ca_len" -gt 0 ]]; then
     pass "platform catch-all nas row (0.0.0.0/0) present with a secret"
   else
-    fail "no platform catch-all nas row (0.0.0.0/0): 000065 cannot copy the secret; start the current API once (EnsurePlatformNAS) or add it in an approved step"
+    fail "no platform catch-all nas row (0.0.0.0/0): 000069 cannot copy the secret; start the current API once (EnsurePlatformNAS) or add it in an approved step"
   fi
 
   if [[ -n "$r_host" ]]; then
     IFS='|' read -r t_n t_len t_md5 t_org <<<"$(q "SELECT count(*), coalesce(max(length(secret)),0), max(md5(secret)), max(org_id::text) FROM nas WHERE nasname = '$r_host' OR router_id = '$LIVE_ROUTER'")"
     if [[ "$t_n" == "0" ]]; then
       if [[ "$ca_n" -ge 1 && "$ca_len" -gt 0 ]]; then
-        pass "no tunnel nas row for $r_host yet; migration 000065 will add it with the platform secret"
+        pass "no tunnel nas row for $r_host yet; migration 000069 will add it with the platform secret"
       else
         fail "no tunnel nas row for $r_host and nothing to copy it from: live router auth breaks once tunnel DNAT is applied"
       fi

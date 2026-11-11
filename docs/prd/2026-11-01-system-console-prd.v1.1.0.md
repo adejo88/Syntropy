@@ -1,3 +1,5 @@
+> **Updated 2026-11-11.** The Vite `apps/admin` console is retired. The current contract is in [the system console PRD](./2026-11-01-system-console-prd.md#current-hosting-and-session-2026-11-11).
+
 # Product Requirements Document (PRD)
 
 # Syntropy platform portal

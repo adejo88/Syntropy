@@ -310,17 +310,13 @@ EOF
   fi
   ADMIN_SITE="${CADDY_ADMIN_SITE:-}"
   if [[ -n "$ADMIN_SITE" ]]; then
-    case ",${SYNTROPY_CORS_ORIGINS:-}," in
-      *",https://admin.syntropy.com.ng,"*) ;;
-      *) echo "WARN: CADDY_ADMIN_SITE is set but SYNTROPY_CORS_ORIGINS lacks https://admin.syntropy.com.ng; the console cannot call the API" >&2 ;;
-    esac
-    log "Caddy admin console: https://${ADMIN_SITE} -> admin:8080"
+    log "Caddy platform console: https://${ADMIN_SITE} -> web:3000 (same Next.js build; host routing serves /platform)"
     cat > "$OPTIONAL_DIR/admin.caddy" <<EOF
 ${ADMIN_SITE} {
 	header {
 		-Server
 	}
-	reverse_proxy admin:8080
+	reverse_proxy web:3000
 }
 EOF
   fi

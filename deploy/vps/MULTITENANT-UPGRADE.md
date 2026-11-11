@@ -1,7 +1,7 @@
 # Multitenant upgrade runbook (single-tenant prod → multitenant)
 
 This runbook takes the live single-tenant VPS to the multitenant code (migrations
-000056–000065). Follow it in order. Stop at any FAIL. The live router
+000056–000078). Follow it in order. Stop at any FAIL. The live router
 `bbccb1b3-ad51-463b-a6bc-3fec691eb21b` (org `506a3ec4-…`, tunnel IP `10.0.0.2`)
 must keep authenticating the whole time.
 
@@ -53,7 +53,7 @@ The preflight must end with `0 FAIL`. It checks:
 A WARN that `SYNTROPY_RADIUS_SECRET` differs from the DB catch-all needs a decision:
 
 - The API rewrites the catch-all from env on start.
-- 000065 copies the DB secret, which is the one the router uses today, into the tunnel row before the API starts. So the tunnel path keeps working.
+- 000069 copies the DB secret, which is the one the router uses today, into the tunnel row before the API starts. So the tunnel path keeps working.
 - The public path then uses the env secret. Either make env match, or confirm what the router is configured with.
 
 ## 3. Rehearse on the real dump (laptop)
@@ -94,8 +94,8 @@ Then run `./deploy/vps/preflight-multitenant.sh deploy/compose/.env` again again
 C="docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml"
 $C up -d postgres
 $C up -d postgres-roles        # creates/updates syntropy_worker, grants
-$C up -d api                   # runs 000056..000065, then EnsurePlatformNAS
-$C logs api | grep -Ei 'migrat|000065|error' | tail
+$C up -d api                   # runs 000056..000078, then EnsurePlatformNAS
+$C logs api | grep -Ei 'migrat|000069|000078|error' | tail
 $C exec -T postgres psql -U postgres -d syntropy -Atc "select version, dirty from schema_migrations"   # 65|f
 $C restart postgres-roles      # grants on objects created by the new migrations
 $C up -d worker radius web hub-agent
@@ -111,7 +111,7 @@ $C logs api | grep setup_url
 
 ### Admin console
 
-- The console (`apps/admin`) is the only place a platform-admin token is minted (origin `https://admin.syntropy.com.ng`).
+- The platform console is the same Next.js build on `admin.syntropy.com.ng` (Caddy → `web:3000`, host routing to `/platform`). Plat is minted only for origins in `SYNTROPY_ADMIN_ORIGINS` (default `https://admin.syntropy.com.ng`). The tenant site never receives a plat token.
 - To publish it on the VPS stack:
   - set `CADDY_ADMIN_SITE=admin.syntropy.com.ng`;
   - add `https://admin.syntropy.com.ng` to `SYNTROPY_CORS_ORIGINS`;
@@ -123,7 +123,7 @@ $C logs api | grep setup_url
 ## 6. RADIUS forwarding switch (staged)
 
 1. **Leave the tunnel DNAT unapplied at first.** The router keeps using the public path through the `syntropy-cgnat` catch-all. Check that a hotspot login works and that `radacct` still gets updates.
-2. Check that 000065 added the tunnel client. It must return one row with `secret_matches = t`:
+2. Check that 000069 added the tunnel client. It must return one row with `secret_matches = t`:
    ```sql
    select nasname, shortname, description,
           secret = (select secret from nas where nasname='0.0.0.0/0') as secret_matches

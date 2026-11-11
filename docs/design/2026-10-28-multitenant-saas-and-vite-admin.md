@@ -1,3 +1,5 @@
+> **Retired (2026-11-11).** The Vite `apps/admin` console described in this document has been removed. The platform console is the same Next.js build (`apps/web`) on `admin.syntropy.com.ng`, host-routed to `/platform/*`, with a memory-only session and a host-only refresh cookie. Plat is minted only for `SYNTROPY_ADMIN_ORIGINS`. See the [system console PRD](../prd/2026-11-01-system-console-prd.md) and `deploy/vps/MULTITENANT-UPGRADE.md`.
+
 # Syntropy multi-tenant SaaS on the current OpenShip VPS, and a Vite platform console
 
 | Field | Value |

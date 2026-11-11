@@ -24,7 +24,7 @@ This folder is the **single source of truth** for product, architecture, interfa
 
 > **Syntropy Core** (Golang Web API) is the system of record and only service façade.  
 > **Next.js** is where an organization signs in and works, and where guests use the captive portal. It never talks to PostgreSQL, FreeRADIUS, Paystack secrets, or routers.  
-> The Vite app on `admin.syntropy.com.ng` is where the owners of Syntropy operate the platform. Organizations sign in on Next.js. **Pulse** stays Flutter. See the [2026-10-28 multi-tenant design](./design/2026-10-28-multitenant-saas-and-vite-admin.md).
+> The platform console is the same Next.js app on `admin.syntropy.com.ng` (`/platform/*`). Organizations sign in on the tenant host. **Pulse** stays Flutter. The 2026-10-28 Vite design is retired; see the [system console PRD](./prd/2026-11-01-system-console-prd.md).
 
 ---
 
@@ -104,7 +104,7 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | **Contabo / VPS install** | [`ops/2026-08-07-contabo-vps-install.md`](./ops/2026-08-07-contabo-vps-install.md) | `deploy/vps/deploy.sh` one-command deploy |
 | **OpenShip VPS** | [`ops/2026-10-03-openship-vps-self-deploy.md`](./ops/2026-10-03-openship-vps-self-deploy.md) | New project on the existing OpenShip server; edge serves `syntropy.com.ng` |
 | **Multi-tenant external portal and AAA** | [`design/2026-10-24-multitenant-external-portal-aaa.md`](./design/2026-10-24-multitenant-external-portal-aaa.md) | Earlier draft. Input to the 2026-10-28 design. Not re-reviewed on its own. |
-| **Multi-tenant SaaS and Vite admin** | [`design/2026-10-28-multitenant-saas-and-vite-admin.md`](./design/2026-10-28-multitenant-saas-and-vite-admin.md) | Current deployment, org isolation, RADIUS tiers. Vite is the platform portal for Syntropy's owners. Next.js is the organization app. |
+| **Multi-tenant SaaS** | [`design/2026-10-28-multitenant-saas-and-vite-admin.md`](./design/2026-10-28-multitenant-saas-and-vite-admin.md) | Org isolation and RADIUS tiers. The Vite console described there is retired: the platform console is Next.js on the admin host. |
 
 ### 4. Domain language
 

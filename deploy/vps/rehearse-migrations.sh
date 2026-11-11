@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rehearse the multitenant upgrade (migrations 000054-000065) on a COPY of a
+# Rehearse the multitenant upgrade (migrations 000054-000078) on a COPY of a
 # database dump, in a throwaway local Postgres container that is deleted at
 # the end. Nothing here connects to production.
 #
@@ -131,7 +131,7 @@ if [[ "$(psql_super -At -c "SELECT count(*) FROM routers WHERE id = '$LIVE_ROUTE
   check "another org sees none of them" \
     "BEGIN; SET LOCAL ROLE syntropy_app; SELECT set_config('syntropy.org_id', gen_random_uuid()::text, true) IS NOT NULL AND (SELECT count(*) FROM routers) = 0; ROLLBACK" "t"
   host=$(psql_super -At -c "SELECT host(wg_allowed_ip) FROM routers WHERE id = '$LIVE_ROUTER'")
-  check "live router $host has a RADIUS tunnel client (000065)" \
+  check "live router $host has a RADIUS tunnel client (000069)" \
     "SELECT syntropy_radius_client('$host'::inet) IS NOT NULL" "t"
   check "tunnel client secret equals the platform catch-all secret" \
     "SELECT syntropy_radius_client('$host'::inet) = (SELECT secret FROM nas WHERE nasname = '0.0.0.0/0' LIMIT 1)" "t"

@@ -1,3 +1,5 @@
+> **Updated 2026-11-11.** The Vite `apps/admin` console is retired. The platform console is the Next.js app on `admin.syntropy.com.ng` (`/platform/*`), from the same build as the tenant site. Details that name Vite, nginx:8080, `VITE_API_ORIGIN`, or `SYNTROPY_ADMIN_API_ORIGIN` are historical; the current contract is the "Current hosting and session" section at the end.
+
 # Product Requirements Document (PRD)
 
 # Syntropy platform console (SaaS operator console)
@@ -5,7 +7,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Document type** | Product Requirements Document (PRD) |
-| **Product** | Syntropy platform console (`apps/admin`), served at `admin.syntropy.com.ng` |
+| **Product** | Syntropy platform console (Next.js `apps/web` on `admin.syntropy.com.ng`, `/platform/*`) |
 | **Company** | Salanium Technologies |
 | **Version** | `2.1.1` |
 | **Status** | Draft for owner review. Owner decisions of 2026-11-04 applied (§17). |
@@ -1015,3 +1017,24 @@ Decided items are marked **Decided (owner, 2026-11-04)**.
 | Product owner | TBD | | |
 | API lead | TBD | | |
 | Platform operator | TBD | | |
+
+
+## Current hosting and session (2026-11-11)
+
+The Vite console (`apps/admin`) has been deleted. One Next.js build (`apps/web`) serves two hosts:
+
+- **Tenant host** (`syntropy.com.ng`): organization console (`/admin`), agent desk, captive portal. `/platform/**` and the retired `/setup-admin` return 404.
+- **Admin host** (`admin.syntropy.com.ng`, or the first DNS label `admin`, or `SYNTROPY_ADMIN_HOSTS`): only `/platform/**` plus shared `/v1` and assets. `/` redirects to `/platform`. Everything else 404s. Caddy (and OpenShip) points this hostname at the same `web:3000` container.
+
+Session separation:
+
+- Plat is minted only when the request Origin is in `SYNTROPY_ADMIN_ORIGINS` (default `https://admin.syntropy.com.ng`). The tenant host cannot obtain it.
+- On the admin host the access token lives in memory. The refresh credential is the host-only, HttpOnly, SameSite=Strict `syntropy_refresh` cookie (`Path=/v1/auth`). Cookie refresh with `X-Syntropy-Client: admin` re-mints plat. JSON body refresh never mints plat.
+- The tenant site stores no platform token (leftovers are dropped) and shows no platform nav.
+- The admin host sends a nonce-strict CSP. The tenant host sends a baseline CSP (`object-src 'none'; frame-ancestors 'none'`) plus the usual security headers.
+
+Platform plans are written only through audited SECURITY DEFINER functions. The catalog seeds a single unbilled `operator` plan (1 site, 2 routers); prices are set in the console. MRR counts only active Paystack subscriptions on priced plans.
+
+Email (Resend) is enabled only when both `RESEND_API_KEY` and `SYNTROPY_EMAIL_FROM` are set. Superadmins cannot issue password-reset links for platform admins.
+
+Env (names only): `SYNTROPY_ADMIN_ORIGINS`, `SYNTROPY_ADMIN_HOSTS`, `SYNTROPY_TRUSTED_PROXY_CIDRS`, `SYNTROPY_EMAIL_FROM`, `RESEND_API_KEY`, `CADDY_ADMIN_SITE`. `SYNTROPY_ADMIN_API_ORIGIN` and `VITE_API_ORIGIN` are gone. `admin.syntropy.com.ng` is no longer a CORS origin (calls are same-origin).

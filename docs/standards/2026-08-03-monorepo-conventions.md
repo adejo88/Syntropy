@@ -24,8 +24,7 @@
 ```
 /
   apps/
-    web/                    # Next.js — organization app and portal
-    admin/                  # Vite — system console, not the organization app
+    web/                    # Next.js — tenant host (org app, portal) and admin host (/platform)
   services/
     api/                    # Syntropy Core: Go Web API + workers + Ledger domain
     hub-agent/              # Syntropy Edge control-plane side (prefer services/)
@@ -58,7 +57,6 @@
 | Path | Suite / owns |
 | :--- | :--- |
 | `apps/web` | **Gate** + admin + agent desk (KD-HLD-2). Pulse the phone client is `apps/pulse` (ADR 0011). |
-| `apps/admin` | System console (`@syntropy/admin`) on `admin.syntropy.com.ng`. |
 | `apps/pulse` | **Pulse** Flutter client (`syntropy_pulse`). Calls Core `/v1` only. |
 | `services/api` | **Core** + **Ledger** domain: REST, webhooks, outbox, workers |
 | `services/hub-agent` | **Edge** hub: WG peer ops + CoA egress (may start in `deploy/` stub) |
@@ -67,7 +65,7 @@
 | `docs/*` | Product/engineering authority; dated filenames where noted |
 | Root | Workspace README, global ignore, CI entry, tool versions |
 
-`apps/web` is the organization app and the portal. Owners, staff, and agents stay on `syntropy.com.ng`, including `/admin` and `/agent`, and guests stay on `/p/[slug]`. `apps/admin` is the system console for a Syntropy system administrator. It is not an organization home, and it does not replace those Next.js routes.
+`apps/web` is a single Next.js build that serves two hosts. The tenant host (`syntropy.com.ng`) is the organization app: `/admin` and `/agent` for owners and staff, `/p/[slug]` for guests. The admin host (`admin.syntropy.com.ng`) serves only `/platform/*`, the Syntropy platform console. The Vite `apps/admin` console has been removed.
 
 Do **not** put application source under `docs/`. Do **not** put secrets under `deploy/` checked into git.  
 Do **not** split suite names into separate production services until an ADR requires it.
