@@ -179,15 +179,18 @@ func TestPlatformSubscriptionMigration(t *testing.T) {
 
 	// Later migrations reference platform_plans. Roll them back in order
 	// before 000061's down, which drops the billing tables.
-	for _, file := range []string{
-		"000067_platform_org_directory_details.down.sql",
-		"000066_onboarding_capability.down.sql",
-		"000065_owner_billing_checkout.down.sql",
-		"000064_platform_revenue_analytics.down.sql",
-		"000063_audit_actor_device_no_fk.down.sql",
-		"000062_platform_subscription_read.down.sql",
-		"000061_platform_subscription.down.sql",
-	} {
+	var downs []string
+	all, err := FS.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range all {
+		if strings.HasSuffix(f.Name(), ".down.sql") && f.Name() >= "000061_" {
+			downs = append(downs, f.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(downs)))
+	for _, file := range downs {
 		down, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

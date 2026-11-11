@@ -197,9 +197,17 @@ func (h *Handler) GrantAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Email string `json:"email"`
+		Role  string `json:"role"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid json")
+		return
+	}
+	if body.Role == "" {
+		body.Role = middleware.PlatformRoleSupport
+	}
+	if body.Role != middleware.PlatformRoleSuperadmin && body.Role != middleware.PlatformRoleSupport {
+		writeOrgErr(w, ErrInvalidRole)
 		return
 	}
 	userID, err := h.svc.GrantAdmin(r.Context(), actor.UserID, body.Email)
@@ -207,9 +215,14 @@ func (h *Handler) GrantAdmin(w http.ResponseWriter, r *http.Request) {
 		writeOrgErr(w, err)
 		return
 	}
+	if err := h.svc.SetRole(r.Context(), actor.UserID, userID, body.Role); err != nil {
+		writeOrgErr(w, err)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"user_id":           userID,
 		"is_platform_admin": true,
+		"role":              body.Role,
 	})
 }
 
@@ -222,6 +235,13 @@ func (h *Handler) RevokeAdmin(w http.ResponseWriter, r *http.Request) {
 	userID, err := uuid.Parse(chi.URLParam(r, "userId"))
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid user id")
+		return
+	}
+	if last, err := h.svc.lastSuperadmin(r.Context(), userID); err != nil {
+		writeOrgErr(w, err)
+		return
+	} else if last {
+		writeOrgErr(w, ErrLastSuperadmin)
 		return
 	}
 	if err := h.svc.RevokeAdmin(r.Context(), actor.UserID, userID); err != nil {
@@ -249,8 +269,39 @@ func pathOrg(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	return id, true
 }
 
+// Undelete handles POST /v1/platform/orgs/{orgId}/undelete.
+func (h *Handler) Undelete(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	orgID, ok := pathOrg(w, r)
+	if !ok {
+		return
+	}
+	var body confirmBody
+	if err := httpx.DecodeJSON(r, &body); err != nil || body.ConfirmName == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "confirm_name is required")
+		return
+	}
+	org, err := h.svc.Undelete(r.Context(), actor.UserID, orgID, body.ConfirmName)
+	if err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, org)
+}
+
 func writeOrgErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrOrgPurged):
+		httpx.WriteError(w, http.StatusGone, "ORG_PURGED", "Organization data was purged and cannot be restored")
+	case errors.Is(err, ErrOrgDeleted):
+		httpx.WriteError(w, http.StatusConflict, "ORG_DELETED", "Organization is deleted; use undelete")
+	case errors.Is(err, ErrNotDeleted):
+		httpx.WriteError(w, http.StatusConflict, "ORG_NOT_DELETED", "Organization is not deleted")
+	case errors.Is(err, ErrUndeleteWindow):
+		httpx.WriteError(w, http.StatusConflict, "RESTORE_WINDOW_CLOSED", "The 30-day restore window has ended")
 	case errors.Is(err, ErrExportNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "EXPORT_NOT_FOUND", "Export not found")
 	case errors.Is(err, ErrNotFound):
@@ -277,6 +328,10 @@ func writeOrgErr(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusConflict, "PLAN_CODE_EXISTS", "A plan with this code already exists")
 	case errors.Is(err, ErrPlanInUse):
 		httpx.WriteError(w, http.StatusConflict, "PLAN_IN_USE", "Plan has subscribers and cannot be deleted. Archive it instead.")
+	case errors.Is(err, ErrLastSuperadmin):
+		httpx.WriteError(w, http.StatusConflict, "LAST_SUPERADMIN", "At least one superadmin must remain")
+	case errors.Is(err, ErrInvalidRole):
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_ROLE", `role must be "superadmin" or "support"`)
 	case errors.Is(err, ErrInvalidInput):
 		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "Invalid platform request")
 	case errors.Is(err, ErrForbidden):

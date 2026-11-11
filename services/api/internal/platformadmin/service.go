@@ -45,46 +45,37 @@ var (
 
 // SeedConfig is the env-driven platform admin bootstrap.
 type SeedConfig struct {
-	Email       string
-	OrgName     string
-	DisplayName string
-	// PublicAppBase is the web origin the setup URL points at.
-	PublicAppBase string
+	Email string
+	// ConsoleBase is the admin console origin the setup URL points at
+	// (default auth.AdminOrigin).
+	ConsoleBase string
 }
 
 // TenantProvisioner is the full tenant-creation pipeline (org + owner + network
-// profile + provision job). The seeder routes through it so the platform
-// admin's workspace is identical to a self-serve one — in particular the
-// org_network_profiles row router bootstrap requires.
+// profile + provision job), used by console org creation (FR-42).
 type TenantProvisioner interface {
 	CreateOrganization(ctx context.Context, req onboard.CreateRequest) (onboard.CreateResult, error)
 }
 
-// Seed ensures a platform admin exists for Email. Idempotent and safe on every
-// startup:
+// ErrSeedUnknownEmail means SYNTROPY_PLATFORM_ADMIN_EMAIL has no account.
+// FR-58: the seed never creates an org or user.
+var ErrSeedUnknownEmail = errors.New("platformadmin: SYNTROPY_PLATFORM_ADMIN_EMAIL has no account; create the user first (the seed creates no org or user)")
+
+// Seed promotes an existing account to platform admin and, while it has not
+// set a password through the console, logs a one-time console setup URL
+// (<console>/setup?t=...). Idempotent:
 //
 //   - email empty                  -> no-op (feature off)
-//   - user missing                 -> provision org + owner through the full onboarding pipeline, then issue a setup token
+//   - user missing                 -> ErrSeedUnknownEmail; nothing is written
 //   - user present, still unset-up -> (re)issue the setup token
-//   - user present and set up      -> no-op (promotion to platform admin only)
+//   - user present and set up      -> promotion only
 //
-// "Unset-up" is encoded as setup_token_hash being non-NULL; CompleteSetup
-// clears it, so a fresh token is minted on every startup until the operator
-// finishes. The only credential material in the environment is the email.
-func Seed(ctx context.Context, pool *pgxpool.Pool, provisioner TenantProvisioner, cfg SeedConfig) error {
+// "Unset-up" is setup_token_hash being non-NULL; CompleteSetup clears it.
+func Seed(ctx context.Context, pool *pgxpool.Pool, cfg SeedConfig) (string, error) {
 	email := strings.TrimSpace(strings.ToLower(cfg.Email))
 	if email == "" {
-		return nil
+		return "", nil
 	}
-	orgName := strings.TrimSpace(cfg.OrgName)
-	if orgName == "" {
-		orgName = "Platform"
-	}
-	display := strings.TrimSpace(cfg.DisplayName)
-	if display == "" {
-		display = "Platform Admin"
-	}
-
 	var (
 		userID     uuid.UUID
 		needsSetup bool
@@ -92,75 +83,52 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, provisioner TenantProvisioner
 	err := pool.QueryRow(ctx, `
 		SELECT id, setup_token_hash IS NOT NULL FROM users WHERE email = $1
 	`, email).Scan(&userID, &needsSetup)
-	switch {
-	case err == nil:
-		// existing account; needsSetup already reflects the token column
-	case errors.Is(err, pgx.ErrNoRows):
-		// Provision through the same pipeline the web form uses so the org
-		// carries a network profile and provision job, not just an owner. The
-		// password is bcrypt-hashed inside and never disclosed — the account
-		// has no usable login until setup completes.
-		discard := make([]byte, 32)
-		if _, err := rand.Read(discard); err != nil {
-			return fmt.Errorf("platformadmin: discard secret: %w", err)
-		}
-		res, err := provisioner.CreateOrganization(ctx, onboard.CreateRequest{
-			OwnerName: display,
-			Email:     email,
-			Password:  base64.RawURLEncoding.EncodeToString(discard),
-			OrgName:   orgName,
-		})
-		if err != nil && !errors.Is(err, onboard.ErrConflict) {
-			return fmt.Errorf("platformadmin: provision org/owner: %w", err)
-		}
-		// Re-read rather than assume: on a lost create race the winning
-		// instance may already have minted a token (or the account may even be
-		// set up), and forcing needsSetup here would mint a live setup token
-		// for an account that already has a password.
-		if err := pool.QueryRow(ctx, `SELECT id, setup_token_hash IS NOT NULL FROM users WHERE email = $1`, email).Scan(&userID, &needsSetup); err != nil {
-			return fmt.Errorf("platformadmin: post-create lookup: %w", err)
-		}
-		if res.JobID != uuid.Nil {
-			// The provision job runs synchronously; if the platform edge was
-			// not ready yet (strict mode fails the inventory step), the setup
-			// URL below still lets the operator in, and this link retries it.
-			slog.Info("platform admin workspace provisioned",
-				"org_id", res.OrgID,
-				"job_id", res.JobID,
-				"provisioning_url", strings.TrimRight(cfg.PublicAppBase, "/")+
-					"/onboarding/provisioning?job="+res.JobID.String()+"&c="+res.CompleteToken,
-			)
-		}
-	default:
-		return fmt.Errorf("platformadmin: lookup user: %w", err)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrSeedUnknownEmail
 	}
-
-	if _, err := pool.Exec(ctx, `UPDATE users SET is_platform_admin = TRUE WHERE id = $1 AND NOT is_platform_admin`, userID); err != nil {
-		return fmt.Errorf("platformadmin: set flag: %w", err)
-	}
-	if !needsSetup {
-		return nil
-	}
-
-	raw, hash, err := newSetupToken()
 	if err != nil {
-		return fmt.Errorf("platformadmin: token: %w", err)
+		return "", fmt.Errorf("platformadmin: lookup user: %w", err)
+	}
+	tag, err := pool.Exec(ctx, `UPDATE users SET is_platform_admin = TRUE, platform_role = COALESCE(platform_role, 'superadmin'), updated_at = now() WHERE id = $1 AND NOT is_platform_admin`, userID)
+	if err != nil {
+		return "", fmt.Errorf("platformadmin: set flag: %w", err)
+	}
+	promoted := tag.RowsAffected() == 1
+	if !needsSetup && !promoted {
+		return "", nil
+	}
+	setupURL := ""
+	if needsSetup {
+		raw, hash, err := newSetupToken()
+		if err != nil {
+			return "", fmt.Errorf("platformadmin: token: %w", err)
+		}
+		if _, err := pool.Exec(ctx, `
+			UPDATE users SET setup_token_hash = $2, setup_token_expires_at = $3 WHERE id = $1
+		`, userID, hash, time.Now().UTC().Add(SetupTokenTTL)); err != nil {
+			return "", fmt.Errorf("platformadmin: store token: %w", err)
+		}
+		base := strings.TrimRight(cfg.ConsoleBase, "/")
+		if base == "" {
+			base = auth.AdminOrigin
+		}
+		setupURL = base + "/setup?t=" + raw
 	}
 	if _, err := pool.Exec(ctx, `
-		UPDATE users SET setup_token_hash = $2, setup_token_expires_at = $3
-		WHERE id = $1
-	`, userID, hash, time.Now().UTC().Add(SetupTokenTTL)); err != nil {
-		return fmt.Errorf("platformadmin: store token: %w", err)
+		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
+		VALUES (NULL, NULL, 'system', 'platform.admin_seed', 'user', $1, jsonb_build_object('promoted', $2::boolean, 'setup_link_issued', $3::boolean))
+	`, userID, promoted, setupURL != ""); err != nil {
+		return "", fmt.Errorf("platformadmin: audit seed: %w", err)
 	}
-
-	base := strings.TrimRight(cfg.PublicAppBase, "/")
-	slog.Warn("platform admin setup required",
-		"email", email,
-		"setup_url", base+"/setup-admin?t="+raw,
-		"expires_at", time.Now().UTC().Add(SetupTokenTTL).Format(time.RFC3339),
-		"hint", "open the setup_url once to choose the platform admin password; it is valid for 24h and re-issued on api restart if unused",
-	)
-	return nil
+	if setupURL != "" {
+		slog.Warn("platform admin setup required",
+			"email", email,
+			"setup_url", setupURL,
+			"expires_at", time.Now().UTC().Add(SetupTokenTTL).Format(time.RFC3339),
+			"hint", "open the setup_url once to choose the password; valid 24h and re-issued on api restart if unused",
+		)
+	}
+	return setupURL, nil
 }
 
 // CompleteSetup swaps the discard password for the operator's choice, consuming

@@ -55,7 +55,7 @@ for needle in \
   'ipaddr = 10.0.0.0/24' \
   'proto = udp' \
   'dynamic_clients = dynamic_clients' \
-  'max_clients = 64' \
+  'max_clients = 1024' \
   'require_message_authenticator = yes' \
   'limit_proxy_state = yes'
 do

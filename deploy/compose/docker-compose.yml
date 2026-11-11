@@ -278,6 +278,32 @@ services:
       start_period: 40s
     networks: [syntropy]
 
+  # Platform system console (apps/admin). Internal only: Caddy serves it on
+  # CADDY_ADMIN_SITE (admin.syntropy.com.ng) when remote-bootstrap writes
+  # caddy-optional/admin.caddy. The API mints the plat claim only for the
+  # https://admin.syntropy.com.ng origin, so that origin must also be in
+  # SYNTROPY_CORS_ORIGINS.
+  admin:
+    build:
+      context: ../..
+      dockerfile: apps/admin/Dockerfile
+      args:
+        VITE_API_ORIGIN: ${SYNTROPY_ADMIN_API_ORIGIN:-https://syntropy.com.ng}
+    image: ${SYNTROPY_ADMIN_IMAGE:-syntropy/admin:${SYNTROPY_IMAGE_TAG:-production}}
+    container_name: syntropy-admin
+    hostname: admin
+    restart: unless-stopped
+    expose:
+      - "8080"
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks: [syntropy]
+
   # Edge control: peers + CoA. Host network so `wg set` manages native WireGuard.
   # MUST bind 0.0.0.0:8090 (not 127.0.0.1) so api/worker can reach via host.docker.internal.
   # Block public 8090 with host firewall (deploy opens only 80/443/1812/1813/51820).

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -45,6 +45,18 @@ export type SessionStatsCardProps = {
   lookupBusy?: boolean;
 };
 
+function parseRateLimit(rateLimit: string | null | undefined): { up: string; down: string } | null {
+  if (!rateLimit) return null;
+  const parts = rateLimit.split("/");
+  if (parts.length >= 2) {
+    return {
+      up: parts[0].trim(),
+      down: parts[1].split(" ")[0].trim(),
+    };
+  }
+  return { up: rateLimit, down: rateLimit };
+}
+
 export function SessionStatsCard({
   stats,
   slug,
@@ -65,9 +77,14 @@ export function SessionStatsCard({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState("");
 
-  useEffect(() => {
-    setCountdown(stats?.seconds_remaining ?? null);
-  }, [stats?.seconds_remaining]);
+  // Re-seed the local ticker when a poll brings a new remaining time
+  // (adjusting state during render rather than in an effect).
+  const polledRemaining = stats?.seconds_remaining ?? null;
+  const [seededFrom, setSeededFrom] = useState(polledRemaining);
+  if (polledRemaining !== seededFrom) {
+    setSeededFrom(polledRemaining);
+    setCountdown(polledRemaining);
+  }
 
   useEffect(() => {
     if (countdown === null || countdown <= 0) return;
@@ -124,17 +141,9 @@ export function SessionStatsCard({
   const timeComp = formatTimeComponents(remainingSecs);
 
   // Speed Limit Breakdown (e.g. "5M/10M" -> Upload 5M, Download 10M)
-  const rateLimitParts = useMemo(() => {
-    if (!stats.rate_limit) return null;
-    const parts = stats.rate_limit.split("/");
-    if (parts.length >= 2) {
-      return {
-        up: parts[0].trim(),
-        down: parts[1].split(" ")[0].trim(),
-      };
-    }
-    return { up: stats.rate_limit, down: stats.rate_limit };
-  }, [stats.rate_limit]);
+  // Plain derivation (no hook): this runs after an early return, and the
+  // string split is too cheap to memoize.
+  const rateLimitParts = parseRateLimit(stats.rate_limit);
 
   if (!isConnected) {
     return (
