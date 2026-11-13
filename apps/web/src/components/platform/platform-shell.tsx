@@ -3,13 +3,19 @@
 import type { CSSProperties, ReactNode } from "react";
 import Link from "next/link";
 import {
+  Activity,
   Building2,
+  ClipboardList,
+  HeartPulse,
   KeyRound,
   Layers,
   LogOut,
+  Mail,
+  Radio,
   ShieldCheck,
   ShieldEllipsis,
   TrendingUp,
+  Users,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,18 +37,31 @@ import { usePlatformRole, usePlatformSession } from "@/components/platform/use-p
 
 const groups = [
   {
-    label: "Platform",
+    label: "Operate",
     items: [
+      { href: "/platform", label: "Overview", icon: Activity, exact: true },
       { href: "/platform/organizations", label: "Organizations", icon: Building2 },
-      { href: "/platform/revenue", label: "Revenue & metrics", icon: TrendingUp },
-      { href: "/platform/plans", label: "Plans", icon: Layers },
-      { href: "/platform/activation-codes", label: "Activation codes", icon: KeyRound },
-      { href: "/platform/admins", label: "Platform admins", icon: ShieldCheck },
+      { href: "/platform/fleet", label: "Fleet", icon: Radio },
+      { href: "/platform/users", label: "Users", icon: Users },
+      { href: "/platform/audit", label: "Audit log", icon: ClipboardList },
+      { href: "/platform/health", label: "Health", icon: HeartPulse },
+      { href: "/platform/emails", label: "Emails", icon: Mail },
     ],
   },
   {
-    label: "Account",
-    items: [{ href: "/platform/security", label: "Security (MFA)", icon: ShieldEllipsis }],
+    label: "Access",
+    items: [
+      { href: "/platform/admins", label: "Platform admins", icon: ShieldCheck },
+      { href: "/platform/security", label: "Security (MFA)", icon: ShieldEllipsis },
+    ],
+  },
+  {
+    label: "Billing",
+    items: [
+      { href: "/platform/revenue", label: "Revenue & metrics", icon: TrendingUp },
+      { href: "/platform/plans", label: "Plans", icon: Layers },
+      { href: "/platform/activation-codes", label: "Activation codes", icon: KeyRound },
+    ],
   },
 ];
 

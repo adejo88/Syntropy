@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { PlatformGate } from "@/components/platform/platform-gate";
 
 // Rendered per request so Next can stamp the CSP nonce from proxy.ts onto
@@ -12,5 +12,9 @@ export const metadata: Metadata = {
 };
 
 export default function PlatformLayout({ children }: { children: ReactNode }) {
-  return <PlatformGate>{children}</PlatformGate>;
+  return (
+    <PlatformGate>
+      <Suspense fallback={null}>{children}</Suspense>
+    </PlatformGate>
+  );
 }

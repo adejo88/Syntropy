@@ -17,7 +17,7 @@ import {
   User,
 } from "lucide-react";
 import { PlatformShell } from "@/components/platform/platform-shell";
-import { usePlatformSession } from "@/components/platform/use-platform-session";
+import { usePlatformRole, usePlatformSession } from "@/components/platform/use-platform-session";
 import {
   authFailed,
   formatNaira,
@@ -25,6 +25,7 @@ import {
   formatWhen,
   listOrgs,
   message,
+  purgeDaysLeft,
   type OrgRow,
 } from "@/lib/platform-api";
 import {
@@ -48,7 +49,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
 
-type FilterTab = "all" | "active" | "trialing" | "paying" | "operator" | "suspended";
+type FilterTab = "all" | "active" | "trialing" | "paying" | "operator" | "suspended" | "deleted";
 
 export default function PlatformOrganizationsPage() {
   const { token, logout } = usePlatformSession();
@@ -74,6 +75,7 @@ function OrganizationsContent({
   token: string;
   onForbidden: () => void;
 }) {
+  const { canWrite } = usePlatformRole();
   const [rows, setRows] = useState<OrgRow[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -172,6 +174,7 @@ function OrganizationsContent({
         paying: 0,
         operator: 0,
         suspended: 0,
+        deleted: 0,
       };
     }
     return {
@@ -183,6 +186,7 @@ function OrganizationsContent({
       ).length,
       operator: rows.filter((r) => r.billing_source === "operator").length,
       suspended: rows.filter((r) => r.status === "suspended").length,
+      deleted: rows.filter((r) => r.status === "deleted" || r.deleted_at).length,
     };
   }, [rows]);
 
@@ -206,6 +210,7 @@ function OrganizationsContent({
         matchesFilter = row.subscription_status === "active" && row.billing_source !== "operator";
       } else if (activeTab === "operator") matchesFilter = row.billing_source === "operator";
       else if (activeTab === "suspended") matchesFilter = row.status === "suspended";
+      else if (activeTab === "deleted") matchesFilter = row.status === "deleted" || Boolean(row.deleted_at);
 
       return matchesSearch && matchesFilter;
     });
@@ -224,6 +229,14 @@ function OrganizationsContent({
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {canWrite ? (
+            <Link
+              href="/platform/organizations/new"
+              className={cn(buttonVariants({ size: "sm" }), "h-9 px-3")}
+            >
+              Create organization
+            </Link>
+          ) : null}
           <Button
             variant="outline"
             size="sm"
@@ -348,6 +361,7 @@ function OrganizationsContent({
               { id: "paying", label: "Paid", count: tabCounts.paying },
               { id: "operator", label: "Operator", count: tabCounts.operator },
               { id: "suspended", label: "Suspended", count: tabCounts.suspended },
+              { id: "deleted", label: "Deleted", count: tabCounts.deleted },
             ] as const
           ).map((tab) => {
             const active = activeTab === tab.id;
@@ -450,6 +464,12 @@ function OrganizationsContent({
                         >
                           <span>{org.name}</span>
                           <ExternalLink className="size-3 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+                          {org.deleted_at && !org.purged_at ? (
+                            <Badge variant="outline" className="ml-1">
+                              Restore in {purgeDaysLeft(org.purge_after) ?? "—"}d
+                            </Badge>
+                          ) : null}
+                          {org.purged_at ? <Badge variant="destructive">Purged</Badge> : null}
                         </Link>
 
                         {(org.owner_name || org.owner_email) && (

@@ -16,7 +16,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { PlatformShell } from "@/components/platform/platform-shell";
-import { usePlatformSession } from "@/components/platform/use-platform-session";
+import { usePlatformRole, usePlatformSession } from "@/components/platform/use-platform-session";
+import {
+  OrgMembersPanel,
+  OrgUndeletePanel,
+  OrgUsagePanel,
+} from "@/components/platform/org-lifecycle-panels";
 import {
   authFailed,
   clearSupportSession,
@@ -101,6 +106,7 @@ function OrgDetailContent({
   const [confirmDelete, setConfirmDelete] = useState("");
 
   const protectedOrg = isProtectedOrg(id);
+  const { canWrite } = usePlatformRole();
 
   useEffect(() => {
     let cancel = false;
@@ -227,6 +233,11 @@ function OrgDetailContent({
     }
   }
 
+  async function reloadOrg() {
+    const refreshed = await getOrg(id, token);
+    setOrg(refreshed);
+  }
+
   return (
     <div className="space-y-6">
       <div>
@@ -281,8 +292,14 @@ function OrgDetailContent({
             <span>View Subscription</span>
             <ExternalLink className="size-3.5" />
           </Link>
+          <Link
+            href={`/platform/fleet?org_id=${id}`}
+            className={cn(buttonVariants({ variant: "outline", size: "sm" }), "gap-1.5")}
+          >
+            <span>Fleet</span>
+          </Link>
 
-          {!protectedOrg && (
+          {!protectedOrg && canWrite && (
             <Button
               variant="outline"
               size="sm"
@@ -315,6 +332,16 @@ function OrgDetailContent({
           <AlertTitle>Operation Notice</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
+      ) : null}
+
+      {org ? (
+        <OrgUndeletePanel
+          org={org}
+          token={token}
+          canWrite={canWrite}
+          onForbidden={onForbidden}
+          onChanged={() => void reloadOrg()}
+        />
       ) : null}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -545,7 +572,26 @@ function OrgDetailContent({
         </Card>
       </div>
 
-      {!protectedOrg && (
+      {org ? (
+        <>
+          <OrgUsagePanel
+            org={org}
+            token={token}
+            canWrite={canWrite && !org.deleted_at && !org.purged_at}
+            onForbidden={onForbidden}
+            onChanged={() => void reloadOrg()}
+          />
+          <OrgMembersPanel
+            org={org}
+            token={token}
+            canWrite={canWrite && !org.deleted_at && !org.purged_at}
+            onForbidden={onForbidden}
+            onChanged={() => void reloadOrg()}
+          />
+        </>
+      ) : null}
+
+      {!protectedOrg && canWrite && !org?.deleted_at && !org?.purged_at && (
         <Card className="border-destructive/40">
           <CardHeader>
             <CardTitle className="text-base uppercase tracking-wider font-semibold text-destructive flex items-center gap-2">

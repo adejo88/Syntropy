@@ -9,12 +9,16 @@ import {
   formatWhen,
   grantAdmin,
   listAdmins,
+  lockUser,
   message,
+  resetAdminMfa,
   revokeAdmin,
   setAdminRole,
+  unlockUser,
   type PlatformAdminRow,
   type PlatformRole,
 } from "@/lib/platform-api";
+import { lockReasonSchema } from "@/lib/platform-forms";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,7 +47,10 @@ export default function PlatformAdminsPage() {
 type Pending =
   | { kind: "grant"; email: string; role: PlatformRole }
   | { kind: "revoke"; row: PlatformAdminRow }
-  | { kind: "role"; row: PlatformAdminRow; role: PlatformRole };
+  | { kind: "role"; row: PlatformAdminRow; role: PlatformRole }
+  | { kind: "mfa"; row: PlatformAdminRow }
+  | { kind: "lock"; row: PlatformAdminRow }
+  | { kind: "unlock"; row: PlatformAdminRow };
 
 const roleLabel = (r: string) => (r === "superadmin" ? "Superadmin" : r === "support" ? "Support" : r);
 
@@ -57,6 +64,7 @@ function AdminsContent({ token, onForbidden }: { token: string; onForbidden: () 
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<PlatformRole>("support");
   const [pending, setPending] = useState<Pending | null>(null);
+  const [reason, setReason] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -91,9 +99,20 @@ function AdminsContent({ token, onForbidden }: { token: string; onForbidden: () 
       } else if (pending.kind === "revoke") {
         await revokeAdmin(pending.row.user_id, token);
         setSuccess(`Platform access removed for ${pending.row.email}.`);
-      } else {
+      } else if (pending.kind === "role") {
         await setAdminRole(pending.row.user_id, pending.role, token);
         setSuccess(`${pending.row.email} is now ${roleLabel(pending.role)}.`);
+      } else if (pending.kind === "mfa") {
+        await resetAdminMfa(pending.row.user_id, token);
+        setSuccess(`MFA was reset for ${pending.row.email}. They can sign in with a password and enrol again.`);
+      } else if (pending.kind === "lock") {
+        await lockUser(pending.row.user_id, reason.trim(), token);
+        setSuccess(`${pending.row.email} is disabled. Their sessions were revoked.`);
+        setReason("");
+      } else if (pending.kind === "unlock") {
+        await unlockUser(pending.row.user_id, reason.trim(), token);
+        setSuccess(`${pending.row.email} is active again.`);
+        setReason("");
       }
       setPending(null);
       await load();
@@ -194,6 +213,8 @@ function AdminsContent({ token, onForbidden }: { token: string; onForbidden: () 
                   {rows.map((row) => {
                     const self = row.user_id === me;
                     const other: PlatformRole = row.role === "superadmin" ? "support" : "superadmin";
+                    const activeSupers = rows.filter((r) => r.role === "superadmin" && r.status === "active").length;
+                    const lastSuper = row.role === "superadmin" && row.status === "active" && activeSupers <= 1;
                     return (
                       <TableRow key={row.user_id}>
                         <TableCell className="text-sm">
@@ -213,24 +234,56 @@ function AdminsContent({ token, onForbidden }: { token: string; onForbidden: () 
                         {canWrite && (
                           <TableCell className="space-x-1 text-right">
                             {self ? (
-                              <span className="text-xs text-muted-foreground">Ask another superadmin</span>
+                              <span className="text-xs text-muted-foreground">Ask another superadmin to change your role, MFA, or access</span>
                             ) : (
                               <>
                                 <Button
                                   variant="ghost"
                                   size="sm"
-                                  disabled={busy}
+                                  disabled={busy || lastSuper}
                                   onClick={() => setPending({ kind: "role", row, role: other })}
+                                  title={lastSuper ? "The last superadmin cannot be demoted" : undefined}
                                 >
                                   Make {roleLabel(other)}
                                 </Button>
+                                {row.mfa_enrolled ? (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={busy}
+                                    onClick={() => setPending({ kind: "mfa", row })}
+                                  >
+                                    Reset MFA
+                                  </Button>
+                                ) : null}
+                                {row.status === "active" ? (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={busy || lastSuper}
+                                    onClick={() => setPending({ kind: "lock", row })}
+                                    title={lastSuper ? "The last superadmin cannot be disabled" : undefined}
+                                  >
+                                    Disable
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={busy}
+                                    onClick={() => setPending({ kind: "unlock", row })}
+                                  >
+                                    Enable
+                                  </Button>
+                                )}
                                 <Button
                                   variant="ghost"
                                   size="sm"
-                                  disabled={busy}
+                                  disabled={busy || lastSuper}
                                   className="text-destructive"
                                   onClick={() => setPending({ kind: "revoke", row })}
                                   aria-label={`Remove platform access for ${row.email}`}
+                                  title={lastSuper ? "The last superadmin cannot be removed" : undefined}
                                 >
                                   <UserMinus className="size-3.5" aria-hidden /> Remove
                                 </Button>
@@ -256,23 +309,46 @@ function AdminsContent({ token, onForbidden }: { token: string; onForbidden: () 
                 ? "Add platform admin?"
                 : pending?.kind === "revoke"
                   ? "Remove platform access?"
-                  : "Change role?"}
+                  : pending?.kind === "mfa"
+                    ? "Reset MFA?"
+                    : pending?.kind === "lock"
+                      ? "Disable this administrator?"
+                      : pending?.kind === "unlock"
+                        ? "Enable this administrator?"
+                        : "Change role?"}
             </DialogTitle>
             <DialogDescription>
               {pending?.kind === "grant" &&
                 `${pending.email} will be able to sign in to this console as ${roleLabel(pending.role)}. ${
                   pending.role === "superadmin" ? "Superadmins can change every tenant and every admin." : "Support admins are read-only."
                 }`}
-              {pending?.kind === "revoke" && `${pending.row.email} will lose platform access immediately.`}
+              {pending?.kind === "revoke" && `${pending.row.email} will lose platform access immediately. The last superadmin cannot be removed.`}
               {pending?.kind === "role" && `${pending.row.email} will become ${roleLabel(pending.role)}.`}
-              {" "}This is written to the audit log.
+              {pending?.kind === "mfa" &&
+                `${pending.row.email} will be able to sign in with a password and enrol MFA again. You cannot reset your own MFA.`}
+              {pending?.kind === "lock" && `${pending.row.email} will be disabled and all sessions revoked. The last superadmin cannot be disabled.`}
+              {pending?.kind === "unlock" && `${pending.row.email} will be able to sign in again.`}
+              {" "}This is written to the audit log. Password reset links are never issued for platform administrators.
             </DialogDescription>
           </DialogHeader>
+          {(pending?.kind === "lock" || pending?.kind === "unlock") && (
+            <div className="grid gap-1.5">
+              <Label htmlFor="admin-reason">Reason</Label>
+              <Input id="admin-reason" value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" />
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setPending(null)}>
               Cancel
             </Button>
-            <Button variant={pending?.kind === "revoke" ? "destructive" : "default"} disabled={busy} onClick={() => void confirm()}>
+            <Button
+              variant={pending?.kind === "revoke" || pending?.kind === "lock" ? "destructive" : "default"}
+              disabled={
+                busy ||
+                ((pending?.kind === "lock" || pending?.kind === "unlock") && !lockReasonSchema.safeParse(reason).success)
+              }
+              onClick={() => void confirm()}
+            >
               {busy ? "Working…" : "Confirm"}
             </Button>
           </DialogFooter>

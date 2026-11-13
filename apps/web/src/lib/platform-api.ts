@@ -184,6 +184,9 @@ export type OrgRow = {
   owner_name?: string | null;
   sites_count?: number;
   routers_count?: number;
+  deleted_at?: string | null;
+  purge_after?: string | null;
+  purged_at?: string | null;
 };
 
 export async function listOrgs(token: string): Promise<OrgRow[]> {
@@ -652,4 +655,401 @@ export async function completePlatformSetup(token: string, password: string): Pr
     throw new ApiError(0, "NETWORK", "Could not reach the API.");
   }
   if (!res.ok) throw await readError(res);
+}
+
+
+// ---- Phase 1 console reads and lifecycle (FR-37..58, FR-66, FR-72, FR-76) ----
+
+export function queryString(opts: Record<string, string | number | undefined | null>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(opts)) {
+    if (value === undefined || value === null || value === "") continue;
+    params.set(key, String(value));
+  }
+  const raw = params.toString();
+  return raw ? `?${raw}` : "";
+}
+
+export type Page<T> = { items: T[]; total: number; limit: number; offset: number };
+
+function asPage<T>(
+  body: { total?: number; limit?: number; offset?: number },
+  items: T[],
+): Page<T> {
+  return {
+    items,
+    total: body.total ?? items.length,
+    limit: body.limit ?? 50,
+    offset: body.offset ?? 0,
+  };
+}
+
+export type PlatformStats = {
+  orgs_by_status: Record<string, number>;
+  subscriptions_by_status: Record<string, number>;
+  routers_total: number;
+  routers_online: number;
+  routers_apply_failed: number;
+  vouchers_sold_24h: number;
+  vouchers_sold_30d: number;
+  active_sessions: number;
+  computed_at: string;
+};
+
+export async function getPlatformStats(token: string): Promise<PlatformStats> {
+  return (await platformSend("/v1/platform/stats", token)) as PlatformStats;
+}
+
+export type FleetFilter = "" | "online" | "offline" | "offline_1h" | "apply_failed";
+
+export const fleetFilters: Array<{ value: FleetFilter; label: string }> = [
+  { value: "", label: "All" },
+  { value: "online", label: "Online" },
+  { value: "offline", label: "Offline" },
+  { value: "offline_1h", label: "Offline over 1 hour" },
+  { value: "apply_failed", label: "Apply failed" },
+];
+
+export function isFleetFilter(raw: string): raw is FleetFilter {
+  return fleetFilters.some((f) => f.value === raw);
+}
+
+export type FleetRouter = {
+  id: string;
+  org_id: string;
+  org_name: string;
+  site_name: string | null;
+  name: string;
+  nas_identifier: string | null;
+  wg_address: string | null;
+  status: string | null;
+  setup_state: string | null;
+  provision_stage: string | null;
+  online: boolean;
+  last_seen_at: string | null;
+  os_version: string | null;
+  board_name: string | null;
+  firmware: string | null;
+  bootstrap_frozen: boolean;
+  created_at: string;
+};
+
+export async function listRouters(
+  token: string,
+  opts: { org_id?: string; status?: FleetFilter; limit?: number; offset?: number } = {},
+): Promise<Page<FleetRouter>> {
+  const body = (await platformSend(`/v1/platform/routers${queryString(opts)}`, token)) as {
+    routers?: FleetRouter[];
+    total?: number;
+    limit?: number;
+    offset?: number;
+  };
+  return asPage(body, body.routers ?? []);
+}
+
+export type RouterDetail = Record<string, unknown> & {
+  id: string;
+  name: string;
+  org_id: string;
+  org_name: string;
+  bootstrap_frozen: boolean;
+};
+
+export async function getRouter(id: string, token: string): Promise<RouterDetail> {
+  return (await platformSend(`/v1/platform/routers/${encodeURIComponent(id)}`, token)) as RouterDetail;
+}
+
+export type OrgUsage = {
+  sites: number;
+  routers: number;
+  routers_online: number;
+  members: number;
+  vouchers_total: number;
+  vouchers_sold_30d: number;
+  active_sessions: number;
+  plan_code: string | null;
+  plan_max_sites: number | null;
+  plan_max_routers: number | null;
+  max_sites: number | null;
+  max_routers: number | null;
+  override: {
+    max_sites: number | null;
+    max_routers: number | null;
+    reason: string;
+    expires_at: string | null;
+    updated_at: string;
+  } | null;
+};
+
+export async function getOrgUsage(orgID: string, token: string): Promise<OrgUsage> {
+  return (await platformSend(`/v1/platform/orgs/${encodeURIComponent(orgID)}/usage`, token)) as OrgUsage;
+}
+
+export async function setOrgLimits(
+  orgID: string,
+  token: string,
+  input: { max_sites?: number | null; max_routers?: number | null; reason: string; expires_at?: string | null },
+): Promise<void> {
+  await platformSend(`/v1/platform/orgs/${encodeURIComponent(orgID)}/limits`, token, {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function clearOrgLimits(orgID: string, token: string): Promise<void> {
+  await platformSend(`/v1/platform/orgs/${encodeURIComponent(orgID)}/limits`, token, { method: "DELETE" });
+}
+
+export type UserMembership = { org_id: string; org_name: string; role: string; status: string };
+
+export type PlatformUserRow = {
+  id: string;
+  email: string;
+  display_name: string | null;
+  status: string;
+  is_platform_admin: boolean;
+  platform_role: PlatformRole | string | null;
+  last_login_at: string | null;
+  created_at: string;
+  memberships: UserMembership[];
+};
+
+export async function searchUsers(q: string, token: string): Promise<PlatformUserRow[]> {
+  const body = (await platformSend(`/v1/platform/users${queryString({ q })}`, token)) as {
+    users?: Array<PlatformUserRow & { memberships?: unknown }>;
+  };
+  return (body.users ?? []).map((u) => ({
+    ...u,
+    memberships: Array.isArray(u.memberships) ? (u.memberships as UserMembership[]) : [],
+  }));
+}
+
+export async function lockUser(id: string, reason: string, token: string): Promise<void> {
+  await platformSend(`/v1/platform/users/${encodeURIComponent(id)}/lock`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function unlockUser(id: string, reason: string, token: string): Promise<void> {
+  await platformSend(`/v1/platform/users/${encodeURIComponent(id)}/unlock`, token, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function revokeUserSessions(id: string, token: string): Promise<void> {
+  await platformSend(`/v1/platform/users/${encodeURIComponent(id)}/sessions/revoke`, token, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+export type ResetResult = { delivery: "email" | "console_link"; reset_url?: string; expires_at: string };
+
+export async function issuePasswordReset(id: string, token: string): Promise<ResetResult> {
+  return (await platformSend(`/v1/platform/users/${encodeURIComponent(id)}/password-reset`, token, {
+    method: "POST",
+    body: "{}",
+  })) as ResetResult;
+}
+
+export type AuditRow = {
+  id: string;
+  created_at: string;
+  org_id: string | null;
+  org_name: string | null;
+  actor_user_id: string | null;
+  actor_email: string | null;
+  actor_type: string | null;
+  action: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  metadata: unknown;
+  outcome: string | null;
+};
+
+export type AuditFilter = {
+  org_id?: string;
+  actor?: string;
+  action?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export async function listAudit(filter: AuditFilter, token: string): Promise<Page<AuditRow>> {
+  const body = (await platformSend(`/v1/platform/audit-logs${queryString(filter)}`, token)) as {
+    entries?: AuditRow[];
+    total?: number;
+    limit?: number;
+    offset?: number;
+  };
+  return asPage(body, body.entries ?? []);
+}
+
+export type AuditChain = { ok: boolean; total: number; broken: number; first_broken: string | null };
+
+export async function verifyAuditChain(token: string): Promise<AuditChain> {
+  return (await platformSend("/v1/platform/audit-logs/verify", token)) as AuditChain;
+}
+
+export type HealthComponent = {
+  component: string;
+  status: "ok" | "degraded" | "down" | "stale" | string;
+  reported_status?: string;
+  detail: Record<string, unknown>;
+  interval_seconds?: number;
+  reported_at: string;
+};
+
+export type PlatformHealth = {
+  checked_at?: string;
+  db: { status: string; migration_version: number | null; migration_dirty: boolean | null };
+  components: HealthComponent[];
+};
+
+export async function getPlatformHealth(token: string): Promise<PlatformHealth> {
+  return (await platformSend("/v1/platform/health", token)) as PlatformHealth;
+}
+
+export type CreateOrgInput = {
+  name: string;
+  owner_email: string;
+  owner_name?: string;
+  plan_id: string;
+};
+
+export type CreateOrgResult = {
+  org_id: string;
+  owner_user_id: string;
+  delivery: "email" | "console_link";
+  email_id?: string;
+  invite_url?: string;
+  expires_at: string;
+};
+
+export async function createOrg(input: CreateOrgInput, token: string): Promise<CreateOrgResult> {
+  return (await platformSend("/v1/platform/orgs", token, {
+    method: "POST",
+    body: JSON.stringify(input),
+  })) as CreateOrgResult;
+}
+
+export async function undeleteOrg(id: string, name: string, token: string): Promise<OrgRow> {
+  return (await platformSend(`/v1/platform/orgs/${encodeURIComponent(id)}/undelete`, token, {
+    method: "POST",
+    body: JSON.stringify({ confirm_name: name }),
+  })) as OrgRow;
+}
+
+export type OrgMember = {
+  user_id: string;
+  email: string;
+  display_name: string | null;
+  role: string;
+  status: string;
+  user_status: string;
+};
+
+export async function listOrgMembers(orgID: string, token: string): Promise<OrgMember[]> {
+  const body = (await platformSend(`/v1/platform/orgs/${encodeURIComponent(orgID)}/members`, token)) as {
+    members?: OrgMember[];
+  };
+  return body.members ?? [];
+}
+
+export async function renameOrg(orgID: string, name: string, token: string): Promise<void> {
+  await platformSend(`/v1/platform/orgs/${encodeURIComponent(orgID)}`, token, {
+    method: "PATCH",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function transferOwner(
+  orgID: string,
+  userID: string,
+  confirmName: string,
+  token: string,
+): Promise<void> {
+  await platformSend(`/v1/platform/orgs/${encodeURIComponent(orgID)}/owner`, token, {
+    method: "POST",
+    body: JSON.stringify({ user_id: userID, confirm_name: confirmName }),
+  });
+}
+
+export type EmailRow = {
+  id: string;
+  kind: string;
+  org_id: string | null;
+  to_email: string;
+  subject: string;
+  status: string;
+  attempts: number;
+  last_error: string | null;
+  created_at: string;
+  sent_at: string | null;
+};
+
+export type EmailList = Page<EmailRow> & { email_enabled: boolean };
+
+export async function listEmails(
+  token: string,
+  opts: { status?: string; limit?: number; offset?: number } = {},
+): Promise<EmailList> {
+  const body = (await platformSend(`/v1/platform/emails${queryString(opts)}`, token)) as {
+    emails?: EmailRow[];
+    total?: number;
+    limit?: number;
+    offset?: number;
+    email_enabled?: boolean;
+  };
+  return { ...asPage(body, body.emails ?? []), email_enabled: Boolean(body.email_enabled) };
+}
+
+export async function resetAdminMfa(userID: string, token: string): Promise<void> {
+  await platformSend(`/v1/platform/admins/${encodeURIComponent(userID)}/mfa/reset`, token, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+/** Days left in the 30-day restore window, or null if not deleted. */
+export function purgeDaysLeft(purgeAfter: string | null | undefined): number | null {
+  if (!purgeAfter) return null;
+  const ms = new Date(purgeAfter).getTime() - Date.now();
+  if (Number.isNaN(ms)) return null;
+  return Math.max(0, Math.ceil(ms / (1000 * 60 * 60 * 24)));
+}
+
+export function toISOFromLocal(local: string): string | undefined {
+  if (!local) return undefined;
+  const date = new Date(local);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+export function parsePageParams(
+  search: URLSearchParams,
+  defaults: { limit?: number } = {},
+): { limit: number; offset: number } {
+  const defaultLimit = defaults.limit ?? 50;
+  let limit = Number(search.get("limit") ?? defaultLimit);
+  let offset = Number(search.get("offset") ?? 0);
+  if (!Number.isFinite(limit) || limit <= 0) limit = defaultLimit;
+  if (limit > 200) limit = 200;
+  if (!Number.isFinite(offset) || offset < 0) offset = 0;
+  return { limit: Math.floor(limit), offset: Math.floor(offset) };
+}
+
+export function replaceSearch(
+  current: URLSearchParams,
+  updates: Record<string, string | number | undefined | null>,
+): string {
+  const next = new URLSearchParams(current.toString());
+  for (const [key, value] of Object.entries(updates)) {
+    if (value === undefined || value === null || value === "") next.delete(key);
+    else next.set(key, String(value));
+  }
+  return next.toString();
 }
