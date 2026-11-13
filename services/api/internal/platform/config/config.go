@@ -413,6 +413,11 @@ func isLabHost(raw string) bool {
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" {
 		return true
 	}
+	// RFC 6761: names under .localhost are loopback, so a two-host local
+	// stack (app.localhost, admin.localhost) must not trip production lock.
+	if strings.HasSuffix(host, ".localhost") {
+		return true
+	}
 	// RFC1918 loopback-style benches count as lab too: a private LAN address
 	// is not a public production edge (bench 2026-10-04: the Mac's cable IP
 	// 192.168.88.50 must not trip the production lockdown).

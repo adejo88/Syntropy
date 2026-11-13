@@ -32,8 +32,20 @@ func TestIsLabHost(t *testing.T) {
 	if !isLabHost("http://localhost") || !isLabHost("http://127.0.0.1:8080") {
 		t.Fatal("lab hosts")
 	}
+	if !isLabHost("http://app.localhost") || !isLabHost("http://admin.localhost") {
+		t.Fatal(".localhost is a loopback name (RFC 6761)")
+	}
 	if isLabHost("https://syntropy.com.ng") || isLabHost("https://app.example.com") {
 		t.Fatal("public hosts must not be lab")
+	}
+}
+
+func TestProductionLockedLocalhostSubdomains(t *testing.T) {
+	if ProductionLocked("development", "http://app.localhost", "http://app.localhost") {
+		t.Fatal("app.localhost must not be production-locked")
+	}
+	if MockForbidden(true, "development", "http://app.localhost", "http://app.localhost") {
+		t.Fatal("paystack mock must be allowed on app.localhost")
 	}
 }
 

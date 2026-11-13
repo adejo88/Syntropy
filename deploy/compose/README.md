@@ -74,3 +74,24 @@ During a primary outage, MikroTik runs a **10-minute constrained trial** (ADR 00
 ## Org signup
 
 Creates DB inventory only — **does not** start Docker. Platform must already be up.
+
+
+## Isolated two-host local stack (`syntropy-local2`)
+
+Use this when you want a fresh local stack that matches the SaaS console
+layout: the tenant site on `http://app.localhost` and the platform console on
+`http://admin.localhost`, both served by the same Next.js app behind Caddy.
+Ports bind to `127.0.0.1` only. Secrets go in `~/.syntropy-audit/local2/.env`
+(mode 600), not in the repo.
+
+```bash
+# after the env file and WireGuard keys have been generated
+make compose-saas-local-up
+# Tenant  http://app.localhost
+# Admin   http://admin.localhost
+# stop (keeps volumes): make compose-saas-local-down
+```
+
+`docker-compose.local.yml` remains the LAN bench (hot-reload, `192.168.88.2`).
+Do not point this stack at production, and do not use `-v` on down if you
+want to keep the database.
