@@ -24,6 +24,7 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Get("/platform/users", h.SearchUsers)
 	r.Get("/platform/users/{userId}", h.GetUser)
 	r.Get("/platform/audit-logs", h.ListAudit)
+	r.Get("/platform/audit-logs/verify", h.VerifyAudit)
 	r.Get("/platform/admins", h.ListAdmins)
 	r.Get("/platform/emails", h.ListEmails)
 	r.Get("/platform/health", h.Health)
@@ -60,5 +61,6 @@ func (h *Handler) Mount(r chi.Router) {
 		r.Post("/platform/admins", h.GrantAdmin)
 		r.Patch("/platform/admins/{userId}", h.SetAdminRole)
 		r.Post("/platform/admins/{userId}/revoke", h.RevokeAdmin)
+		r.Post("/platform/admins/{userId}/mfa/reset", h.ResetAdminMFA)
 	})
 }

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
@@ -131,4 +133,38 @@ func (h *Handler) MFADisable(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = h.svc.pool.Exec(r.Context(), `SELECT syntropy_platform_audit(NULL, $1, 'platform.mfa_disabled', 'user', $1, '{}'::jsonb)`, c.UserID)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"enabled": false})
+}
+
+// ResetAdminMFA handles POST /v1/platform/admins/{userId}/mfa/reset.
+// Superadmin only (route group). A superadmin cannot reset their own MFA
+// (Q13); they turn it off themselves with an authenticator code.
+func (h *Handler) ResetAdminMFA(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "userId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid user id")
+		return
+	}
+	var outcome string
+	if err := h.svc.pool.QueryRow(r.Context(), `SELECT syntropy_platform_reset_admin_mfa($1, $2)`, actor.UserID, id).Scan(&outcome); err != nil {
+		writeOrgErr(w, mapDBErr(err))
+		return
+	}
+	switch outcome {
+	case "ok":
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case "self":
+		httpx.WriteError(w, http.StatusConflict, "CANNOT_RESET_OWN_MFA", "You cannot reset your own MFA. Turn it off from Security with an authenticator code.")
+	case "not_found":
+		httpx.WriteError(w, http.StatusNotFound, "USER_NOT_FOUND", "User not found")
+	case "not_admin":
+		httpx.WriteError(w, http.StatusNotFound, "PLATFORM_ADMIN_NOT_FOUND", "User is not a platform administrator")
+	case "not_enrolled":
+		httpx.WriteError(w, http.StatusConflict, "MFA_NOT_ENROLLED", "This administrator does not have MFA enrolled")
+	default:
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unexpected outcome")
+	}
 }

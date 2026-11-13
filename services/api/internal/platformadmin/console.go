@@ -526,6 +526,26 @@ func (h *Handler) ListAudit(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"entries": rows, "total": total, "limit": f.Limit, "offset": f.Offset})
 }
 
+// VerifyAudit handles GET /v1/platform/audit-logs/verify. It reports the
+// hash-chain status and makes no change.
+func (h *Handler) VerifyAudit(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.principal(w, r); !ok {
+		return
+	}
+	var total, broken int64
+	var first *uuid.UUID
+	if err := h.svc.pool.QueryRow(r.Context(), `SELECT total, broken, first_broken FROM platform_audit_chain_verify()`).Scan(&total, &broken, &first); err != nil {
+		writeOrgErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":           broken == 0,
+		"total":        total,
+		"broken":       broken,
+		"first_broken": first,
+	})
+}
+
 // ListAdmins handles GET /v1/platform/admins.
 func (h *Handler) ListAdmins(w http.ResponseWriter, r *http.Request) {
 	admins, err := h.svc.ListAdmins(r.Context())

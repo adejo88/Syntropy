@@ -252,22 +252,23 @@ type EmailRow struct {
 	SentAt    *time.Time `json:"sent_at"`
 }
 
-// ListEmails returns the delivery log.
-func (s *Service) ListEmails(ctx context.Context, status string, limit int) ([]EmailRow, error) {
-	rows, err := s.pool.Query(ctx, `SELECT * FROM platform_list_emails($1, $2)`, status, limit)
+// ListEmails returns one page of the delivery log and the filtered total.
+func (s *Service) ListEmails(ctx context.Context, status string, limit, offset int) ([]EmailRow, int64, error) {
+	rows, err := s.pool.Query(ctx, `SELECT * FROM platform_list_emails($1, $2, $3)`, status, limit, offset)
 	if err != nil {
-		return nil, mapDBErr(err)
+		return nil, 0, mapDBErr(err)
 	}
 	defer rows.Close()
 	out := []EmailRow{}
+	var total int64
 	for rows.Next() {
 		var e EmailRow
-		if err := rows.Scan(&e.ID, &e.Kind, &e.OrgID, &e.ToEmail, &e.Subject, &e.Status, &e.Attempts, &e.LastError, &e.CreatedAt, &e.SentAt); err != nil {
-			return nil, err
+		if err := rows.Scan(&e.ID, &e.Kind, &e.OrgID, &e.ToEmail, &e.Subject, &e.Status, &e.Attempts, &e.LastError, &e.CreatedAt, &e.SentAt, &total); err != nil {
+			return nil, 0, err
 		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 // ---- handlers ----
@@ -410,7 +411,11 @@ func (h *Handler) Comp(w http.ResponseWriter, r *http.Request) {
 }
 
 // ListEmails handles GET /v1/platform/emails?status=.
+// email_enabled is true only when both RESEND_API_KEY and SYNTROPY_EMAIL_FROM are set.
 func (h *Handler) ListEmails(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.principal(w, r); !ok {
+		return
+	}
 	status := r.URL.Query().Get("status")
 	switch status {
 	case "", "queued", "sending", "sent", "failed":
@@ -418,11 +423,18 @@ func (h *Handler) ListEmails(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid status")
 		return
 	}
-	limit, _ := pageParams(r)
-	rows, err := h.svc.ListEmails(r.Context(), status, limit)
+	limit, offset := pageParams(r)
+	rows, total, err := h.svc.ListEmails(r.Context(), status, limit, offset)
 	if err != nil {
 		writeOrgErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"emails": rows})
+	enabled := h.svc.life != nil && h.svc.life.EmailEnabled
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"emails":        rows,
+		"total":         total,
+		"limit":         limit,
+		"offset":        offset,
+		"email_enabled": enabled,
+	})
 }
