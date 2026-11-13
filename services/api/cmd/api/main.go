@@ -145,7 +145,10 @@ func main() {
 	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL).
 		WithIssuerAudience(cfg.JWTIssuer, cfg.JWTAudience)
 	authSvc := auth.NewService(pool, tokenSvc).WithMFA(kmsProvider)
-	orgSvc := orgs.NewService(pool, kmsProvider)
+	orgSvc := orgs.NewService(pool, kmsProvider).WithInvites(orgs.InviteConfig{
+		AppBase:      cfg.PublicAppBase,
+		EmailEnabled: platformmail.Enabled(os.Getenv),
+	})
 
 	onboardSvc := onboard.NewService(pool, kmsProvider, orgSvc, authSvc, onboard.EdgeConfig{
 		PublicHost:      cfg.PublicHost,
@@ -544,6 +547,20 @@ func main() {
 			r.Get("/orgs/me/network-profile", onboardH.GetNetworkProfile)
 			r.Get("/orgs/me/members", orgH.ListMembers)
 			r.Post("/orgs/me/members", orgH.InviteMember)
+			r.Patch("/orgs/me/members/{memberId}", orgH.UpdateMember)
+			r.Delete("/orgs/me/members/{memberId}", orgH.RemoveMember)
+			r.Post("/orgs/me/members/{memberId}/resend", orgH.ResendInvite)
+			r.Post("/orgs/me/transfer-ownership", orgH.TransferOwnership)
+			r.Get("/me", authH.GetMe)
+			r.Patch("/me", authH.PatchMe)
+			r.Post("/me/password", authH.ChangePassword)
+			r.Get("/me/sessions", authH.ListSessions)
+			r.Delete("/me/sessions/{sessionId}", authH.RevokeSession)
+			r.Post("/me/sessions/revoke-others", authH.RevokeOtherSessions)
+			r.Get("/me/mfa", authH.MFAStatus)
+			r.Post("/me/mfa/enroll", authH.MFAEnroll)
+			r.Post("/me/mfa/confirm", authH.MFAConfirm)
+			r.Post("/me/mfa/disable", authH.MFADisable)
 			r.Get("/orgs/me/audit-logs", auditH.List)
 
 			r.Put("/orgs/me/paystack", credH.PutPaystack)

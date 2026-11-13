@@ -148,27 +148,42 @@ func CompleteSetup(ctx context.Context, pool *pgxpool.Pool, rawToken, password s
 	}
 
 	var userID uuid.UUID
-	// Setting a password through a link also ends every existing session, so
-	// a reset after a suspected compromise actually locks the old holder out.
-	err = pool.QueryRow(ctx, `
-		WITH u AS (
-			UPDATE users SET password_hash = $2, setup_token_hash = NULL, setup_token_expires_at = NULL, updated_at = NOW()
-			WHERE id = (
-				SELECT id FROM users
-				WHERE setup_token_hash = $1 AND setup_token_expires_at > NOW() AND status = 'active'
-				FOR UPDATE
-			)
-			RETURNING id
-		), r AS (
-			UPDATE refresh_tokens SET revoked_at = NOW()
-			WHERE user_id IN (SELECT id FROM u) AND revoked_at IS NULL
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	err = tx.QueryRow(ctx, `
+		UPDATE users SET password_hash = $2, setup_token_hash = NULL, setup_token_expires_at = NULL, updated_at = NOW()
+		WHERE id = (
+			SELECT id FROM users
+			WHERE setup_token_hash = $1 AND setup_token_expires_at > NOW() AND status = 'active'
+			FOR UPDATE
 		)
-		SELECT id FROM u
+		RETURNING id
 	`, hashSetupToken(rawToken), hash).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrInvalidToken
 	}
 	if err != nil {
+		return err
+	}
+	// Setting a password through a link also ends every existing session, so
+	// a reset after a suspected compromise actually locks the old holder out.
+	if _, err := tx.Exec(ctx, `
+		UPDATE refresh_tokens SET revoked_at = NOW()
+		WHERE user_id = $1 AND revoked_at IS NULL
+	`, userID); err != nil {
+		return err
+	}
+	// Invited memberships sit behind org RLS, and this public handler has
+	// no syntropy.org_id. The definer (000081) activates them as the
+	// table owner in this same transaction.
+	if _, err := tx.Exec(ctx, `SELECT syntropy_activate_invited_memberships($1)`, userID); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 
