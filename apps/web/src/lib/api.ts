@@ -468,11 +468,30 @@ export type PortalPaymentMethod = {
 };
 
 export type OrgMember = {
+  id: string;
   user_id: string;
-  org_id: string;
-  role: "owner" | "admin" | "manager" | "cashier" | "viewer";
+  org_id?: string;
+  role: "owner" | "admin" | "cashier" | "viewer";
   email: string;
+  display_name?: string | null;
   status: "active" | "invited" | "disabled";
+  invited_at?: string | null;
+  joined_at?: string | null;
+  last_login_at?: string | null;
+};
+
+export type MemberList = {
+  items: OrgMember[];
+  total: number;
+  page: number;
+  limit: number;
+};
+
+export type InviteResult = {
+  member: OrgMember;
+  delivery: "email" | "console_link" | "existing_account";
+  invite_url?: string;
+  email_id?: string | null;
 };
 
 export type AuditLog = {
