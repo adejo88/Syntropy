@@ -21,8 +21,10 @@ EMAIL=$(printf '%s' "$EMAIL" | tr 'A-Z' 'a-z')
 . "$ROOT/.env" 2>/dev/null || true
 ADMIN_URL="https://admin.${SYNTROPY_BASE_DOMAIN:?SYNTROPY_BASE_DOMAIN missing from .env}/platform"
 
-exists=$("$SC" exec -T postgres psql -U postgres -d syntropy -qAt -v email="$EMAIL" \
-  -c "SELECT count(*) FROM users WHERE email = :'email'" </dev/null)
+q() { # psql -c does not expand :'vars'; feed the statement on stdin.
+  printf '%s\n' "$1" | "$SC" exec -T postgres psql -U postgres -d syntropy -qAt -v ON_ERROR_STOP=1 -v email="$EMAIL"
+}
+exists=$(q "SELECT count(*) FROM users WHERE email = :'email'")
 if [ "$exists" = 0 ]; then
   PW=$(openssl rand -base64 30 | tr -d '\n/+=' | cut -c1-24)
   printf '%s\n' "$PW" | "$SC" --profile tools run --rm -T provision-admin \
@@ -41,7 +43,6 @@ else
   echo "SYNTROPY_PLATFORM_ADMIN_EMAIL=$EMAIL" >>"$ROOT/.env"
 fi
 "$SC" up -d --no-deps --force-recreate --wait api >/dev/null 2>&1
-role=$("$SC" exec -T postgres psql -U postgres -d syntropy -qAt -v email="$EMAIL" \
-  -c "SELECT coalesce(platform_role,'-') FROM users WHERE email = :'email' AND is_platform_admin" </dev/null)
+role=$(q "SELECT coalesce(platform_role,'-') FROM users WHERE email = :'email' AND is_platform_admin")
 [ -n "$role" ] || { echo "promotion failed; see: syntropy-compose logs api | grep 'platform admin'" >&2; exit 1; }
 echo "platform admin: $EMAIL ($role) at $ADMIN_URL"

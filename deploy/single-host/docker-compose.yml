@@ -143,19 +143,15 @@ services:
     hostname: postgres
     restart: unless-stopped
     shm_size: 256m
+    # No initdb mount: postgres-roles creates and grants every role on each
+    # start, and keeping this service free of release-path bind mounts means a
+    # deploy never recreates (restarts) the database.
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD}
       POSTGRES_DB: syntropy
-      POSTGRES_APP_USER: syntropy_app
-      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
-      POSTGRES_MIGRATE_USER: syntropy_migrate
-      POSTGRES_MIGRATE_PASSWORD: ${POSTGRES_MIGRATE_PASSWORD}
-      POSTGRES_RADIUS_USER: syntropy_radius
-      POSTGRES_RADIUS_PASSWORD: ${POSTGRES_RADIUS_PASSWORD}
     volumes:
       - pg_data:/var/lib/postgresql/data
-      - ../compose/initdb:/docker-entrypoint-initdb.d:ro
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:
