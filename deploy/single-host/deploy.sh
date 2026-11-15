@@ -47,6 +47,8 @@ fi
 set -euo pipefail
 ROOT=/opt/syntropy
 REL="$ROOT/releases/$SHA"
+# An empty shell variable would override the value in .env; drop it.
+[ -n "${SYNTROPY_BASE_DOMAIN:-}" ] || unset SYNTROPY_BASE_DOMAIN
 SH="$REL/deploy/single-host"
 mkdir -p "$ROOT/bin"
 install -m 755 "$SH/syntropy-compose.sh" "$ROOT/bin/syntropy-compose"
@@ -55,7 +57,7 @@ install -m 755 "$SH/restore-test.sh" "$ROOT/bin/syntropy-restore-test"
 install -m 755 "$SH/first-admin.sh" "$ROOT/bin/syntropy-first-admin"
 
 if [ ! -s "$ROOT/.env" ]; then
-  [ -n "$SYNTROPY_BASE_DOMAIN" ] || { echo "first deploy: set SYNTROPY_BASE_DOMAIN" >&2; exit 1; }
+  [ -n "${SYNTROPY_BASE_DOMAIN:-}" ] || { echo "first deploy: set SYNTROPY_BASE_DOMAIN" >&2; exit 1; }
   "$SH/generate-env.sh"
 fi
 
