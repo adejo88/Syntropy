@@ -1,0 +1,55 @@
+# Single-host production edge (deploy/single-host/docker-compose.yml).
+#
+# Two hostnames, one Next.js build. src/proxy.ts routes /platform by Host:
+#   tenant  https://app.{$SYNTROPY_BASE_DOMAIN}
+#   admin   https://admin.{$SYNTROPY_BASE_DOMAIN}
+# Change SYNTROPY_BASE_DOMAIN in /opt/syntropy/.env to move domains; Caddy
+# obtains certificates automatically (Let's Encrypt, ZeroSSL fallback).
+# The app sets its own CSP; Caddy adds transport and hardening headers.
+
+{
+	admin 127.0.0.1:2019
+	{$CADDY_GLOBAL_EXTRA}
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options SAMEORIGIN
+		Cross-Origin-Opener-Policy same-origin
+		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+		-Server
+		-X-Powered-By
+	}
+}
+
+(syntropy_proxy) {
+	encode zstd gzip
+	log {
+		output stdout
+		format json
+	}
+
+	@api path /v1/* /healthz /readyz /bootstrap/* /network-config/* /hotspot/* /docs /docs/* /openapi.yaml /openapi.json /openapi/*
+	handle @api {
+		reverse_proxy api:8080
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+app.{$SYNTROPY_BASE_DOMAIN} {
+	import security_headers
+	import syntropy_proxy
+}
+
+admin.{$SYNTROPY_BASE_DOMAIN} {
+	import security_headers
+	import syntropy_proxy
+}

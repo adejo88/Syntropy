@@ -1,0 +1,409 @@
+# Syntropy single-host production stack (one VPS, no OpenShip).
+#
+#   tenant  https://app.${SYNTROPY_BASE_DOMAIN}
+#   admin   https://admin.${SYNTROPY_BASE_DOMAIN}  (same Next.js build, host-routed)
+#
+# Driven by deploy/single-host/deploy.sh; on the host:
+#   docker compose -p syntropy --env-file /opt/syntropy/.env \
+#     -f /opt/syntropy/current/deploy/single-host/docker-compose.yml up -d
+#
+# Secrets live only in /opt/syntropy/.env (mode 600, generated on the host by
+# generate-env.sh). Only Caddy (80/tcp, 443/tcp+udp) and WireGuard
+# (${SYNTROPY_WG_PORT}/udp) are published. Postgres binds to 127.0.0.1.
+# FreeRADIUS shares the WireGuard network namespace, so routers reach it at
+# the hub tunnel address (10.0.0.1:1812/1813) with their real 10.0.0.x source
+# and it is never exposed on the public interface.
+# Signup and platform billing stay off: SYNTROPY_ALLOW_SIGNUP is pinned to 0
+# and SYNTROPY_PLATFORM_BILLING is deliberately not passed.
+name: syntropy
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-core-build: &core-build
+  context: ../../services/api
+  dockerfile: Dockerfile
+  labels:
+    org.opencontainers.image.revision: ${SYNTROPY_REVISION:-unknown}
+
+x-api-env: &api-env
+  SYNTROPY_DATABASE_URL: postgres://syntropy_app:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}@postgres:5432/syntropy?sslmode=disable
+  SYNTROPY_DATABASE_MIGRATE_URL: postgres://syntropy_migrate:${POSTGRES_MIGRATE_PASSWORD:?POSTGRES_MIGRATE_PASSWORD is required}@postgres:5432/syntropy?sslmode=disable
+  SYNTROPY_HTTP_ADDR: ":8080"
+  SYNTROPY_ENV: production
+  SYNTROPY_PUBLIC_API_BASE: https://app.${SYNTROPY_BASE_DOMAIN:?SYNTROPY_BASE_DOMAIN is required}
+  SYNTROPY_PUBLIC_PORTAL_BASE: https://app.${SYNTROPY_BASE_DOMAIN}
+  SYNTROPY_PUBLIC_APP_BASE: https://app.${SYNTROPY_BASE_DOMAIN}
+  SYNTROPY_PUBLIC_HOST: app.${SYNTROPY_BASE_DOMAIN}
+  SYNTROPY_CORS_ORIGINS: https://app.${SYNTROPY_BASE_DOMAIN},https://admin.${SYNTROPY_BASE_DOMAIN}
+  SYNTROPY_ADMIN_ORIGINS: https://admin.${SYNTROPY_BASE_DOMAIN}
+  # Only Caddy (pinned address below) may set X-Forwarded-For.
+  SYNTROPY_TRUSTED_PROXY_CIDRS: ${SYNTROPY_CADDY_IP:-172.30.10.10}/32
+  SYNTROPY_EMAIL_FROM: ${SYNTROPY_EMAIL_FROM:-}
+  RESEND_API_KEY: ${RESEND_API_KEY:-}
+  SYNTROPY_JWT_ACCESS_SECRET: ${SYNTROPY_JWT_ACCESS_SECRET:?SYNTROPY_JWT_ACCESS_SECRET is required}
+  SYNTROPY_JWT_REFRESH_SECRET: ${SYNTROPY_JWT_REFRESH_SECRET:?SYNTROPY_JWT_REFRESH_SECRET is required}
+  SYNTROPY_JWT_ACCESS_TTL: 15m
+  SYNTROPY_JWT_REFRESH_TTL: 168h
+  SYNTROPY_JWT_ISSUER: syntropy
+  SYNTROPY_JWT_AUDIENCE: syntropy-api
+  SYNTROPY_KMS_MASTER_KEY_B64: ${SYNTROPY_KMS_MASTER_KEY_B64:?SYNTROPY_KMS_MASTER_KEY_B64 is required}
+  SYNTROPY_KMS_KEY_ID: ${SYNTROPY_KMS_KEY_ID:-vps/single-host}
+  SYNTROPY_KMS_KEY_VERSION: "1"
+  SYNTROPY_LOG_LEVEL: ${SYNTROPY_LOG_LEVEL:-info}
+  SYNTROPY_PAYSTACK_MOCK: "0"
+  SYNTROPY_COMMS_MOCK: "0"
+  SYNTROPY_DOCS_PUBLIC: "0"
+  SYNTROPY_ALLOW_SIGNUP: "0"
+  SYNTROPY_PROVISION_STRICT: "1"
+  SYNTROPY_BOOTSTRAP_ALLOW_ENV_FALLBACK: "0"
+  SYNTROPY_WORKER_HEALTH_ADDR: 0.0.0.0:8081
+  # Routers reach FreeRADIUS through the tunnel at the hub address.
+  SYNTROPY_RADIUS_HOST: 10.0.0.1
+  SYNTROPY_RADIUS_AUTH_PORT: "1812"
+  SYNTROPY_RADIUS_ACCT_PORT: "1813"
+  SYNTROPY_RADIUS_SECRET: ${SYNTROPY_RADIUS_SECRET:?SYNTROPY_RADIUS_SECRET is required}
+  SYNTROPY_WG_HUB_ENDPOINT: ${SYNTROPY_WG_ENDPOINT_HOST:?SYNTROPY_WG_ENDPOINT_HOST is required}:${SYNTROPY_WG_PORT:-51820}
+  SYNTROPY_WG_HUB_PUBLIC_KEY: ${SYNTROPY_WG_HUB_PUBLIC_KEY:?SYNTROPY_WG_HUB_PUBLIC_KEY is required}
+  SYNTROPY_WG_SUBNET: 10.0.0.0/24
+  SYNTROPY_HUB_AGENT_BASE_URL: http://wireguard:8090
+  SYNTROPY_HUB_AGENT_TOKEN: ${SYNTROPY_HUB_AGENT_TOKEN:?SYNTROPY_HUB_AGENT_TOKEN is required}
+  SYNTROPY_PLATFORM_ADMIN_EMAIL: ${SYNTROPY_PLATFORM_ADMIN_EMAIL:-}
+
+x-roles-env: &roles-env
+  PGHOST: postgres
+  PGUSER: postgres
+  PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD is required}
+  PGDATABASE: syntropy
+  POSTGRES_APP_USER: syntropy_app
+  POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
+  POSTGRES_MIGRATE_USER: syntropy_migrate
+  POSTGRES_MIGRATE_PASSWORD: ${POSTGRES_MIGRATE_PASSWORD}
+  POSTGRES_RADIUS_USER: syntropy_radius
+  POSTGRES_RADIUS_PASSWORD: ${POSTGRES_RADIUS_PASSWORD:?POSTGRES_RADIUS_PASSWORD is required}
+  POSTGRES_WORKER_USER: syntropy_worker
+  POSTGRES_WORKER_PASSWORD: ${POSTGRES_WORKER_PASSWORD:?POSTGRES_WORKER_PASSWORD is required}
+
+networks:
+  syntropy:
+    name: syntropy-net
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${SYNTROPY_NET_SUBNET:-172.30.10.0/24}
+
+volumes:
+  pg_data:
+    name: syntropy-pg
+  hub_agent_data:
+    name: syntropy-hub-agent-data
+  caddy_data:
+    name: syntropy-caddy-data
+  caddy_config:
+    name: syntropy-caddy-config
+
+services:
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "443:443/udp"
+    environment:
+      SYNTROPY_BASE_DOMAIN: ${SYNTROPY_BASE_DOMAIN}
+      CADDY_GLOBAL_EXTRA: ${CADDY_GLOBAL_EXTRA:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+    mem_limit: 256m
+    cpus: 1.0
+    logging: *default-logging
+    networks:
+      syntropy:
+        ipv4_address: ${SYNTROPY_CADDY_IP:-172.30.10.10}
+
+  postgres:
+    image: postgres:16.10-alpine
+    hostname: postgres
+    restart: unless-stopped
+    shm_size: 256m
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD}
+      POSTGRES_DB: syntropy
+      POSTGRES_APP_USER: syntropy_app
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD}
+      POSTGRES_MIGRATE_USER: syntropy_migrate
+      POSTGRES_MIGRATE_PASSWORD: ${POSTGRES_MIGRATE_PASSWORD}
+      POSTGRES_RADIUS_USER: syntropy_radius
+      POSTGRES_RADIUS_PASSWORD: ${POSTGRES_RADIUS_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ../compose/initdb:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d syntropy"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 2g
+    cpus: 2.0
+    logging: *default-logging
+    networks: [syntropy]
+
+  # Role passwords + grants. Runs before migrations (roles must exist) and
+  # again after them (grants on tables the migrations just created).
+  postgres-roles:
+    image: postgres:16.10-alpine
+    restart: "no"
+    environment: *roles-env
+    volumes:
+      - ../compose/pg-sync-roles.sh:/pg-sync-roles.sh:ro
+    entrypoint: ["/bin/sh", "/pg-sync-roles.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [syntropy]
+
+  migrate:
+    build: *core-build
+    image: syntropy/core:${SYNTROPY_IMAGE_TAG:?SYNTROPY_IMAGE_TAG is required}
+    restart: "no"
+    entrypoint: ["/app/migrate"]
+    environment:
+      SYNTROPY_DATABASE_MIGRATE_URL: postgres://syntropy_migrate:${POSTGRES_MIGRATE_PASSWORD}@postgres:5432/syntropy?sslmode=disable
+    depends_on:
+      postgres-roles:
+        condition: service_completed_successfully
+    logging: *default-logging
+    networks: [syntropy]
+
+  postgres-grants:
+    image: postgres:16.10-alpine
+    restart: "no"
+    environment: *roles-env
+    volumes:
+      - ../compose/pg-sync-roles.sh:/pg-sync-roles.sh:ro
+    entrypoint: ["/bin/sh", "/pg-sync-roles.sh"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    logging: *default-logging
+    networks: [syntropy]
+
+  api:
+    build: *core-build
+    image: syntropy/core:${SYNTROPY_IMAGE_TAG}
+    hostname: api
+    restart: unless-stopped
+    command: ["/app/api"]
+    environment:
+      <<: *api-env
+    expose: ["8080"]
+    depends_on:
+      postgres-grants:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 8
+      start_period: 30s
+    mem_limit: 768m
+    cpus: 1.5
+    logging: *default-logging
+    networks: [syntropy]
+
+  worker:
+    build: *core-build
+    image: syntropy/core:${SYNTROPY_IMAGE_TAG}
+    hostname: worker
+    restart: unless-stopped
+    command: ["/app/worker"]
+    environment:
+      <<: *api-env
+      SYNTROPY_DATABASE_URL: postgres://syntropy_worker:${POSTGRES_WORKER_PASSWORD}@postgres:5432/syntropy?sslmode=disable
+    expose: ["8081"]
+    depends_on:
+      api:
+        condition: service_healthy
+      wireguard:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    mem_limit: 512m
+    cpus: 1.0
+    logging: *default-logging
+    networks: [syntropy]
+
+  # One-shot tenant creation (never started by `up`).
+  provision-admin:
+    build: *core-build
+    image: syntropy/core:${SYNTROPY_IMAGE_TAG}
+    profiles: ["tools"]
+    entrypoint: ["/app/provision-admin"]
+    environment:
+      <<: *api-env
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [syntropy]
+
+  web:
+    build:
+      context: ../../apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SYNTROPY_API_BASE: same-origin
+        SYNTROPY_API_PROXY_TARGET: http://api:8080
+      labels:
+        org.opencontainers.image.revision: ${SYNTROPY_REVISION:-unknown}
+    image: syntropy/web:${SYNTROPY_IMAGE_TAG}
+    hostname: web
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_SYNTROPY_API_BASE: same-origin
+      SYNTROPY_API_PROXY_TARGET: http://api:8080
+      SYNTROPY_ADMIN_HOSTS: admin.${SYNTROPY_BASE_DOMAIN}
+    expose: ["3000"]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 40s
+    mem_limit: 768m
+    cpus: 1.5
+    logging: *default-logging
+    networks: [syntropy]
+
+  # WireGuard hub. Config and keys are written by generate-env.sh into
+  # ${SYNTROPY_WG_DIR}; the container only brings wg0 up (no server-mode
+  # templating, no NAT, no default route). Peers are applied by hub-agent.
+  wireguard:
+    image: lscr.io/linuxserver/wireguard:${SYNTROPY_WG_IMAGE_TAG:-1.0.20250521}
+    hostname: wireguard
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Africa/Lagos
+      LOG_CONFS: "false"
+    volumes:
+      - ${SYNTROPY_WG_DIR:-/opt/syntropy/wireguard}:/config
+    ports:
+      - "${SYNTROPY_WG_PORT:-51820}:51820/udp"
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv4.ip_forward=1
+    healthcheck:
+      test: ["CMD-SHELL", "wg show wg0 listen-port | grep -q 51820 && ip -4 addr show dev wg0 | grep -q 'inet 10.0.0.1/24'"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 15s
+    mem_limit: 128m
+    logging: *default-logging
+    networks:
+      syntropy:
+        aliases: [hub-agent]
+
+  hub-agent:
+    build:
+      context: ../../services/hub-agent
+      dockerfile: Dockerfile
+      labels:
+        org.opencontainers.image.revision: ${SYNTROPY_REVISION:-unknown}
+    image: syntropy/edge:${SYNTROPY_IMAGE_TAG}
+    restart: unless-stopped
+    network_mode: "service:wireguard"
+    cap_add: [NET_ADMIN]
+    environment:
+      SYNTROPY_HUB_AGENT_ADDR: "0.0.0.0:8090"
+      SYNTROPY_HUB_AGENT_TOKEN: ${SYNTROPY_HUB_AGENT_TOKEN}
+      SYNTROPY_HUB_AGENT_INSECURE_LAB: "0"
+      SYNTROPY_ENV: production
+      SYNTROPY_WG_APPLY_HOST: "1"
+      SYNTROPY_WG_INTERFACE: wg0
+      SYNTROPY_WG_HUB_PUBLIC_KEY_FILE: /config/server/publickey-server
+      SYNTROPY_WG_HUB_PRIVATE_KEY_FILE: /config/server/privatekey-server
+      SYNTROPY_PEERS_PERSIST_PATH: /var/lib/syntropy/hub-agent/peers.json
+    volumes:
+      - ${SYNTROPY_WG_DIR:-/opt/syntropy/wireguard}:/config:ro
+      - hub_agent_data:/var/lib/syntropy/hub-agent
+    depends_on:
+      wireguard:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    mem_limit: 128m
+    logging: *default-logging
+
+  # FreeRADIUS in the WireGuard namespace: listens on 10.0.0.1 for tunnel
+  # clients, keeps their real source address, and has no public port.
+  radius:
+    build:
+      context: ../radius
+      dockerfile: Dockerfile
+      labels:
+        org.opencontainers.image.revision: ${SYNTROPY_REVISION:-unknown}
+    image: syntropy/radius:${SYNTROPY_IMAGE_TAG}
+    restart: unless-stopped
+    network_mode: "service:wireguard"
+    environment:
+      SYNTROPY_RADIUS_DB_HOST: postgres
+      SYNTROPY_RADIUS_DB_PORT: "5432"
+      SYNTROPY_RADIUS_DB_NAME: syntropy
+      SYNTROPY_RADIUS_DB_USER: syntropy_radius
+      SYNTROPY_RADIUS_DB_PASSWORD: ${POSTGRES_RADIUS_PASSWORD}
+      SYNTROPY_RADIUS_SECRET: ${SYNTROPY_RADIUS_SECRET}
+      # Same mode as the live fleet: log site-authz decisions, never reject on them.
+      SYNTROPY_SITE_AUTHZ: shadow
+    depends_on:
+      wireguard:
+        condition: service_healthy
+        restart: true
+      postgres-grants:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/syntropy-radius-healthcheck.sh"]
+      interval: 15s
+      timeout: 8s
+      retries: 8
+      start_period: 20s
+    mem_limit: 256m
+    logging: *default-logging

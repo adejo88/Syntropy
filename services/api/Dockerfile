@@ -13,7 +13,8 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api \
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker \
- && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/provision-admin ./cmd/provision-admin
+ && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/provision-admin ./cmd/provision-admin \
+ && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate
 
 FROM alpine:3.21 AS runtime
 LABEL org.opencontainers.image.title="Syntropy Core" \
@@ -25,6 +26,7 @@ WORKDIR /app
 COPY --from=builder /out/api /app/api
 COPY --from=builder /out/worker /app/worker
 COPY --from=builder /out/provision-admin /app/provision-admin
+COPY --from=builder /out/migrate /app/migrate
 USER syntropy
 EXPOSE 8080
 CMD ["/app/api"]

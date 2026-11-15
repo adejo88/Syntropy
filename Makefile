@@ -1,5 +1,5 @@
 # Syntropy monorepo — Phase 0
-.PHONY: bootstrap up down migrate api web worker hub test test-api test-web test-radius lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke compose-local-up compose-local-down compose-local-logs compose-local-ps compose-saas-local-up compose-saas-local-down compose-saas-local-ps compose-saas-local-logs
+.PHONY: bootstrap up down migrate api web worker hub test test-api test-web test-radius lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke compose-local-up compose-local-down compose-local-logs compose-local-ps compose-saas-local-up compose-saas-local-down compose-saas-local-ps compose-saas-local-logs deploy-single-host
 
 ROOT := $(abspath .)
 API  := $(ROOT)/services/api
@@ -202,3 +202,8 @@ compose-saas-local-ps:
 
 compose-saas-local-logs:
 	$(COMPOSE_SAAS_LOCAL) logs -f --tail=100
+
+# Ship committed HEAD to a single-host VPS (deploy/single-host/README.md).
+#   make deploy-single-host HOST=deploy@173.212.201.114 [ARGS=--install-units]
+deploy-single-host:
+	deploy/single-host/deploy.sh $(or $(HOST),deploy@173.212.201.114) $(ARGS)
