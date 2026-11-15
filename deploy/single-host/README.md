@@ -21,7 +21,7 @@ Switching to real domains is one change: set `SYNTROPY_BASE_DOMAIN` in
 | `docker-compose.yml` / `Caddyfile` | the stack |
 | `generate-env.sh` | on the host: creates `/opt/syntropy/.env` (mode 600) and WireGuard keys; never prints secrets |
 | `deploy.sh` | from a workstation: ship `git archive HEAD`, build on host, migrate, roll out, auto-rollback |
-| `first-admin.sh` | first platform superadmin via the one-time `/platform/setup` link |
+| `first-admin.sh` | first platform superadmin: operator workspace via `provision-admin`, then the FR-58 seed promotes it (creds in `/opt/syntropy/.admin-creds`) |
 | `backup.sh`, `restore-test.sh`, `systemd/*` | nightly `pg_dump` (14-day retention) + restore proof |
 
 ## Topology
@@ -54,7 +54,7 @@ ssh root@HOST 'bash -s' < deploy/single-host/bootstrap-host.sh
 # prove: ssh root@HOST true && ssh deploy@HOST true   (from every workstation)
 ssh root@HOST 'bash -s' < deploy/single-host/harden-ssh.sh
 SYNTROPY_BASE_DOMAIN=1-2-3-4.sslip.io make deploy-single-host HOST=deploy@1.2.3.4 ARGS=--install-units
-ssh deploy@HOST /opt/syntropy/bin/syntropy-first-admin ops@example.com   # link in /opt/syntropy/FIRST_ADMIN_SETUP
+ssh deploy@HOST /opt/syntropy/bin/syntropy-first-admin ops@example.com   # creds in /opt/syntropy/.admin-creds
 ```
 
 ## Redeploy / operate
@@ -70,3 +70,10 @@ ssh deploy@HOST /opt/syntropy/bin/syntropy-restore-test
 Rollback: `ln -sfn /opt/syntropy/releases/<old-sha> /opt/syntropy/current`, put
 its short sha in `release.env`, `syntropy-compose up -d` (images for the last
 releases stay on the host until pruned). Down migrations are never run automatically.
+
+## Known gap: `/platform/setup` on a fresh install
+
+The seed's one-time setup link only applies to an account that already has a
+pending setup marker, but `/v1/auth/login` requires an active org membership,
+so a bare platform account (no workspace) can finish setup and still cannot
+sign in. `first-admin.sh` therefore creates the operator workspace first.
