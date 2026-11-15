@@ -310,8 +310,10 @@ services:
     restart: unless-stopped
     cap_add: [NET_ADMIN]
     environment:
-      PUID: "1000"
-      PGID: "1000"
+      # The image chowns /config to PUID:PGID; use the deploy user so the
+      # hub private key is never owned by another host account.
+      PUID: ${SYNTROPY_WG_PUID:-1001}
+      PGID: ${SYNTROPY_WG_PGID:-1001}
       TZ: Africa/Lagos
       LOG_CONFS: "false"
     volumes:
