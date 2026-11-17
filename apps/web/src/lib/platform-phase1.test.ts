@@ -81,3 +81,15 @@ test("grantAdminSchema and lock reasons", () => {
 test("the live org helper is unchanged", () => {
   assert.equal(isProtectedOrg("506a3ec4-2337-492c-9897-8a0d213bace8"), true);
 });
+
+test("registration helpers", async () => {
+  const { isRegistrationStatus, registrationStatusLabel, reviewBadge } = await import("./platform-api.ts");
+  assert.equal(isRegistrationStatus("pending_review"), true);
+  assert.equal(isRegistrationStatus(""), true);
+  assert.equal(isRegistrationStatus("bogus"), false);
+  assert.equal(registrationStatusLabel("pending_verification"), "Awaiting email confirmation");
+  assert.equal(reviewBadge(0), null);
+  assert.equal(reviewBadge(undefined), null);
+  assert.equal(reviewBadge(7), "7");
+  assert.equal(reviewBadge(150), "99+");
+});

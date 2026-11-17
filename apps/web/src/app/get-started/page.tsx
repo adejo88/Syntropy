@@ -283,6 +283,7 @@ export default function GetStartedPage() {
   if (!signup.signup_enabled && activationCode === null) {
     return (
       <ActivationCodeStep
+        registrationEnabled={signup.registration_enabled}
         onValidated={(code, note) => {
           setActivationCode(code);
           setCodeNote(note);
@@ -819,8 +820,10 @@ export default function GetStartedPage() {
 
 function ActivationCodeStep({
   onValidated,
+  registrationEnabled,
 }: {
   onValidated: (code: string, note: string) => void;
+  registrationEnabled: boolean;
 }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -927,6 +930,15 @@ function ActivationCodeStep({
             </>
           )}
         </Button>
+        {registrationEnabled ? (
+          <p className="text-center text-sm text-muted-foreground">
+            No code yet?{" "}
+            <Link href="/register" className="text-primary underline underline-offset-4">
+              Register your company
+            </Link>{" "}
+            and our team will set you up.
+          </p>
+        ) : null}
         <Link
           href="/"
           className={cn(

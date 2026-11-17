@@ -1053,3 +1053,117 @@ export function replaceSearch(
   }
   return next.toString();
 }
+
+// ---- Company registrations (public applications) ----
+
+export type RegistrationStatus = "pending_verification" | "pending_review" | "approved" | "rejected";
+
+export const registrationStatuses: { value: "" | RegistrationStatus; label: string }[] = [
+  { value: "pending_review", label: "Ready for review" },
+  { value: "pending_verification", label: "Awaiting email confirmation" },
+  { value: "approved", label: "Approved" },
+  { value: "rejected", label: "Rejected" },
+  { value: "", label: "All" },
+];
+
+export function isRegistrationStatus(raw: string): raw is "" | RegistrationStatus {
+  return registrationStatuses.some((s) => s.value === raw);
+}
+
+export function registrationStatusLabel(status: string): string {
+  return registrationStatuses.find((s) => s.value === status)?.label ?? status;
+}
+
+export type RegistrationRow = {
+  id: string;
+  status: RegistrationStatus;
+  company_name: string;
+  contact_name: string;
+  email: string;
+  state: string;
+  city: string;
+  business_type: string;
+  expected_sites: string;
+  expected_routers: string;
+  email_verified: boolean;
+  created_at: string;
+  reviewed_at: string | null;
+  org_id: string | null;
+};
+
+export type RegistrationDetail = Omit<RegistrationRow, "email_verified"> & {
+  phone_e164: string | null;
+  heard_from: string | null;
+  notes: string | null;
+  consent_version: string;
+  consented_at: string;
+  marketing_opt_in: boolean;
+  email_verified_at: string | null;
+  reviewed_by_email: string | null;
+  reject_reason: string | null;
+  plan_id: string | null;
+};
+
+export type RegistrationList = Page<RegistrationRow> & { email_enabled: boolean };
+
+export async function listRegistrations(
+  token: string,
+  opts: { status?: string; q?: string; limit?: number; offset?: number } = {},
+): Promise<RegistrationList> {
+  const body = (await platformSend(`/v1/platform/registrations${queryString(opts)}`, token)) as {
+    registrations?: RegistrationRow[];
+    total?: number;
+    limit?: number;
+    offset?: number;
+    email_enabled?: boolean;
+  };
+  return { ...asPage(body, body.registrations ?? []), email_enabled: Boolean(body.email_enabled) };
+}
+
+export type RegistrationCounts = Record<RegistrationStatus, number>;
+
+export async function getRegistrationCounts(token: string): Promise<RegistrationCounts> {
+  const body = (await platformSend("/v1/platform/registrations/counts", token)) as {
+    counts?: Partial<RegistrationCounts>;
+  };
+  return {
+    pending_verification: body.counts?.pending_verification ?? 0,
+    pending_review: body.counts?.pending_review ?? 0,
+    approved: body.counts?.approved ?? 0,
+    rejected: body.counts?.rejected ?? 0,
+  };
+}
+
+export async function getRegistration(id: string, token: string): Promise<RegistrationDetail> {
+  return (await platformSend(`/v1/platform/registrations/${encodeURIComponent(id)}`, token)) as RegistrationDetail;
+}
+
+export type ApproveRegistrationResult = CreateOrgResult & { registration_id: string };
+
+export async function approveRegistration(
+  id: string,
+  input: { plan_id: string; company_name?: string },
+  token: string,
+): Promise<ApproveRegistrationResult> {
+  return (await platformSend(`/v1/platform/registrations/${encodeURIComponent(id)}/approve`, token, {
+    method: "POST",
+    body: JSON.stringify(input),
+  })) as ApproveRegistrationResult;
+}
+
+export async function rejectRegistration(
+  id: string,
+  input: { reason: string; notify: boolean; share_reason: boolean },
+  token: string,
+): Promise<{ ok: boolean; notified: boolean }> {
+  return (await platformSend(`/v1/platform/registrations/${encodeURIComponent(id)}/reject`, token, {
+    method: "POST",
+    body: JSON.stringify(input),
+  })) as { ok: boolean; notified: boolean };
+}
+
+/** Badge text for the nav: the review queue size, capped for space. */
+export function reviewBadge(n: number | null | undefined): string | null {
+  if (!n || n < 1) return null;
+  return n > 99 ? "99+" : String(n);
+}

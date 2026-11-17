@@ -75,7 +75,7 @@ export default function LoginPage() {
       if (!res.ok) {
         setApiError(
           body.error?.message ||
-            "Invalid credentials. Need a workspace? Request access.",
+            "Invalid credentials. New to Syntropy? Register your company.",
         );
         return;
       }
@@ -143,12 +143,12 @@ export default function LoginPage() {
             Sign in
           </Button>
           <p className="text-center text-xs text-muted-foreground">
-            New here?{" "}
+            New to Syntropy?{" "}
             <Link
-              href="/get-started"
+              href="/register"
               className="text-primary underline-offset-4 hover:underline"
             >
-              Request access
+              Register your company
             </Link>
           </p>
         </form>

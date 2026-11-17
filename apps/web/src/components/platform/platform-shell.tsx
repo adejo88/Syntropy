@@ -1,11 +1,12 @@
 "use client";
 
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import {
   Activity,
   Building2,
   ClipboardList,
+  ClipboardSignature,
   HeartPulse,
   KeyRound,
   Layers,
@@ -31,15 +32,17 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
-import { NavMain } from "@/components/admin/nav-main";
+import { NavMain, type NavItem } from "@/components/admin/nav-main";
+import { getRegistrationCounts, reviewBadge } from "@/lib/platform-api";
 import { SyntropyIcon } from "@/components/brand/syntropy-logo";
 import { usePlatformRole, usePlatformSession } from "@/components/platform/use-platform-session";
 
-const groups = [
+const groups: { label: string; items: NavItem[] }[] = [
   {
     label: "Operate",
     items: [
       { href: "/platform", label: "Overview", icon: Activity, exact: true },
+      { href: "/platform/registrations", label: "Registrations", icon: ClipboardSignature },
       { href: "/platform/organizations", label: "Organizations", icon: Building2 },
       { href: "/platform/fleet", label: "Fleet", icon: Radio },
       { href: "/platform/users", label: "Users", icon: Users },
@@ -72,9 +75,39 @@ type PlatformShellProps = {
   children: ReactNode;
 };
 
+/** Applications waiting for review, refreshed every minute while the console is open. */
+function useReviewQueue(token: string | null): number | null {
+  const [n, setN] = useState<number | null>(null);
+  useEffect(() => {
+    if (!token) return;
+    let cancel = false;
+    const load = () =>
+      getRegistrationCounts(token)
+        .then((c) => !cancel && setN(c.pending_review))
+        .catch(() => undefined);
+    void load();
+    const t = window.setInterval(load, 60_000);
+    return () => {
+      cancel = true;
+      window.clearInterval(t);
+    };
+  }, [token]);
+  return n;
+}
+
 /** Platform console chrome. No tenant navigation, no tenant API calls. */
 export function PlatformShell({ title, subtitle, onLogout, children }: PlatformShellProps) {
-  const { claims, logout } = usePlatformSession();
+  const { claims, logout, token } = usePlatformSession();
+  const queue = useReviewQueue(token);
+  const badge = reviewBadge(queue);
+  const navGroups = groups.map((g) => ({
+    ...g,
+    items: g.items.map((item) =>
+      item.href === "/platform/registrations"
+        ? { ...item, badge, badgeLabel: `${queue} waiting for review` }
+        : item,
+    ),
+  }));
   const { role, email } = usePlatformRole();
   const who = email || claims?.email || "Platform admin";
   const roleLabel = role === "superadmin" ? "Superadmin" : role === "support" ? "Support (read-only)" : "…";
@@ -106,7 +139,7 @@ export function PlatformShell({ title, subtitle, onLogout, children }: PlatformS
           </SidebarMenu>
         </SidebarHeader>
         <SidebarContent>
-          <NavMain groups={groups} />
+          <NavMain groups={navGroups} />
         </SidebarContent>
         <SidebarFooter>
           <div className="flex items-center gap-2 px-2 py-1.5">

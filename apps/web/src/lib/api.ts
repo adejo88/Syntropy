@@ -687,6 +687,8 @@ export async function fetchCaptiveState(
 export type SignupState = {
   signup_enabled: boolean;
   activation_enabled: boolean;
+  /** SYNTROPY_ALLOW_REGISTRATION: /register takes applications. */
+  registration_enabled: boolean;
 };
 
 export async function fetchSignupState(): Promise<SignupState> {
@@ -695,16 +697,17 @@ export async function fetchSignupState(): Promise<SignupState> {
       cache: "no-store",
     });
     if (!res.ok) {
-      return { signup_enabled: false, activation_enabled: true };
+      return { signup_enabled: false, activation_enabled: true, registration_enabled: false };
     }
     const body = (await res.json()) as Partial<SignupState>;
     return {
       signup_enabled: Boolean(body.signup_enabled),
       // Older APIs predate the field; redeem then 400s with a clear message.
       activation_enabled: body.activation_enabled !== false,
+      registration_enabled: Boolean(body.registration_enabled),
     };
   } catch {
-    return { signup_enabled: false, activation_enabled: true };
+    return { signup_enabled: false, activation_enabled: true, registration_enabled: false };
   }
 }
 

@@ -53,7 +53,7 @@ export function proxy(request: NextRequest) {
   }
 
   const res = withHeaders(NextResponse.next(), TENANT_CSP);
-  if (path.startsWith("/p/")) res.headers.set("Referrer-Policy", "no-referrer");
+  if (path.startsWith("/p/") || path === "/register/verify") res.headers.set("Referrer-Policy", "no-referrer");
   return res;
 }
 

@@ -7,6 +7,7 @@ import {
   SidebarGroup,
   SidebarGroupLabel,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
@@ -16,6 +17,9 @@ export type NavItem = {
   label: string;
   icon: LucideIcon;
   exact?: boolean;
+  /** Small count next to the label (e.g. items waiting for review). */
+  badge?: string | null;
+  badgeLabel?: string;
 };
 
 export function NavMain({
@@ -44,7 +48,9 @@ export function NavMain({
                   >
                     <Icon />
                     <span>{item.label}</span>
+                    {item.badge ? <span className="sr-only">, {item.badgeLabel ?? item.badge}</span> : null}
                   </SidebarMenuButton>
+                  {item.badge ? <SidebarMenuBadge aria-hidden>{item.badge}</SidebarMenuBadge> : null}
                 </SidebarMenuItem>
               );
             })}
