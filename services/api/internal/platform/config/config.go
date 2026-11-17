@@ -74,6 +74,20 @@ type Config struct {
 	// SYNTROPY_ALLOW_SIGNUP=1|0 overrides either direction explicitly.
 	AllowSignup bool
 
+	// AllowRegistration mounts the public "Register your company" application
+	// routes (/v1/public/registrations*). An application is reviewed by a
+	// platform superadmin before any org exists, so this is separate from
+	// AllowSignup and defaults off everywhere (SYNTROPY_ALLOW_REGISTRATION=1).
+	AllowRegistration bool
+	// Optional Cloudflare Turnstile on the registration form. Both keys must be
+	// set; the secret never leaves the API.
+	TurnstileSiteKey   string
+	TurnstileSecret    string
+	TurnstileHostnames []string
+	// Links shown next to the registration consent checkbox.
+	PrivacyURL string
+	TermsURL   string
+
 	// Lab seed (optional; both email+password required — empty = no seed)
 	SeedAdminEmail       string
 	SeedAdminPassword    string
@@ -234,6 +248,20 @@ func Load() (Config, error) {
 	// read, not forced, by ApplyProductionPolicy so an operator can open the door
 	// deliberately (SYNTROPY_ALLOW_SIGNUP=1) without a code change.
 	cfg.AllowSignup = getenvBool("SYNTROPY_ALLOW_SIGNUP", !ProductionLocked(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase))
+
+	cfg.AllowRegistration = getenvBool("SYNTROPY_ALLOW_REGISTRATION", false)
+	cfg.TurnstileSiteKey = strings.TrimSpace(os.Getenv("TURNSTILE_SITE_KEY"))
+	cfg.TurnstileSecret = strings.TrimSpace(os.Getenv("TURNSTILE_SECRET"))
+	for _, h := range strings.Split(os.Getenv("TURNSTILE_HOSTNAMES"), ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			cfg.TurnstileHostnames = append(cfg.TurnstileHostnames, strings.ToLower(h))
+		}
+	}
+	if (cfg.TurnstileSiteKey == "") != (cfg.TurnstileSecret == "") {
+		return Config{}, fmt.Errorf("TURNSTILE_SITE_KEY and TURNSTILE_SECRET must be set together")
+	}
+	cfg.PrivacyURL = strings.TrimSpace(os.Getenv("SYNTROPY_PRIVACY_URL"))
+	cfg.TermsURL = strings.TrimSpace(os.Getenv("SYNTROPY_TERMS_URL"))
 
 	cfg.PlatformBilling = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_BILLING")) == "1"
 	cfg.PlatformPaystackSecret = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_PAYSTACK_SECRET_KEY"))

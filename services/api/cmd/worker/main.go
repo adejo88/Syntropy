@@ -5,6 +5,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/orgpurge"
 	"github.com/salanium/syntropy/services/api/internal/platformhealth"
 	"github.com/salanium/syntropy/services/api/internal/platformmail"
+	"github.com/salanium/syntropy/services/api/internal/registration"
 	"log/slog"
 	"net/http"
 	"os"
@@ -117,6 +118,9 @@ func main() {
 	// FR-66: platform email (owner invites, reset links) through Resend.
 	// FR-76: purge orgs deleted more than 30 days ago (hourly).
 	go orgpurge.Loop(ctx, pool, time.Hour)
+	// Company registration retention (000082): unverified 30 d, rejected 90 d,
+	// approved PII scrubbed after 180 d. Runs even with registration closed.
+	go registration.PurgeLoop(ctx, registration.NewService(pool, "", false).Purge, 6*time.Hour)
 	if sender, why := platformmail.FromEnv(os.Getenv); sender != nil {
 		go platformmail.NewRunner(pool, sender).Run(ctx)
 		slog.Info("platform email enabled", "provider", "resend")

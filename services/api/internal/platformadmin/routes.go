@@ -28,6 +28,9 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Get("/platform/admins", h.ListAdmins)
 	r.Get("/platform/emails", h.ListEmails)
 	r.Get("/platform/health", h.Health)
+	r.Get("/platform/registrations", h.ListRegistrations)
+	r.Get("/platform/registrations/counts", h.RegistrationCounts)
+	r.Get("/platform/registrations/{registrationId}", h.GetRegistration)
 	// Self-service MFA for any platform role.
 	r.Get("/platform/mfa", h.MFAStatus)
 	r.Post("/platform/mfa/enroll", h.MFAEnroll)
@@ -37,6 +40,8 @@ func (h *Handler) Mount(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.RequirePlatformRole(h.RoleDenied, middleware.PlatformRoleSuperadmin))
 		r.Post("/platform/orgs", h.CreateOrg)
+		r.Post("/platform/registrations/{registrationId}/approve", h.ApproveRegistration)
+		r.Post("/platform/registrations/{registrationId}/reject", h.RejectRegistration)
 		r.Patch("/platform/orgs/{orgId}", h.UpdateOrg)
 		r.Post("/platform/orgs/{orgId}/owner", h.TransferOwner)
 		r.Post("/platform/orgs/{orgId}/subscription/extend", h.ExtendTrial)

@@ -6,6 +6,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platformhealth"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -53,6 +54,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/radiusops"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
+	"github.com/salanium/syntropy/services/api/internal/registration"
 	"github.com/salanium/syntropy/services/api/internal/reports"
 	"github.com/salanium/syntropy/services/api/internal/restore"
 	"github.com/salanium/syntropy/services/api/internal/seed"
@@ -162,7 +164,7 @@ func main() {
 		HubAgentToken:   cfg.HubAgentToken,
 		RequireComplete: cfg.ProvisionStrict, // only fail signup if platform edge env incomplete
 	})
-	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup)
+	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup).WithRegistration(cfg.AllowRegistration)
 
 	// Platform admin seed (SYNTROPY_PLATFORM_ADMIN_EMAIL), FR-58: promotes an
 	// existing account and logs a one-time /platform/setup?t= link on the admin host. It never
@@ -506,6 +508,28 @@ func main() {
 		// mounts only when SYNTROPY_ALLOW_SIGNUP allows it; closed means
 		// unmounted, so a locked deployment answers 404 rather than advertising
 		// a refusing endpoint.
+		// Public "Register your company" applications. Unmounted (404) unless
+		// SYNTROPY_ALLOW_REGISTRATION=1. An application never creates an org:
+		// a platform superadmin approves it from the console.
+		if cfg.AllowRegistration {
+			regOpts := registration.Options{PrivacyURL: cfg.PrivacyURL, TermsURL: cfg.TermsURL}
+			if cfg.TurnstileSecret != "" {
+				hosts := cfg.TurnstileHostnames
+				if len(hosts) == 0 {
+					if u, err := url.Parse(cfg.PublicAppBase); err == nil && u.Hostname() != "" {
+						hosts = []string{strings.ToLower(u.Hostname())}
+					}
+				}
+				regOpts.TurnstileSiteKey = cfg.TurnstileSiteKey
+				regOpts.Human = &registration.Turnstile{Secret: cfg.TurnstileSecret, Hostnames: hosts, Action: "register"}
+			}
+			emailOn := platformmail.Enabled(os.Getenv)
+			regH := registration.NewHandler(registration.NewService(pool, cfg.PublicAppBase, emailOn), emailOn, cfg.JWTAccessSecret, regOpts)
+			r.Get("/public/registrations/config", regH.Config)
+			r.Post("/public/registrations", regH.Submit)
+			r.Post("/public/registrations/verify", regH.Verify)
+			slog.Info("company registration open", "email_verification", emailOn, "turnstile", regOpts.Human != nil)
+		}
 		r.Get("/onboarding/signup-state", onboardH.SignupState)
 		r.Get("/onboarding/plans", onboardH.ListPlans)
 		if onboardH.SignupEnabled() {
