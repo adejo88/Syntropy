@@ -34,6 +34,10 @@ Switching to real domains is one change: set `SYNTROPY_BASE_DOMAIN` in
 - `SYNTROPY_TRUSTED_PROXY_CIDRS` is Caddy's pinned address (`172.30.10.10/32`) only.
 - Migrations run as the one-shot `migrate` service; `postgres-roles` runs before it and `postgres-grants` after it.
 - Signup off (`SYNTROPY_ALLOW_SIGNUP=0`), platform billing not passed, email off until `RESEND_API_KEY` + `SYNTROPY_EMAIL_FROM` are set.
+- Company registration off until `SYNTROPY_ALLOW_REGISTRATION=1`. When on, `https://<domain>/register` takes
+  applications into a review queue at `https://admin.<domain>/platform/registrations`; a superadmin approves
+  (org + owner invite) or rejects. It does not open signup. Optional: `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET`,
+  `SYNTROPY_PRIVACY_URL`, `SYNTROPY_TERMS_URL`, `SYNTROPY_PRIVACY_EMAIL`. See `docs/ops/company-registrations.md`.
 
 ## Host layout
 
