@@ -100,4 +100,3 @@ func scrubIdentityErr(err error) string {
 	}
 	return err.Error()
 }
-

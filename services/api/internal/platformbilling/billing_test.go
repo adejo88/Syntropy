@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
-	"github.com/salanium/syntropy/services/api/internal/identity/local"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/platformbilling"
@@ -355,7 +354,7 @@ func memberRouter(h *platformbilling.Handler, tokens *auth.TokenService) http.Ha
 	r.Route("/v1", func(r chi.Router) {
 		platformbilling.MountPublic(r, h)
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.Authenticate(local.New(auth.NewService(nil, tokens), tokens)))
+			r.Use(middleware.Authenticate(platformbilling.ClaimParserForTest{Tokens: tokens}))
 			r.Use(middleware.RequireTyp("member"))
 			platformbilling.MountMember(r, h)
 		})

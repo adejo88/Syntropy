@@ -30,8 +30,6 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-
-
 // TokenService issues and parses member JWTs.
 type TokenService struct {
 	accessSecret  []byte

@@ -28,10 +28,10 @@ func TestStaffLoginRefreshLogoutAndAccessUseAuthula(t *testing.T) {
 	sessions := &memSessions{}
 	d := NewDispatch(DispatchConfig{
 		Local: local, Authula: authula,
-		Users:    &memUsers{byEmail: map[string]DirectoryUser{"owner@example.com": {ID: userID}}},
-		Links:    &memLinks{linked: map[uuid.UUID]bool{userID: true}, subjectOf: map[uuid.UUID]string{userID: "subject-1"}},
-		Members:  &memStaff{principal: Principal{UserID: userID, OrgID: orgID, Role: "owner", Email: "owner@example.com"}},
-		Sessions: sessions,
+		Users:       &memUsers{byEmail: map[string]DirectoryUser{"owner@example.com": {ID: userID}}},
+		Links:       &memLinks{linked: map[uuid.UUID]bool{userID: true}, subjectOf: map[uuid.UUID]string{userID: "subject-1"}},
+		Members:     &memStaff{principal: Principal{UserID: userID, OrgID: orgID, Role: "owner", Email: "owner@example.com"}},
+		Sessions:    sessions,
 		LocalIssuer: "syntropy", AuthulaIssuer: "authula",
 	})
 	ctx := context.Background()
@@ -79,8 +79,8 @@ func TestUnlinkedStaffDoesNotReceiveAToken(t *testing.T) {
 	provision := &memProvision{subject: "new-subject"}
 	d := NewDispatch(DispatchConfig{
 		Local: local, Authula: authula, Provision: provision, Binder: &memLinks{}, Verifier: &memStaff{},
-		Users: &memUsers{byEmail: map[string]DirectoryUser{"staff@example.com": {ID: userID, LocalTOTP: true}}},
-		Links: &memLinks{},
+		Users:       &memUsers{byEmail: map[string]DirectoryUser{"staff@example.com": {ID: userID, LocalTOTP: true}}},
+		Links:       &memLinks{},
 		LocalIssuer: "syntropy", AuthulaIssuer: "authula",
 	})
 	_, err := d.Login(context.Background(), LoginCommand{Email: "staff@example.com", Password: "secret", TOTPCode: "123456"})

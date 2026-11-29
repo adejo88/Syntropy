@@ -443,7 +443,9 @@ func (p claimParser) Logout(context.Context, string) error { return identity.Err
 func (p claimParser) SwitchOrganization(context.Context, identity.SwitchCommand) (identity.Session, error) {
 	return identity.Session{}, identity.ErrProviderUnavailable
 }
-func (p claimParser) RevokeUser(context.Context, uuid.UUID) error { return identity.ErrProviderUnavailable }
+func (p claimParser) RevokeUser(context.Context, uuid.UUID) error {
+	return identity.ErrProviderUnavailable
+}
 func (p claimParser) RevokeMembership(context.Context, uuid.UUID, uuid.UUID) error {
 	return identity.ErrProviderUnavailable
 }
