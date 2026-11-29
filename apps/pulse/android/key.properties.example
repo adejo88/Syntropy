@@ -1,0 +1,11 @@
+# Keystore configuration for signing release APKs and App Bundles.
+# Copy this file to `key.properties` (which is git-ignored) and fill in your credentials.
+#
+# Generate a new keystore if you don't already have one:
+# keytool -genkey -v -keystore pulse-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias pulse
+#
+# Place the keystore inside `android/` or provide an absolute/relative path:
+storePassword=your-store-password
+keyPassword=your-key-password
+keyAlias=pulse
+storeFile=pulse-release.jks
