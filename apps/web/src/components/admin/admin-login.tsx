@@ -6,7 +6,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiBase } from "@/lib/api";
-import { setAdminToken, setRefreshToken } from "@/lib/auth-storage";
+import { setAdminMember, setAdminToken, setRefreshToken } from "@/lib/auth-storage";
 import { loginSchema, type LoginValues } from "@/lib/validation/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
@@ -48,6 +48,8 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
       const data = await res.json();
       setAdminToken(data.access_token);
       if (data.refresh_token) setRefreshToken(data.refresh_token as string);
+      const member = data.member as { role?: string; email?: string } | undefined;
+      if (member) setAdminMember({ role: member.role, email: member.email });
       onSuccess(data.access_token);
       toast.success("Signed in");
     } catch {

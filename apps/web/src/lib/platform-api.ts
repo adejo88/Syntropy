@@ -495,7 +495,7 @@ export type SupportView = {
   routers: Array<{ id: string; name: string; status: string }>;
 };
 
-async function supportGet(token: string, path: string): Promise<unknown> {
+async function supportGet(orgID: string, path: string): Promise<unknown> {
   if (!isSupportRead("GET", path)) {
     throw new ApiError(
       403,
@@ -505,13 +505,9 @@ async function supportGet(token: string, path: string): Promise<unknown> {
   }
   let res: Response;
   try {
-    res = await fetch(`${apiBase()}${path}`, {
+    res = await platformFetch(`${apiBase()}${path}`, {
       method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-        "X-Syntropy-Client": "admin",
-      },
+      headers: { "X-Syntropy-Support-Org": orgID },
     });
   } catch {
     throw new ApiError(0, "NETWORK", "Could not reach the API.");
@@ -524,19 +520,12 @@ export async function openSupport(
   orgID: string,
   token: string,
 ): Promise<SupportView> {
-  const issued = (await platformSend(
+  await platformSend(
     `/v1/platform/orgs/${encodeURIComponent(orgID)}/support-session`,
     token,
     { method: "POST", body: "{}" },
-  )) as { access_token?: string };
-  if (!issued.access_token) {
-    throw new ApiError(
-      502,
-      "SUPPORT",
-      "Support session did not return a token.",
-    );
-  }
-  setSupportSession(orgID, issued.access_token);
+  );
+  setSupportSession(orgID, token);
   try {
     return await readSupport(orgID);
   } catch (err) {
@@ -558,7 +547,7 @@ export async function readSupport(orgID: string): Promise<SupportView> {
       "No support session for this organization.",
     );
   }
-  const org = (await supportGet(token, "/v1/orgs/me")) as {
+  const org = (await supportGet(orgID, "/v1/orgs/me")) as {
     id?: string;
     name?: string;
     status?: string;
@@ -570,10 +559,10 @@ export async function readSupport(orgID: string): Promise<SupportView> {
       "Support session is for a different organization.",
     );
   }
-  const sites = (await supportGet(token, "/v1/sites")) as {
+  const sites = (await supportGet(orgID, "/v1/sites")) as {
     items?: Array<{ id?: string; name?: string }>;
   };
-  const routers = (await supportGet(token, "/v1/routers")) as {
+  const routers = (await supportGet(orgID, "/v1/routers")) as {
     items?: Array<{ id?: string; name?: string; status?: string }>;
   };
   return {

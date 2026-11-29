@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Building2, ChevronsUpDown, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, type OrgMembership } from "@/lib/api";
-import { setAdminToken } from "@/lib/auth-storage";
+import { setAdminMember, setAdminToken } from "@/lib/auth-storage";
+import { accessTokenAfterSwitch } from "@/lib/org-switch";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -81,11 +82,13 @@ export function OrgSwitcher({
         return;
       }
       const body = await res.json();
-      if (!body.access_token) {
-        toast.error("Switch succeeded but no session token was returned");
-        return;
+      const next = accessTokenAfterSwitch(token, body.access_token);
+      if (typeof body.access_token === "string" && body.access_token.trim() !== "") {
+        setAdminToken(next);
       }
-      setAdminToken(body.access_token);
+      if (body.member?.role || body.member?.email) {
+        setAdminMember({ role: body.member.role, email: body.member.email });
+      }
       const name =
         items.find((i) => i.org_id === orgId)?.org_name || "workspace";
       toast.success(`Switched to ${name}`);

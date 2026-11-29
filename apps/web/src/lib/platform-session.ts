@@ -6,7 +6,7 @@
  * - The refresh credential is the API's host-only, HttpOnly, SameSite=Strict
  *   syntropy_refresh cookie on the admin host. Every call is same-origin
  *   through the Next /v1 proxy, so the browser's Origin is the admin origin
- *   and the API re-mints the plat claim on refresh.
+ *   and the API sets member.is_platform_admin on login and refresh.
  * - X-Syntropy-Client: admin marks the call as the platform client; a
  *   cross-site form cannot set it.
  */
@@ -95,7 +95,19 @@ async function errorOf(res: Response): Promise<{ code: string; message: string }
   }
 }
 
-/** Sign in on the admin host. A token without plat is refused and discarded. */
+type IssuedSession = {
+  access_token?: string;
+  member?: { is_platform_admin?: boolean };
+};
+
+// Authula access tokens do not carry org, role, or plat. The login and refresh
+// JSON member is the platform flag.
+function acceptedAccessToken(body: IssuedSession): string | null {
+  if (!body.access_token) return null;
+  return body.member?.is_platform_admin === true ? body.access_token : null;
+}
+
+/** Sign in on the admin host. A session that is not a platform admin is refused and discarded. */
 export async function platformLogin(email: string, password: string, totpCode?: string): Promise<LoginResult> {
   let res: Response;
   try {
@@ -121,12 +133,13 @@ export async function platformLogin(email: string, password: string, totpCode?: 
     }
     return { ok: false, error: "Invalid email or password.", code: err.code };
   }
-  const body = (await res.json()) as { access_token?: string };
-  if (!body.access_token || !decodeClaims(body.access_token)?.plat) {
+  const body = (await res.json()) as IssuedSession;
+  const token = acceptedAccessToken(body);
+  if (!token) {
     await platformLogout();
     return { ok: false, error: "This account is not a platform administrator.", code: "NOT_PLATFORM_ADMIN" };
   }
-  setToken(body.access_token);
+  setToken(token);
   return { ok: true };
 }
 
@@ -147,8 +160,8 @@ export function refreshPlatform(): Promise<string | null> {
         setToken(null);
         return null;
       }
-      const body = (await res.json()) as { access_token?: string };
-      const token = body.access_token && decodeClaims(body.access_token)?.plat ? body.access_token : null;
+      const body = (await res.json()) as IssuedSession;
+      const token = acceptedAccessToken(body);
       setToken(token);
       return token;
     } catch {

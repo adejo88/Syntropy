@@ -2,6 +2,7 @@ import { portalFetch, storeGuestClaim } from "./customer-account";
 import {
   getRefreshToken,
   isTokenExpired,
+  setAdminMember,
   setAdminToken,
   setRefreshToken,
 } from "@/lib/auth-storage";
@@ -507,7 +508,17 @@ export type AuditLog = {
   details?: Record<string, unknown>;
 };
 
-async function refreshAccess(): Promise<string> {
+let refreshInflight: Promise<string> | null = null;
+
+function refreshAccess(): Promise<string> {
+  if (refreshInflight) return refreshInflight;
+  refreshInflight = refreshAccessOnce().finally(() => {
+    refreshInflight = null;
+  });
+  return refreshInflight;
+}
+
+async function refreshAccessOnce(): Promise<string> {
   const refresh = getRefreshToken();
   if (!refresh) return "";
   const res = await fetch(`${apiBase()}/v1/auth/refresh`, {
@@ -523,6 +534,8 @@ async function refreshAccess(): Promise<string> {
   const access = String(body.access_token || "");
   if (access) setAdminToken(access);
   if (body.refresh_token) setRefreshToken(String(body.refresh_token));
+  const member = body.member as { role?: string; email?: string } | undefined;
+  if (member) setAdminMember({ role: member.role, email: member.email });
   return access;
 }
 

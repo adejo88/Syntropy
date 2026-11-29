@@ -54,6 +54,31 @@ export type PrintOpts = {
 };
 
 /**
+ * Device count for a printed card.
+ * A reprint names the plan captured on that code, so the package selected in
+ * the create form must not overwrite it. That package is only the count for
+ * a batch just issued against it.
+ */
+export function resolveVoucherDeviceCount(input: {
+  code?: number | null;
+  inventory?: number | null;
+  selectedPackage?: number | null;
+  codeNamesItsPlan: boolean;
+}): number | undefined {
+  for (const n of [input.code, input.inventory]) {
+    if (n != null && n >= 1) return n;
+  }
+  if (
+    !input.codeNamesItsPlan &&
+    input.selectedPackage != null &&
+    input.selectedPackage >= 1
+  ) {
+    return input.selectedPackage;
+  }
+  return undefined;
+}
+
+/**
  * Card footer. Only asserts what the caller actually knows, so a batch whose
  * plan allows several devices or redemptions is not labelled "single use".
  */

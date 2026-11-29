@@ -59,8 +59,8 @@ export default function PlatformPlansPage() {
 
   return (
       <PlatformShell
-        title="Platform Plans"
-        subtitle="Configure and manage subscription tiers, hardware quotas, and pricing"
+        title="Plans"
+        subtitle="What a company is allowed to run. Plan caps are display-only"
         onLogout={logout}
       >
         <PlansContent
