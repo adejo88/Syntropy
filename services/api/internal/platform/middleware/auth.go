@@ -2,28 +2,49 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/identity"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 )
 
-// Authenticate validates Bearer access JWT and stores Claims on the context.
-func Authenticate(tokens *auth.TokenService) func(http.Handler) http.Handler {
+// Authenticate validates a bearer access token through the identity provider
+// and stores the same claims Principal already returns.
+func Authenticate(provider identity.Provider) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if provider == nil {
+				httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "identity provider not configured")
+				return
+			}
 			h := r.Header.Get("Authorization")
 			if h == "" || !strings.HasPrefix(h, "Bearer ") {
 				httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Missing or invalid Authorization header")
 				return
 			}
 			raw := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
-			claims, err := tokens.ParseAccess(raw)
+			principal, err := provider.ValidateAccess(r.Context(), raw)
 			if err != nil {
+				if errors.Is(err, identity.ErrProviderUnavailable) {
+					httpx.WriteError(w, http.StatusServiceUnavailable, "AUTH_PROVIDER_UNAVAILABLE", "authentication provider unavailable")
+					return
+				}
 				httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Invalid or expired token")
 				return
+			}
+			claims := &auth.Claims{
+				UserID:    principal.UserID,
+				OrgID:     principal.OrgID,
+				Role:      auth.Role(principal.Role),
+				Typ:       principal.Typ,
+				Email:     principal.Email,
+				Plat:      principal.Plat,
+				Sup:       principal.Sup,
+				SessionID: principal.SessionID,
 			}
 			ctx := auth.WithClaims(r.Context(), claims)
 			ctx = WithResolvedOrg(ctx, claims.OrgID)

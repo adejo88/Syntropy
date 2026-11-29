@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/identity"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/privacy"
@@ -17,6 +19,7 @@ import (
 type Handler struct {
 	svc  *Service
 	auth *auth.Service
+	idp  identity.Provider
 }
 
 // NewHandler constructs org Handler.
@@ -27,6 +30,13 @@ func NewHandler(svc *Service) *Handler {
 // WithAuth attaches auth service for multi-org switcher endpoints.
 func (h *Handler) WithAuth(a *auth.Service) *Handler {
 	h.auth = a
+	return h
+}
+
+// WithIdentity routes organization switch through the identity provider.
+// Audit and the refresh-cookie lifetime stay on the auth service.
+func (h *Handler) WithIdentity(p identity.Provider) *Handler {
+	h.idp = p
 	return h
 }
 
@@ -241,17 +251,13 @@ func (h *Handler) SwitchOrg(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "AUTH_INVALID_REQUEST", "invalid org_id")
 		return
 	}
-	pair, err := h.auth.SwitchOrg(r.Context(), c.UserID, orgID, c.Email)
+	access, refresh, expires, member, err := h.switchSession(r, *c, orgID)
 	if err != nil {
-		if errors.Is(err, auth.ErrMemberInactive) || errors.Is(err, auth.ErrOrgNotActive) {
+		if reason, denied := switchDenied(err); denied {
 			// Missing membership and a non-active org share the client
 			// response. The audit reason differs. The row stays on the
 			// caller's org; the target id is metadata. ORG_NOT_ACTIVE is
 			// not an HTTP code.
-			reason := "ORG_NOT_MEMBER"
-			if errors.Is(err, auth.ErrOrgNotActive) {
-				reason = "ORG_NOT_ACTIVE"
-			}
 			caller := c.OrgID
 			h.auth.RecordAudit(r.Context(), auditlog.Event{
 				OrgID:       &caller,
@@ -273,16 +279,62 @@ func (h *Handler) SwitchOrg(w http.ResponseWriter, r *http.Request) {
 		Action:      "auth.org_switch",
 		Metadata:    map[string]any{"from_org_id": c.OrgID, "email": c.Email},
 	})
-	// switch-org always mints plat=false. The cookie follows WantsRefreshCookie.
-	// The JSON refresh token stays.
-	if auth.WantsRefreshCookie(r) {
-		auth.SetRefreshCookie(w, r, pair.RefreshToken, h.auth.Tokens().RefreshTTL())
+	// switch-org always mints plat=false. An EdDSA switch keeps the current
+	// access token and does not replace the refresh cookie with an empty value.
+	body := map[string]any{
+		"access_token": access,
+		"token_type":   "Bearer",
+		"expires_in":   expires,
+		"member":       member,
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"access_token":  pair.AccessToken,
-		"token_type":    "Bearer",
-		"expires_in":    pair.ExpiresIn,
-		"refresh_token": pair.RefreshToken,
-		"member":        pair.Member,
-	})
+	if refresh != "" {
+		if auth.WantsRefreshCookie(r) {
+			auth.SetRefreshCookie(w, r, refresh, h.auth.Tokens().RefreshTTL())
+		}
+		body["refresh_token"] = refresh
+	}
+	httpx.WriteJSON(w, http.StatusOK, body)
+}
+
+func (h *Handler) switchSession(r *http.Request, c auth.Claims, orgID uuid.UUID) (string, string, int, auth.MemberInfo, error) {
+	if h.idp != nil {
+		sess, err := h.idp.SwitchOrganization(r.Context(), identity.SwitchCommand{
+			UserID:      c.UserID,
+			OrgID:       orgID,
+			Email:       c.Email,
+			SessionID:   c.SessionID,
+			AccessToken: bearerToken(r),
+		})
+		if err != nil {
+			return "", "", 0, auth.MemberInfo{}, err
+		}
+		return sess.AccessToken, sess.RefreshToken, sess.ExpiresIn, auth.MemberInfo{
+			UserID:          sess.Principal.UserID,
+			OrgID:           sess.Principal.OrgID,
+			Role:            auth.Role(sess.Principal.Role),
+			Email:           sess.Principal.Email,
+			IsPlatformAdmin: sess.Principal.Plat,
+		}, nil
+	}
+	return "", "", 0, auth.MemberInfo{}, identity.ErrProviderUnavailable
+}
+
+func bearerToken(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if !strings.HasPrefix(h, prefix) {
+		return ""
+	}
+	return strings.TrimSpace(h[len(prefix):])
+}
+
+func switchDenied(err error) (string, bool) {
+	switch {
+	case errors.Is(err, identity.ErrOrgNotActive), errors.Is(err, auth.ErrOrgNotActive):
+		return "ORG_NOT_ACTIVE", true
+	case errors.Is(err, identity.ErrMemberInactive), errors.Is(err, auth.ErrMemberInactive):
+		return "ORG_NOT_MEMBER", true
+	default:
+		return "", false
+	}
 }

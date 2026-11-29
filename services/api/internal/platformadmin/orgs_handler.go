@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -103,16 +102,12 @@ func (h *Handler) StartSupport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	token, exp, err := h.svc.StartSupport(r.Context(), actor.UserID, orgID, actor.Email)
+	grant, err := h.svc.StartSupport(r.Context(), actor.UserID, orgID)
 	if err != nil {
 		writeOrgErr(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"access_token": token,
-		"expires_in":   int(time.Until(exp).Seconds()),
-		"token_type":   "Bearer",
-	})
+	httpx.WriteJSON(w, http.StatusOK, grant)
 }
 
 // EndSupport handles POST /v1/platform/orgs/{orgId}/support-session/end.

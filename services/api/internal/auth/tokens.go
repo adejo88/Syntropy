@@ -24,11 +24,13 @@ type Claims struct {
 	// Sup marks a read-only support session. It is never set with Plat.
 	// Absent on older tokens, which are not support sessions.
 	Sup bool `json:"sup,omitempty"`
+	// SessionID is the Authula session behind an EdDSA access token.
+	// It is not written into an HS256 token.
+	SessionID string `json:"-"`
 	jwt.RegisteredClaims
 }
 
-// SupportAccessTTL is the lifetime of a support session. There is no refresh.
-const SupportAccessTTL = 15 * time.Minute
+
 
 // TokenService issues and parses member JWTs.
 type TokenService struct {
@@ -96,33 +98,6 @@ func (s *TokenService) IssueAccessFull(userID, orgID uuid.UUID, role Role, email
 		Email:  email,
 		Plat:   plat && typ == "member",
 		Sup:    false,
-		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    s.issuer,
-			Subject:   userID.String(),
-			Audience:  jwt.ClaimStrings{s.audience},
-			ExpiresAt: jwt.NewNumericDate(exp),
-			IssuedAt:  jwt.NewNumericDate(time.Now().UTC()),
-			ID:        uuid.NewString(),
-		},
-	}
-	return s.signAccess(claims)
-}
-
-// IssueSupportAccess mints a 15-minute viewer token for one organization.
-// plat is false, sup is true, and no refresh token is issued.
-func (s *TokenService) IssueSupportAccess(userID, orgID uuid.UUID, email string) (string, time.Time, error) {
-	if userID == uuid.Nil || orgID == uuid.Nil {
-		return "", time.Time{}, fmt.Errorf("support token requires user and org")
-	}
-	exp := time.Now().UTC().Add(SupportAccessTTL)
-	claims := Claims{
-		UserID: userID,
-		OrgID:  orgID,
-		Role:   SupportSessionRole(),
-		Typ:    "member",
-		Email:  email,
-		Plat:   false,
-		Sup:    true,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    s.issuer,
 			Subject:   userID.String(),

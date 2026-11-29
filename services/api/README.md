@@ -1,10 +1,14 @@
 # Syntropy Core (`services/api`)
 
-Go control plane: HTTP API, migrations, KMS envelope encryption, workers (stub).
+Go control plane: HTTP API, migrations, KMS envelope encryption, and workers.
 
 ## Stack
 
-- Go 1.22+ · Chi · pgx · golang-migrate · JWT (HS256) · local AES-GCM KMS
+- Go 1.27.4 · Chi · pgx · golang-migrate · Authula (Ed25519/JWKS) · local AES-GCM KMS
+- Authula is the only staff identity provider by default. The local provider is
+  retained for explicit migration/rollback and isolated agent/support credentials.
+- Before local Go commands on a fresh checkout, materialize the pinned Authula
+  source with `sh scripts/prepare-authula.sh internal/identity/authula/v1.51.0-session-and-outage.patch`.
 
 ## Commands
 

@@ -3,11 +3,10 @@
 //
 // Why not a seed password in the environment: SYNTROPY_SEED_ADMIN_* puts a live
 // credential in a dotenv file, deploy logs and shell history, and stays valid
-// forever unless someone rotates it. The flow here instead creates the account
-// with a discard bcrypt hash (login is impossible until setup completes) and
-// logs a single-use setup URL exactly once, in the same class as the onboarding
-// complete token: 256 bits of entropy, only the SHA-256 stored, 24h expiry,
-// regenerated on the next startup only while the account is still unset.
+// forever unless someone rotates it. The flow here instead logs a single-use
+// setup URL exactly once. The password is stored by Authula when the link is
+// used. The token is 256 bits of entropy, only the SHA-256 is stored, it expires
+// in 24h, and it is regenerated on the next startup only while unused.
 package platformadmin
 
 import (
@@ -26,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/identity"
 	"github.com/salanium/syntropy/services/api/internal/onboard"
 )
 
@@ -131,10 +131,24 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, cfg SeedConfig) (string, erro
 	return setupURL, nil
 }
 
-// CompleteSetup swaps the discard password for the operator's choice, consuming
-// the one-time token. Single-use by construction: the UPDATE matches only a
-// still-live token row and clears the hash in the same statement.
-func CompleteSetup(ctx context.Context, pool *pgxpool.Pool, rawToken, password string) error {
+// StaffPassword stores a staff password in Authula and ends that user's sessions.
+type StaffPassword interface {
+	Replace(ctx context.Context, userID uuid.UUID, email, password string) error
+}
+
+// StaffSessions ends Authula sessions and the matching identity_sessions rows.
+type StaffSessions interface {
+	RevokeUser(ctx context.Context, userID uuid.UUID) error
+}
+
+// CompleteSetup consumes the one-time token and stores the plaintext password
+// in Authula. The token clear commits only after Authula accepts the password,
+// so a provider failure leaves the link usable.
+func CompleteSetup(ctx context.Context, pool *pgxpool.Pool, rawToken, password string, sync StaffPassword) error {
+	return completeSetup(ctx, pool, rawToken, password, sync)
+}
+
+func completeSetup(ctx context.Context, pool *pgxpool.Pool, rawToken, password string, sync StaffPassword) error {
 	rawToken = strings.TrimSpace(rawToken)
 	if rawToken == "" {
 		return ErrInvalidToken
@@ -142,33 +156,37 @@ func CompleteSetup(ctx context.Context, pool *pgxpool.Pool, rawToken, password s
 	if len(password) < MinPasswordLength {
 		return ErrWeakPassword
 	}
-	hash, err := auth.HashPassword(password)
+	if pool == nil || sync == nil {
+		return identity.ErrProviderUnavailable
+	}
+
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	var userID uuid.UUID
-	// Setting a password through a link also ends every existing session, so
-	// a reset after a suspected compromise actually locks the old holder out.
-	err = pool.QueryRow(ctx, `
-		WITH u AS (
-			UPDATE users SET password_hash = $2, setup_token_hash = NULL, setup_token_expires_at = NULL, updated_at = NOW()
-			WHERE id = (
-				SELECT id FROM users
-				WHERE setup_token_hash = $1 AND setup_token_expires_at > NOW() AND status = 'active'
-				FOR UPDATE
-			)
-			RETURNING id
-		), r AS (
-			UPDATE refresh_tokens SET revoked_at = NOW()
-			WHERE user_id IN (SELECT id FROM u) AND revoked_at IS NULL
+	var email string
+	err = tx.QueryRow(ctx, `
+		UPDATE users SET setup_token_hash = NULL, setup_token_expires_at = NULL, updated_at = NOW()
+		WHERE id = (
+			SELECT id FROM users
+			WHERE setup_token_hash = $1 AND setup_token_expires_at > NOW() AND status = 'active'
+			FOR UPDATE
 		)
-		SELECT id FROM u
-	`, hashSetupToken(rawToken), hash).Scan(&userID)
+		RETURNING id, email
+	`, hashSetupToken(rawToken)).Scan(&userID, &email)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrInvalidToken
 	}
 	if err != nil {
+		return err
+	}
+	if err := sync.Replace(identity.WithDB(ctx, tx), userID, email, password); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 

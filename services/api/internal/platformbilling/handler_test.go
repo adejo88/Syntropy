@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/identity/local"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
@@ -29,7 +30,7 @@ func TestCheckoutRejectsNonOwner(t *testing.T) {
 	}
 	h := NewOwnerHandler(NewOwner(nil, paystack.NewClient(true), OwnerConfig{Open: true, Secret: "sk_test"}))
 	r := chi.NewRouter()
-	r.Use(middleware.Authenticate(tokens))
+	r.Use(middleware.Authenticate(local.New(auth.NewService(nil, tokens), tokens)))
 	r.Post("/v1/orgs/me/billing/checkout", h.Checkout)
 	r.Post("/v1/orgs/me/billing/cancel", h.Cancel)
 

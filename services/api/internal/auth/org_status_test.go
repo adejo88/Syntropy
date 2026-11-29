@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/identity"
 )
 
 const liveOrgID = "506a3ec4-2337-492c-9897-8a0d213bace8"
@@ -67,16 +68,12 @@ func insertOrg(t *testing.T, pool *pgxpool.Pool, name string) uuid.UUID {
 	return id
 }
 
-func insertUser(t *testing.T, pool *pgxpool.Pool, email, password string) uuid.UUID {
+func insertUser(t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
 	t.Helper()
-	hash, err := HashPassword(password)
-	if err != nil {
-		t.Fatal(err)
-	}
 	id := uuid.New()
 	if _, err := pool.Exec(context.Background(), `
-		INSERT INTO users(id,email,password_hash) VALUES($1,$2,$3)
-	`, id, email, hash); err != nil {
+		INSERT INTO users(id,email) VALUES($1,$2)
+	`, id, email); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -119,31 +116,28 @@ func TestOrgStatusLoginRefreshSwitch(t *testing.T) {
 	const password = "correct-horse-battery"
 	now := time.Now().UTC()
 
-	t.Run("login skips non-active and fails when none remain", func(t *testing.T) {
+	t.Run("membership skips non-active and fails when none remain", func(t *testing.T) {
 		older := insertOrg(t, pool, "Auth older")
 		newer := insertOrg(t, pool, "Auth newer")
 		email := uuid.NewString() + "@auth-status.test"
-		user := insertUser(t, pool, email, password)
+		user := insertUser(t, pool, email)
 		insertMember(t, pool, older, user, now.Add(-time.Hour))
 		insertMember(t, pool, newer, user, now)
 		setOrgStatus(t, pool, newer, "suspended")
 
-		pair, err := svc.Login(ctx, email, password, false)
-		if err != nil || pair.Member.OrgID != older {
-			t.Fatalf("login org=%s err=%v", pair.Member.OrgID, err)
-		}
-		if _, err = svc.Login(ctx, email, "wrong-password-value", false); !errors.Is(err, ErrInvalidCredentials) {
-			t.Fatalf("wrong password: %v", err)
+		info, err := svc.Membership(ctx, user, false)
+		if err != nil || info.OrgID != older {
+			t.Fatalf("membership org=%s err=%v", info.OrgID, err)
 		}
 		setOrgStatus(t, pool, older, "deleted")
-		if _, err = svc.Login(ctx, email, password, false); !errors.Is(err, ErrOrgNotActive) {
+		if _, err = svc.Membership(ctx, user, false); !errors.Is(err, ErrOrgNotActive) {
 			t.Fatalf("deleted and suspended: %v", err)
 		}
 
 		req := httptest.NewRequest(http.MethodPost, "/v1/auth/login", strings.NewReader(`{"email":"`+email+`","password":"`+password+`"}`))
 		req.RemoteAddr = "192.0.2.41:1"
 		rec := httptest.NewRecorder()
-		NewHandler(svc).Login(rec, req)
+		NewHandler(svc).WithIdentity(statusIDP{err: identity.ErrOrgNotActive}).Login(rec, req)
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("status %d", rec.Code)
 		}
@@ -166,40 +160,31 @@ func TestOrgStatusLoginRefreshSwitch(t *testing.T) {
 
 	t.Run("no membership is not org status", func(t *testing.T) {
 		email := uuid.NewString() + "@auth-none.test"
-		insertUser(t, pool, email, password)
-		if _, err := svc.Login(ctx, email, password, false); !errors.Is(err, ErrMemberInactive) {
+		user := insertUser(t, pool, email)
+		if _, err := svc.Membership(ctx, user, false); !errors.Is(err, ErrMemberInactive) {
 			t.Fatalf("no membership: %v", err)
 		}
 	})
 
-	t.Run("refresh fails closed and keeps the token", func(t *testing.T) {
+	t.Run("refresh fails closed when the org is not active", func(t *testing.T) {
 		org := insertOrg(t, pool, "Auth refresh")
 		email := uuid.NewString() + "@auth-refresh.test"
-		user := insertUser(t, pool, email, password)
+		user := insertUser(t, pool, email)
 		insertMember(t, pool, org, user, now)
-		pair, err := svc.Login(ctx, email, password, false)
-		if err != nil || pair.RefreshToken == "" {
-			t.Fatal(err)
-		}
 		setOrgStatus(t, pool, org, "suspended")
-		if _, err = svc.Refresh(ctx, pair.RefreshToken, false); !errors.Is(err, ErrOrgNotActive) {
-			t.Fatalf("refresh suspended: %v", err)
+		if _, err := svc.MemberRole(ctx, user, org); !errors.Is(err, ErrOrgNotActive) {
+			t.Fatalf("member role suspended: %v", err)
 		}
-		var n, revoked int
-		if err := pool.QueryRow(ctx, `
-			SELECT count(*), count(revoked_at) FROM refresh_tokens WHERE user_id = $1 AND org_id = $2
-		`, user, org).Scan(&n, &revoked); err != nil || n != 1 || revoked != 0 {
-			t.Fatalf("tokens=%d revoked=%d err=%v", n, revoked, err)
-		}
-		req := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader(`{"refresh_token":"`+pair.RefreshToken+`"}`))
+		const refresh = "eddsa-refresh-sentinel"
+		req := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader(`{"refresh_token":"`+refresh+`"}`))
 		req.RemoteAddr = "192.0.2.42:1"
 		rec := httptest.NewRecorder()
-		NewHandler(svc).Refresh(rec, req)
+		NewHandler(svc).WithIdentity(statusIDP{err: identity.ErrOrgNotActive}).Refresh(rec, req)
 		body := decodeErr(t, rec)
 		if rec.Code != http.StatusUnauthorized || body.Error.Code != "AUTH_UNAUTHORIZED" || body.Error.Message != "Invalid refresh token" {
 			t.Fatalf("refresh client %d %s %s", rec.Code, body.Error.Code, body.Error.Message)
 		}
-		if strings.Contains(rec.Body.String(), "ORG_NOT_ACTIVE") || strings.Contains(rec.Body.String(), pair.RefreshToken) {
+		if strings.Contains(rec.Body.String(), "ORG_NOT_ACTIVE") || strings.Contains(rec.Body.String(), refresh) {
 			t.Fatal("refresh response leaked status or token")
 		}
 		var reason string
@@ -211,8 +196,38 @@ func TestOrgStatusLoginRefreshSwitch(t *testing.T) {
 			t.Fatalf("refresh audit %q err=%v", reason, err)
 		}
 		setOrgStatus(t, pool, org, "deleted")
-		if _, err = svc.Refresh(ctx, pair.RefreshToken, false); !errors.Is(err, ErrOrgNotActive) {
-			t.Fatalf("refresh deleted: %v", err)
+		if _, err := svc.MemberRole(ctx, user, org); !errors.Is(err, ErrOrgNotActive) {
+			t.Fatalf("member role deleted: %v", err)
 		}
 	})
+}
+
+// statusIDP returns one sentinel. It does not mint a staff token.
+type statusIDP struct{ err error }
+
+func (p statusIDP) Login(context.Context, identity.LoginCommand) (identity.Session, error) {
+	return identity.Session{}, p.err
+}
+func (p statusIDP) Refresh(context.Context, identity.RefreshCommand) (identity.Session, error) {
+	return identity.Session{}, p.err
+}
+func (p statusIDP) Logout(context.Context, string) error { return p.err }
+func (p statusIDP) ValidateAccess(context.Context, string) (identity.Principal, error) {
+	return identity.Principal{}, p.err
+}
+func (p statusIDP) SwitchOrganization(context.Context, identity.SwitchCommand) (identity.Session, error) {
+	return identity.Session{}, p.err
+}
+func (p statusIDP) RevokeUser(context.Context, uuid.UUID) error { return p.err }
+func (p statusIDP) RevokeMembership(context.Context, uuid.UUID, uuid.UUID) error {
+	return p.err
+}
+func (p statusIDP) StartStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
+	return identity.StepUp{}, p.err
+}
+func (p statusIDP) VerifyStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
+	return identity.StepUp{}, p.err
+}
+func (p statusIDP) UserIDBySubject(context.Context, string) (uuid.UUID, error) {
+	return uuid.Nil, p.err
 }

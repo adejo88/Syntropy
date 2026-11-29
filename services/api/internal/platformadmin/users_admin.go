@@ -55,36 +55,59 @@ func writeUserOutcome(w http.ResponseWriter, outcome string) bool {
 	return false
 }
 
-func (h *Handler) lockOrUnlock(w http.ResponseWriter, r *http.Request, fn string) {
+func (h *Handler) lockOrUnlock(w http.ResponseWriter, r *http.Request, fn string) (uuid.UUID, bool) {
 	actor, target, ok := h.userTarget(w, r)
 	if !ok {
-		return
+		return uuid.Nil, false
 	}
 	var body struct {
 		Reason string `json:"reason"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "PLATFORM_INVALID_REQUEST", "invalid json")
-		return
+		return uuid.Nil, false
 	}
 	var outcome string
 	if err := h.svc.pool.QueryRow(r.Context(), `SELECT `+fn+`($1, $2, $3)`, actor, target, body.Reason).Scan(&outcome); err != nil {
 		writeOrgErr(w, mapDBErr(err))
-		return
+		return uuid.Nil, false
 	}
-	if writeUserOutcome(w, outcome) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if !writeUserOutcome(w, outcome) {
+		return uuid.Nil, false
 	}
+	return target, true
+}
+
+func (h *Handler) endStaffSessions(w http.ResponseWriter, r *http.Request, userID uuid.UUID) bool {
+	if h.sessions == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "AUTH_PROVIDER_UNAVAILABLE", "authentication provider unavailable")
+		return false
+	}
+	if err := h.sessions.RevokeUser(r.Context(), userID); err != nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "AUTH_PROVIDER_UNAVAILABLE", "authentication provider unavailable")
+		return false
+	}
+	return true
 }
 
 // LockUser handles POST /v1/platform/users/{userId}/lock.
 func (h *Handler) LockUser(w http.ResponseWriter, r *http.Request) {
-	h.lockOrUnlock(w, r, "syntropy_platform_lock_user")
+	target, ok := h.lockOrUnlock(w, r, "syntropy_platform_lock_user")
+	if !ok {
+		return
+	}
+	if !h.endStaffSessions(w, r, target) {
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // UnlockUser handles POST /v1/platform/users/{userId}/unlock.
 func (h *Handler) UnlockUser(w http.ResponseWriter, r *http.Request) {
-	h.lockOrUnlock(w, r, "syntropy_platform_unlock_user")
+	if _, ok := h.lockOrUnlock(w, r, "syntropy_platform_unlock_user"); !ok {
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // RevokeSessions handles POST /v1/platform/users/{userId}/sessions/revoke.
@@ -100,6 +123,9 @@ func (h *Handler) RevokeSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	if n < 0 {
 		writeUserOutcome(w, "not_found")
+		return
+	}
+	if !h.endStaffSessions(w, r, target) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions_revoked": n})

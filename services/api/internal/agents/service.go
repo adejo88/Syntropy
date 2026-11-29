@@ -507,6 +507,7 @@ type VoucherListItem struct {
 	PackageName string          `json:"package_name"`
 	DurationSec int             `json:"duration_sec,omitempty"`
 	RateLimit   string          `json:"rate_limit,omitempty"`
+	SharedUsers int             `json:"shared_users,omitempty"`
 	BatchID     *uuid.UUID      `json:"batch_id,omitempty"`
 	ExpiresAt   *time.Time      `json:"expires_at,omitempty"`
 	RedeemedAt  *time.Time      `json:"redeemed_at,omitempty"`
@@ -557,6 +558,9 @@ func (s *Service) ListVouchers(ctx context.Context, orgID uuid.UUID, status stri
 		}
 		if r, ok := m["rate_limit"].(string); ok {
 			it.RateLimit = r
+		}
+		if n := snapshotInt(it.Snapshot, "shared_users"); n > 0 {
+			it.SharedUsers = n
 		}
 		out = append(out, it)
 	}
@@ -1153,6 +1157,12 @@ func (s *Service) ListBatchVouchers(ctx context.Context, orgID, batchID uuid.UUI
 		if n := snapshotName(snap); n != "" {
 			row["package_name"] = n
 		}
+		if n := snapshotInt(snap, "shared_users"); n > 0 {
+			row["shared_users"] = n
+		}
+		if n := snapshotInt(snap, "duration_sec"); n > 0 {
+			row["duration_sec"] = n
+		}
 		if status == "unused" && s.kms != nil && len(ct) > 0 {
 			plain, err := s.kms.Decrypt(kms.Envelope{
 				Ciphertext: ct, DEKWrapped: dek,
@@ -1314,4 +1324,22 @@ func snapshotName(snap json.RawMessage) string {
 		return n
 	}
 	return ""
+}
+
+func snapshotInt(snap json.RawMessage, key string) int {
+	var m map[string]any
+	if err := json.Unmarshal(snap, &m); err != nil {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case float64:
+		if v > 0 {
+			return int(v)
+		}
+	case int:
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/identity"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
 
@@ -29,23 +31,18 @@ func TestPlatformRefreshCookie(t *testing.T) {
 	}
 	userID := uuid.New()
 	email := "cookie-" + userID.String() + "@example.com"
-	hash, err := auth.HashPassword("correct-horse-battery")
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err := pool.Exec(ctx, `INSERT INTO organizations (id, name) VALUES ($1, 'auth cookie test')`, orgID); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM refresh_tokens WHERE user_id = $1`, userID)
 		_, _ = pool.Exec(ctx, `DELETE FROM org_members WHERE user_id = $1`, userID)
 		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
 		_, _ = pool.Exec(ctx, `DELETE FROM organizations WHERE id = $1 AND id <> $2`, orgID, liveOrgID)
 	})
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO users (id, email, password_hash, is_platform_admin)
-		VALUES ($1, $2, $3, TRUE)
-	`, userID, email, hash); err != nil {
+		INSERT INTO users (id, email, is_platform_admin)
+		VALUES ($1, $2, TRUE)
+	`, userID, email); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
@@ -58,7 +55,8 @@ func TestPlatformRefreshCookie(t *testing.T) {
 	secret := []byte("0123456789abcdef0123456789abcdef")
 	tokens := auth.NewTokenService(secret, secret, 15*time.Minute, 168*time.Hour)
 	svc := auth.NewService(pool, tokens)
-	router := cookieTestRouter(svc)
+	idp := &cookieIDP{userID: userID, orgID: orgID, email: email, dead: map[string]struct{}{}}
+	router := cookieTestRouter(svc, idp)
 
 	orgLogin := postLogin(t, router, email, "https://syntropy.com.ng")
 	if orgLogin.Code != http.StatusOK {
@@ -73,7 +71,7 @@ func TestPlatformRefreshCookie(t *testing.T) {
 	if orgRefresh == "" || orgAccess == "" {
 		t.Fatal("org login omitted a token")
 	}
-	if tokenPlat(t, tokens, orgAccess) {
+	if memberPlat(t, orgBody) {
 		t.Fatal("syntropy.com.ng login minted plat")
 	}
 
@@ -90,7 +88,7 @@ func TestPlatformRefreshCookie(t *testing.T) {
 		t.Fatal("syntropy.com.ng login with X-Syntropy-Client omitted refresh_token")
 	}
 	plantedAccess, _ := plantedBody["access_token"].(string)
-	if plantedAccess == "" || tokenPlat(t, tokens, plantedAccess) {
+	if plantedAccess == "" || memberPlat(t, plantedBody) {
 		t.Fatal("syntropy.com.ng login with X-Syntropy-Client minted plat")
 	}
 
@@ -106,7 +104,7 @@ func TestPlatformRefreshCookie(t *testing.T) {
 		t.Fatal("admin login returned refresh_token")
 	}
 	adminAccess, _ := adminBody["access_token"].(string)
-	if adminAccess == "" || !tokenPlat(t, tokens, adminAccess) {
+	if adminAccess == "" || !memberPlat(t, adminBody) {
 		t.Fatal("admin login did not mint plat")
 	}
 	if code := authed(t, router, http.MethodGet, "/v1/packages", adminAccess); code != http.StatusForbidden {
@@ -151,7 +149,7 @@ func TestPlatformRefreshCookie(t *testing.T) {
 	if nextRefresh == "" || nextAccess == "" {
 		t.Fatal("json refresh did not return a body")
 	}
-	if tokenPlat(t, tokens, nextAccess) {
+	if memberPlat(t, jsonBody) {
 		t.Fatal("json refresh minted plat")
 	}
 
@@ -170,7 +168,7 @@ func TestPlatformRefreshCookie(t *testing.T) {
 		t.Fatal("cookie refresh returned refresh_token")
 	}
 	cookieAccess, _ := cookieBody["access_token"].(string)
-	if cookieAccess == "" || !tokenPlat(t, tokens, cookieAccess) {
+	if cookieAccess == "" || !memberPlat(t, cookieBody) {
 		t.Fatal("cookie refresh did not mint plat")
 	}
 	rotated := refreshCookie(t, cookieRec.Result())
@@ -222,15 +220,14 @@ func authTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-func cookieTestRouter(svc *auth.Service) http.Handler {
-	h := auth.NewHandler(svc)
-	tokens := svc.Tokens()
+func cookieTestRouter(svc *auth.Service, idp identity.Provider) http.Handler {
+	h := auth.NewHandler(svc).WithIdentity(idp)
 	r := chi.NewRouter()
 	r.Post("/v1/auth/login", h.Login)
 	r.Post("/v1/auth/refresh", h.Refresh)
 	r.Post("/v1/auth/logout", h.Logout)
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.Authenticate(tokens))
+		r.Use(middleware.Authenticate(idp))
 		r.Use(middleware.RequireTyp("member"))
 		r.Use(middleware.ForbidPlat())
 		r.Get("/v1/packages", func(w http.ResponseWriter, r *http.Request) {
@@ -238,7 +235,7 @@ func cookieTestRouter(svc *auth.Service) http.Handler {
 		})
 	})
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.Authenticate(tokens))
+		r.Use(middleware.Authenticate(idp))
 		r.Use(middleware.RequireTyp("member"))
 		r.Use(middleware.RequirePlatformAdmin())
 		r.Get("/v1/activation/codes", func(w http.ResponseWriter, r *http.Request) {
@@ -286,13 +283,103 @@ func decodeBody(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 	return body
 }
 
-func tokenPlat(t *testing.T, tokens *auth.TokenService, raw string) bool {
+func memberPlat(t *testing.T, body map[string]any) bool {
 	t.Helper()
-	claims, err := tokens.ParseAccess(raw)
-	if err != nil {
-		t.Fatal("parse access token")
+	member, _ := body["member"].(map[string]any)
+	plat, _ := member["is_platform_admin"].(bool)
+	return plat
+}
+
+// cookieIDP is an Authula stand-in. Access tokens are opaque strings. Plat
+// follows the origin flag and is not a claim inside the token.
+type cookieIDP struct {
+	userID uuid.UUID
+	orgID  uuid.UUID
+	email  string
+	dead   map[string]struct{}
+	n      int
+}
+
+func (p *cookieIDP) issue(allow bool) identity.Session {
+	p.n++
+	access := "eddsa-access"
+	if allow {
+		access = "eddsa-access-plat"
 	}
-	return claims.Plat
+	return identity.Session{
+		AccessToken:  access,
+		RefreshToken: "eddsa-refresh-" + strconv.Itoa(p.n),
+		ExpiresIn:    900,
+		Principal: identity.Principal{
+			UserID: p.userID,
+			OrgID:  p.orgID,
+			Email:  p.email,
+			Role:   "owner",
+			Typ:    "member",
+			Plat:   allow,
+		},
+	}
+}
+
+func (p *cookieIDP) Login(_ context.Context, cmd identity.LoginCommand) (identity.Session, error) {
+	if cmd.Email != p.email || cmd.Password != "correct-horse-battery" {
+		return identity.Session{}, identity.ErrInvalidCredentials
+	}
+	return p.issue(cmd.AllowPlat), nil
+}
+
+func (p *cookieIDP) Refresh(_ context.Context, cmd identity.RefreshCommand) (identity.Session, error) {
+	if cmd.RefreshToken == "" {
+		return identity.Session{}, identity.ErrInvalidRefresh
+	}
+	if _, dead := p.dead[cmd.RefreshToken]; dead {
+		return identity.Session{}, identity.ErrInvalidRefresh
+	}
+	p.dead[cmd.RefreshToken] = struct{}{}
+	return p.issue(cmd.AllowPlat), nil
+}
+
+func (p *cookieIDP) Logout(_ context.Context, refresh string) error {
+	if refresh != "" {
+		p.dead[refresh] = struct{}{}
+	}
+	return nil
+}
+
+func (p *cookieIDP) ValidateAccess(_ context.Context, raw string) (identity.Principal, error) {
+	plat := false
+	switch raw {
+	case "eddsa-access-plat":
+		plat = true
+	case "eddsa-access":
+	default:
+		return identity.Principal{}, identity.ErrInvalidCredentials
+	}
+	return identity.Principal{
+		UserID: p.userID,
+		OrgID:  p.orgID,
+		Email:  p.email,
+		Role:   "owner",
+		Typ:    "member",
+		Plat:   plat,
+	}, nil
+}
+
+func (p *cookieIDP) SwitchOrganization(context.Context, identity.SwitchCommand) (identity.Session, error) {
+	return identity.Session{}, identity.ErrProviderUnavailable
+}
+func (p *cookieIDP) RevokeUser(context.Context, uuid.UUID) error { return nil }
+func (p *cookieIDP) RevokeMembership(context.Context, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+func (p *cookieIDP) StartStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
+	return identity.StepUp{}, identity.ErrStepUpUnsupported
+}
+func (p *cookieIDP) VerifyStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
+	return identity.StepUp{}, identity.ErrStepUpUnsupported
+}
+func (p *cookieIDP) UserIDBySubject(context.Context, string) (uuid.UUID, error) {
+	return uuid.Nil, identity.ErrNotLinked
 }
 
 func setCookieLineOrEmpty(res *http.Response) string {

@@ -37,6 +37,17 @@ type Config struct {
 	JWTIssuer        string
 	JWTAudience      string
 
+	// IdentityProvider is authula. Any other value refuses to boot. Authula is
+	// constructed only when the database URL passes the search-path guard.
+	IdentityProvider   string
+	AuthulaDatabaseURL string
+	AuthulaBasePath    string
+	AuthulaIssuer      string
+	AuthulaAudience    string
+	// AuthulaSecret is standard base64 of 32 bytes. It is required when
+	// IdentityProvider is authula. It is never logged.
+	AuthulaSecret string
+
 	KMSMasterKey  []byte
 	KMSKeyID      string
 	KMSKeyVersion int
@@ -156,6 +167,12 @@ func Load() (Config, error) {
 	cfg.JWTRefreshTTL = refreshTTL
 	cfg.JWTIssuer = getenv("SYNTROPY_JWT_ISSUER", "syntropy")
 	cfg.JWTAudience = getenv("SYNTROPY_JWT_AUDIENCE", "syntropy-api")
+	cfg.IdentityProvider = getenv("SYNTROPY_IDENTITY_PROVIDER", "authula")
+	cfg.AuthulaDatabaseURL = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_DATABASE_URL"))
+	cfg.AuthulaBasePath = getenv("SYNTROPY_AUTHULA_BASE_PATH", "/authula")
+	cfg.AuthulaIssuer = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_ISSUER"))
+	cfg.AuthulaAudience = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_AUDIENCE"))
+	cfg.AuthulaSecret = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_SECRET"))
 
 	accessSecret := os.Getenv("SYNTROPY_JWT_ACCESS_SECRET")
 	refreshSecret := os.Getenv("SYNTROPY_JWT_REFRESH_SECRET")
@@ -279,6 +296,9 @@ func ApplyProductionPolicy(cfg *Config) error {
 	if IsPlaceholderSecret(cfg.RadiusSecret) {
 		return fmt.Errorf("SYNTROPY_RADIUS_SECRET looks like a placeholder; generate a real secret")
 	}
+	if IsPlaceholderSecret(cfg.AuthulaSecret) {
+		return fmt.Errorf("SYNTROPY_AUTHULA_SECRET looks like a placeholder; generate a distinct 32-byte secret")
+	}
 	for _, o := range cfg.AdminOrigins {
 		if !strings.HasPrefix(o, "https://") {
 			return fmt.Errorf("SYNTROPY_ADMIN_ORIGINS must be https in production (got %q)", o)
@@ -359,6 +379,7 @@ func ProductionLocked(env, publicAPI, publicPortal string) bool {
 const (
 	committedKMSZero    = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 	committedKMSCompose = "5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ="
+	committedAuthulaDev = "c3ludHJvcHktZGV2LWF1dGh1bGEtc2VjcmV0LTMyYiE="
 	defaultLabHubToken  = "lab-hub-token-change-me"
 )
 
@@ -368,7 +389,7 @@ func IsPlaceholderSecret(v string) bool {
 	if s == "" {
 		return false
 	}
-	if s == strings.ToLower(committedKMSZero) || s == strings.ToLower(committedKMSCompose) {
+	if s == strings.ToLower(committedKMSZero) || s == strings.ToLower(committedKMSCompose) || s == strings.ToLower(committedAuthulaDev) {
 		return true
 	}
 	if s == defaultLabHubToken || strings.Contains(s, "lab-hub-token") {

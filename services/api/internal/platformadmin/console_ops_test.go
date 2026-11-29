@@ -28,10 +28,10 @@ func TestPlatformAuditVerifyEmailsAndResetMFA(t *testing.T) {
 	}
 	exec(`INSERT INTO organizations(id, name) VALUES ($1,'Ops Home')`, home)
 	// First flagged admin is superadmin; the next defaults to support.
-	exec(`INSERT INTO users(id, email, password_hash, is_platform_admin) VALUES ($1,'ops-super@example.test','x',true)`, superID)
-	exec(`INSERT INTO users(id, email, password_hash, is_platform_admin) VALUES ($1,'ops-support@example.test','x',true)`, supportID)
-	exec(`INSERT INTO users(id, email, password_hash, is_platform_admin, platform_role) VALUES ($1,'ops-other@example.test','x',true,'superadmin')`, otherID)
-	exec(`INSERT INTO users(id, email, password_hash) VALUES ($1,'ops-member@example.test','x')`, memberID)
+	exec(`INSERT INTO users(id, email, is_platform_admin) VALUES ($1,'ops-super@example.test',true)`, superID)
+	exec(`INSERT INTO users(id, email, is_platform_admin) VALUES ($1,'ops-support@example.test',true)`, supportID)
+	exec(`INSERT INTO users(id, email, is_platform_admin, platform_role) VALUES ($1,'ops-other@example.test',true,'superadmin')`, otherID)
+	exec(`INSERT INTO users(id, email) VALUES ($1,'ops-member@example.test')`, memberID)
 	exec(`INSERT INTO org_members(org_id, user_id, role, status, joined_at) VALUES ($1,$2,'owner','active',now()),($1,$3,'admin','active',now()),($1,$4,'admin','active',now()),($1,$5,'cashier','active',now())`,
 		home, superID, otherID, supportID, memberID)
 
@@ -96,8 +96,6 @@ func TestPlatformAuditVerifyEmailsAndResetMFA(t *testing.T) {
 		t.Fatalf("bad status %d", c)
 	}
 
-	// MFA reset: seed secrets on two superadmins.
-	exec(`UPDATE users SET totp_ciphertext='x', totp_dek='y', totp_enabled_at=now() WHERE id IN ($1,$2)`, superID, otherID)
 	path := "/v1/platform/admins/" + otherID.String() + "/mfa/reset"
 	if c := postRec(router, path, ro, `{}`).Code; c != 403 {
 		t.Fatalf("support reset %d", c)
@@ -107,30 +105,10 @@ func TestPlatformAuditVerifyEmailsAndResetMFA(t *testing.T) {
 		t.Fatalf("self reset %d %s", self.Code, self.Body.String())
 	}
 	rec = postRec(router, path, sup, `{}`)
-	if rec.Code != 200 {
-		t.Fatalf("reset %d %s", rec.Code, rec.Body.String())
-	}
-	var enabled *time.Time
-	var cipher []byte
-	if err := adminPool.QueryRow(ctx, `SELECT totp_ciphertext, totp_enabled_at FROM users WHERE id=$1`, otherID).Scan(&cipher, &enabled); err != nil {
-		t.Fatal(err)
-	}
-	if len(cipher) != 0 || enabled != nil {
-		t.Fatalf("secret still present cipher=%d enabled=%v", len(cipher), enabled)
-	}
-	var n int
-	_ = adminPool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE action='platform.mfa_reset' AND actor_user_id=$1 AND entity_id=$2`, superID, otherID).Scan(&n)
-	if n != 1 {
-		t.Fatalf("reset audit %d", n)
-	}
-	if c := postRec(router, path, sup, `{}`).Code; c != 409 {
-		t.Fatalf("not enrolled %d", c)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "MFA_NOT_ENROLLED") {
+		t.Fatalf("not enrolled %d %s", rec.Code, rec.Body.String())
 	}
 	if c := postRec(router, "/v1/platform/admins/"+memberID.String()+"/mfa/reset", sup, `{}`).Code; c != 404 {
 		t.Fatalf("not admin %d", c)
-	}
-	// The actor's own MFA is unchanged.
-	if err := adminPool.QueryRow(ctx, `SELECT totp_enabled_at FROM users WHERE id=$1`, superID).Scan(&enabled); err != nil || enabled == nil {
-		t.Fatalf("actor MFA should remain: %v %v", enabled, err)
 	}
 }

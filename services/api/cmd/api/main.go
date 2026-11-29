@@ -145,7 +145,14 @@ func main() {
 	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL).
 		WithIssuerAudience(cfg.JWTIssuer, cfg.JWTAudience)
 	authSvc := auth.NewService(pool, tokenSvc).WithMFA(kmsProvider)
-	orgSvc := orgs.NewService(pool, kmsProvider)
+	idProvider, closeIdentity, staffPasswords, err := buildIdentity(ctx, cfg, pool, authSvc, tokenSvc)
+	if err != nil {
+		slog.Error("identity", "error", err)
+		os.Exit(1)
+	}
+	defer closeIdentity()
+	slog.Info("identity", "provider", cfg.IdentityProvider)
+	orgSvc := orgs.NewService(pool, kmsProvider).WithStaffPassword(staffPasswords)
 
 	onboardSvc := onboard.NewService(pool, kmsProvider, orgSvc, authSvc, onboard.EdgeConfig{
 		PublicHost:      cfg.PublicHost,
@@ -180,7 +187,7 @@ func main() {
 	// api only needs to know whether mail is configured (never the key value).
 	// FR-52: the api reports its own heartbeat; the console reads rows only.
 	go platformhealth.Loop(ctx, "api", func(c context.Context) error { return platformhealth.ReportAPI(c, pool) })
-	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithKMS(kmsProvider).WithLifecycle(platformadmin.Lifecycle{
+	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithStaffPassword(staffPasswords).WithStaffSessions(idProvider).WithKMS(kmsProvider).WithLifecycle(platformadmin.Lifecycle{
 		Provisioner:  onboardSvc,
 		AppBase:      cfg.PublicAppBase,
 		EmailEnabled: platformmail.Enabled(os.Getenv),
@@ -237,8 +244,8 @@ func main() {
 	entSvc := entitlements.NewService(pool)
 	radiusOpsSvc := radiusops.NewService(pool)
 
-	authH := auth.NewHandler(authSvc)
-	orgH := orgs.NewHandler(orgSvc).WithAuth(authSvc)
+	authH := auth.NewHandler(authSvc).WithIdentity(idProvider)
+	orgH := orgs.NewHandler(orgSvc).WithAuth(authSvc).WithIdentity(idProvider)
 	credH := credentials.NewHandler(credSvc)
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
@@ -516,15 +523,19 @@ func main() {
 		r.Post("/onboarding/jobs/{jobId}/complete", onboardH.Complete)
 
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.Authenticate(tokenSvc))
+			r.Use(middleware.Authenticate(idProvider))
+			r.Use(middleware.ApplySupportGrant(pool))
+			r.Use(middleware.SupportReadOnly())
 			// Agent tokens have plat=false. A plat member token is rejected.
 			r.Use(middleware.ForbidPlat())
 			r.Post("/agents/{agentId}/vouchers/batches", agentH.IssueVouchers)
 		})
 
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.Authenticate(tokenSvc))
+			r.Use(middleware.Authenticate(idProvider))
 			r.Use(middleware.RequireTyp("member"))
+			r.Use(middleware.ApplySupportGrant(pool))
+			r.Use(middleware.SupportReadOnly())
 			// Tenant routes reject plat. Platform routes are a separate group.
 			r.Use(middleware.ForbidPlat())
 			// FR-54: a locked user's access token stops working at once.
@@ -658,7 +669,7 @@ func main() {
 		// Platform routes still accept plat. Not mounted with ForbidPlat.
 		// The platform GUC is set only when the path is /v1/platform/*.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.Authenticate(tokenSvc))
+			r.Use(middleware.Authenticate(idProvider))
 			r.Use(middleware.RequireTyp("member"))
 			r.Use(middleware.RequirePlatformAdmin())
 			// A revoked or disabled admin loses access now, not at token expiry.
