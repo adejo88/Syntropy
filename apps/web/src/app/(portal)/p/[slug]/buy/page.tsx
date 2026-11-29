@@ -47,30 +47,28 @@ export default function PortalBuyPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
 
-  const loadData = useCallback(async () => {
-    if (!slug) return;
-    setLoading(true);
-    setLoadError(false);
-    try {
-      const [data, pm] = await Promise.all([
-        fetchPackages(slug),
-        fetchPaymentMethods(slug).catch(() => ({
-          items: [] as PortalPaymentMethod[],
-        })),
-      ]);
-      setSite(data.site_name || "");
-      setBranding(data.branding ?? null);
-      setItems(
-        (data.items ?? [])
-          .filter((p) => p.active !== false)
-          .sort((a, b) => a.duration_sec - b.duration_sec || a.price_kobo - b.price_kobo),
-      );
-      setMethods(pm.items ?? []);
-    } catch {
-      setLoadError(true);
-    } finally {
-      setLoading(false);
-    }
+  // Fetches only; state updates happen in promise callbacks so the mount
+  // effect never sets state synchronously. Retry resets the flags itself.
+  const loadData = useCallback(() => {
+    if (!slug) return Promise.resolve();
+    return Promise.all([
+      fetchPackages(slug),
+      fetchPaymentMethods(slug).catch(() => ({
+        items: [] as PortalPaymentMethod[],
+      })),
+    ])
+      .then(([data, pm]) => {
+        setSite(data.site_name || "");
+        setBranding(data.branding ?? null);
+        setItems(
+          (data.items ?? [])
+            .filter((p) => p.active !== false)
+            .sort((a, b) => a.duration_sec - b.duration_sec || a.price_kobo - b.price_kobo),
+        );
+        setMethods(pm.items ?? []);
+      })
+      .catch(() => setLoadError(true))
+      .finally(() => setLoading(false));
   }, [slug]);
 
   useEffect(() => {
@@ -130,7 +128,11 @@ export default function PortalBuyPage() {
           methods={methods}
           loading={loading}
           loadError={loadError}
-          onRetry={() => void loadData()}
+          onRetry={() => {
+            setLoading(true);
+            setLoadError(false);
+            void loadData();
+          }}
           accent={accent}
           mac={mac}
           ip={clientIp}

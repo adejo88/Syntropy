@@ -24,6 +24,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/credentials"
 	"github.com/salanium/syntropy/services/api/internal/customeraccounts"
 	"github.com/salanium/syntropy/services/api/internal/fleet"
+	"github.com/salanium/syntropy/services/api/internal/identity"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
 	"github.com/salanium/syntropy/services/api/internal/platform/db"
@@ -33,6 +34,80 @@ import (
 )
 
 const liveOrgID = "506a3ec4-2337-492c-9897-8a0d213bace8"
+
+// rlsStaff signs the fixture in and switches by the live membership row.
+// It does not mint an HS256 staff token.
+type rlsStaff struct {
+	auth     *auth.Service
+	userID   uuid.UUID
+	orgA     uuid.UUID
+	email    string
+	password string
+}
+
+func (p rlsStaff) Login(_ context.Context, cmd identity.LoginCommand) (identity.Session, error) {
+	if cmd.Email != p.email || cmd.Password != p.password {
+		return identity.Session{}, identity.ErrInvalidCredentials
+	}
+	return identity.Session{
+		AccessToken:  "eddsa-access",
+		RefreshToken: "eddsa-refresh",
+		ExpiresIn:    900,
+		Principal: identity.Principal{
+			UserID: p.userID,
+			OrgID:  p.orgA,
+			Email:  p.email,
+			Role:   "owner",
+			Typ:    "member",
+		},
+	}, nil
+}
+
+func (p rlsStaff) SwitchOrganization(ctx context.Context, cmd identity.SwitchCommand) (identity.Session, error) {
+	role, err := p.auth.MemberRole(ctx, cmd.UserID, cmd.OrgID)
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrOrgNotActive):
+			return identity.Session{}, identity.ErrOrgNotActive
+		case errors.Is(err, auth.ErrMemberInactive):
+			return identity.Session{}, identity.ErrMemberInactive
+		default:
+			return identity.Session{}, err
+		}
+	}
+	return identity.Session{
+		AccessToken: cmd.AccessToken,
+		ExpiresIn:   900,
+		Principal: identity.Principal{
+			UserID: cmd.UserID,
+			OrgID:  cmd.OrgID,
+			Email:  cmd.Email,
+			Role:   string(role),
+			Typ:    "member",
+		},
+	}, nil
+}
+
+func (p rlsStaff) Refresh(context.Context, identity.RefreshCommand) (identity.Session, error) {
+	return identity.Session{}, identity.ErrInvalidRefresh
+}
+func (p rlsStaff) Logout(context.Context, string) error { return nil }
+func (p rlsStaff) ValidateAccess(context.Context, string) (identity.Principal, error) {
+	return identity.Principal{}, identity.ErrInvalidCredentials
+}
+func (p rlsStaff) RevokeUser(context.Context, uuid.UUID) error { return nil }
+func (p rlsStaff) RevokeMembership(context.Context, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+func (p rlsStaff) StartStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
+	return identity.StepUp{}, identity.ErrStepUpUnsupported
+}
+func (p rlsStaff) VerifyStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
+	return identity.StepUp{}, identity.ErrStepUpUnsupported
+}
+func (p rlsStaff) UserIDBySubject(context.Context, string) (uuid.UUID, error) {
+	return uuid.Nil, identity.ErrNotLinked
+}
 
 func TestRLS(t *testing.T) {
 	adminDSN := rlsAdminDSN(t)
@@ -107,13 +182,9 @@ func TestRLS(t *testing.T) {
 	}
 	userID := uuid.New()
 	pass := "correct-horse"
-	hash, err := auth.HashPassword(pass)
-	if err != nil {
-		t.Fatal(err)
-	}
 	email := "rls-" + userID.String() + "@example.test"
 	mustExec(t, child, `INSERT INTO organizations (id, name, status) VALUES ($1,'Org A','active'),($2,'Org B','suspended'),($3,'Org C','active')`, orgA, orgB, orgC)
-	mustExec(t, child, `INSERT INTO users (id, email, password_hash) VALUES ($1,$2,$3)`, userID, email, hash)
+	mustExec(t, child, `INSERT INTO users (id, email) VALUES ($1,$2)`, userID, email)
 	mustExec(t, child, `INSERT INTO org_members (org_id, user_id, role, status, joined_at) VALUES ($1,$2,'owner','active',$3)`, orgA, userID, time.Now())
 	siteA, siteB := uuid.New(), uuid.New()
 	routerA, routerB := uuid.New(), uuid.New()
@@ -187,7 +258,8 @@ func TestRLS(t *testing.T) {
 
 	tokens := auth.NewTokenService([]byte("0123456789abcdef0123456789abcdef"), []byte("abcdef0123456789abcdef0123456789"), time.Hour, 24*time.Hour)
 	authSvc := auth.NewService(app, tokens)
-	authH := auth.NewHandler(authSvc)
+	idp := rlsStaff{auth: authSvc, userID: userID, orgA: orgA, email: email, password: pass}
+	authH := auth.NewHandler(authSvc).WithIdentity(idp)
 	loginReq := httptest.NewRequest(http.MethodPost, "/v1/auth/login", strings.NewReader(`{"email":"`+email+`","password":"`+pass+`"}`))
 	loginRec := httptest.NewRecorder()
 	authH.Login(loginRec, loginReq)
@@ -215,15 +287,12 @@ func TestRLS(t *testing.T) {
 		t.Fatalf("failed login audit NULL: %v %v", failNull, err)
 	}
 
-	if _, err := authSvc.Refresh(ctx, logged.Refresh, false); err != nil {
-		t.Fatalf("refresh: %v", err)
-	}
 	members, err := authSvc.ListMemberships(ctx, userID)
 	if err != nil || len(members) != 1 || members[0].OrgID != orgA {
 		t.Fatalf("list memberships: %+v %v", members, err)
 	}
 
-	orgH := orgs.NewHandler(orgs.NewService(app, provider)).WithAuth(authSvc)
+	orgH := orgs.NewHandler(orgs.NewService(app, provider)).WithAuth(authSvc).WithIdentity(idp)
 	caller := &auth.Claims{UserID: userID, OrgID: orgA, Role: auth.RoleOwner, Typ: "member", Email: email}
 	denyID := uuid.New()
 	switchReq := httptest.NewRequest(http.MethodPost, "/v1/auth/switch-org", strings.NewReader(`{"org_id":"`+denyID.String()+`"}`))

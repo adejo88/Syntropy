@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
@@ -42,6 +43,19 @@ func (h *Handler) SignupState(w http.ResponseWriter, r *http.Request) {
 		"signup_enabled":     h.allowSignup,
 		"activation_enabled": true,
 	})
+}
+
+// ListPlans handles GET /v1/onboarding/plans (public, always mounted).
+func (h *Handler) ListPlans(w http.ResponseWriter, r *http.Request) {
+	plans, err := h.svc.ListPlans(r.Context())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Could not load plans")
+		return
+	}
+	if plans == nil {
+		plans = []Plan{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, plans)
 }
 
 // CreateOrganization handles POST /v1/onboarding/organizations (public).
@@ -85,11 +99,13 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "ONBOARD_INVALID_REQUEST", "invalid job id")
 		return
 	}
-	if err := h.svc.VerifyJobCapability(r.Context(), id, jobCapability(r)); err != nil {
+	orgID, err := h.svc.VerifyJobCapability(r.Context(), id, jobCapability(r))
+	if err != nil {
 		writeOnboardErr(w, err)
 		return
 	}
-	job, err := h.svc.GetJob(r.Context(), id)
+	ctx := auth.WithResolvedOrg(r.Context(), orgID)
+	job, err := h.svc.GetJob(ctx, id)
 	if err != nil {
 		writeOnboardErr(w, err)
 		return
@@ -106,11 +122,13 @@ func (h *Handler) RetryJob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "ONBOARD_INVALID_REQUEST", "invalid job id")
 		return
 	}
-	if err := h.svc.VerifyJobCapability(r.Context(), id, jobCapability(r)); err != nil {
+	orgID, err := h.svc.VerifyJobCapability(r.Context(), id, jobCapability(r))
+	if err != nil {
 		writeOnboardErr(w, err)
 		return
 	}
-	job, err := h.svc.RetryJob(r.Context(), id)
+	ctx := auth.WithResolvedOrg(r.Context(), orgID)
+	job, err := h.svc.RetryJob(ctx, id)
 	if err != nil {
 		writeOnboardErr(w, err)
 		return
@@ -132,7 +150,13 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 	if req.CompleteToken == "" {
 		req.CompleteToken = r.URL.Query().Get("complete_token")
 	}
-	pair, err := h.svc.CompleteTokens(r.Context(), id, req.CompleteToken)
+	orgID, err := h.svc.VerifyJobCapability(r.Context(), id, req.CompleteToken)
+	if err != nil {
+		writeOnboardErr(w, err)
+		return
+	}
+	ctx := auth.WithResolvedOrg(r.Context(), orgID)
+	pair, err := h.svc.CompleteTokens(ctx, id, req.CompleteToken)
 	if err != nil {
 		writeOnboardErr(w, err)
 		return

@@ -2,6 +2,7 @@ import { portalFetch, storeGuestClaim } from "./customer-account";
 import {
   getRefreshToken,
   isTokenExpired,
+  setAdminMember,
   setAdminToken,
   setRefreshToken,
 } from "@/lib/auth-storage";
@@ -507,7 +508,17 @@ export type AuditLog = {
   details?: Record<string, unknown>;
 };
 
-async function refreshAccess(): Promise<string> {
+let refreshInflight: Promise<string> | null = null;
+
+function refreshAccess(): Promise<string> {
+  if (refreshInflight) return refreshInflight;
+  refreshInflight = refreshAccessOnce().finally(() => {
+    refreshInflight = null;
+  });
+  return refreshInflight;
+}
+
+async function refreshAccessOnce(): Promise<string> {
   const refresh = getRefreshToken();
   if (!refresh) return "";
   const res = await fetch(`${apiBase()}/v1/auth/refresh`, {
@@ -523,6 +534,8 @@ async function refreshAccess(): Promise<string> {
   const access = String(body.access_token || "");
   if (access) setAdminToken(access);
   if (body.refresh_token) setRefreshToken(String(body.refresh_token));
+  const member = body.member as { role?: string; email?: string } | undefined;
+  if (member) setAdminMember({ role: member.role, email: member.email });
   return access;
 }
 
@@ -689,6 +702,31 @@ export async function fetchSignupState(): Promise<SignupState> {
   }
 }
 
+export type OnboardingPlan = {
+  id: string;
+  code: string;
+  name: string;
+  interval: string;
+  amount_kobo: number;
+  currency: string;
+  max_sites: number;
+  max_routers: number;
+  trial_days: number;
+  features: string[];
+};
+
+export async function fetchOnboardingPlans(): Promise<OnboardingPlan[]> {
+  try {
+    const res = await fetch(`${apiBase()}/v1/onboarding/plans`, {
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    return (await res.json()) as OnboardingPlan[];
+  } catch {
+    return [];
+  }
+}
+
 /** Check a tenant activation code without consuming it. */
 export async function validateActivationCode(code: string): Promise<{
   code_hint: string;
@@ -713,6 +751,7 @@ export async function activateOrganization(body: {
   country: string;
   currency: string;
   first_site_name?: string;
+  plan_code?: string;
 }): Promise<{ job_id: string; complete_token?: string }> {
   return publicPost(`${apiBase()}/v1/activation/redeem`, body);
 }

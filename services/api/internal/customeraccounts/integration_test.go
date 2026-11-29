@@ -429,7 +429,7 @@ func TestSupportRecoveryIsSingleUseAndRevokesSessions(t *testing.T) {
 	raw, p := register(t, s, f, "08012345678")
 	ctx := context.Background()
 	operator := uuid.New()
-	if _, err := pool.Exec(ctx, `INSERT INTO users(id,email,password_hash) VALUES($1,$2,'test-only')`, operator, operator.String()+"@accounts.invalid"); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO users(id,email) VALUES($1,$2)`, operator, operator.String()+"@accounts.invalid"); err != nil {
 		t.Fatal(err)
 	}
 	h := NewHandler(s, "https://portal.test")

@@ -4,6 +4,7 @@ import Link from "next/link";
 import {
   Bell,
   Building2,
+  CircleDollarSign,
   CreditCard,
   Palette,
   Timer,
@@ -14,6 +15,7 @@ import { cn } from "@/lib/utils";
 
 export type SettingsTabId =
   | "general"
+  | "billing"
   | "team"
   | "payments"
   | "grace"
@@ -34,6 +36,13 @@ export const SETTINGS_TABS: SettingsTabItem[] = [
     category: "Organization",
     description: "Name and organization details",
     icon: Building2,
+  },
+  {
+    id: "billing",
+    label: "Billing",
+    category: "Organization",
+    description: "Syntropy plan, invoices, and renewal",
+    icon: CircleDollarSign,
   },
   {
     id: "team",

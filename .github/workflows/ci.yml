@@ -39,6 +39,9 @@ jobs:
         with:
           go-version-file: services/api/go.mod
           cache-dependency-path: services/api/go.sum
+      - name: Prepare pinned Authula source
+        working-directory: services/api
+        run: sh scripts/prepare-authula.sh internal/identity/authula/v1.51.0-session-and-outage.patch
       - name: Prepare customer and finance integration database
         env:
           PGPASSWORD: postgres
@@ -84,6 +87,7 @@ jobs:
           npm run lint
           npm test
 
+
   openapi:
     runs-on: ubuntu-latest
     steps:
@@ -118,6 +122,25 @@ jobs:
       - name: Compose build & smoke
         run: |
           cp deploy/compose/.env.example deploy/compose/.env
+          # Throwaway KMS key generated per run; never a real or committed secret.
+          CI_KMS_KEY="$(openssl rand -base64 32)"
+          echo "::add-mask::$CI_KMS_KEY"
+          sed -i "s|^SYNTROPY_KMS_MASTER_KEY_B64=.*|SYNTROPY_KMS_MASTER_KEY_B64=$CI_KMS_KEY|" deploy/compose/.env
+          grep -q '^SYNTROPY_KMS_MASTER_KEY_B64=.\+' deploy/compose/.env
+          # Every CHANGE_ME placeholder gets a throwaway random value (the api refuses placeholders).
+          for k in $(grep -oE '^[A-Z0-9_]+=CHANGE_ME' deploy/compose/.env | cut -d= -f1); do
+            v="$(openssl rand -hex 32)"
+            echo "::add-mask::$v"
+            sed -i "s|^$k=.*|$k=$v|" deploy/compose/.env
+          done
+          ! grep -q '=CHANGE_ME' deploy/compose/.env
+          # Authula needs standard base64 of 32 bytes, generated per run.
+          CI_AUTHULA_SECRET="$(openssl rand -base64 32)"
+          echo "::add-mask::$CI_AUTHULA_SECRET"
+          sed -i "s|^SYNTROPY_AUTHULA_SECRET=.*|SYNTROPY_AUTHULA_SECRET=$CI_AUTHULA_SECRET|" deploy/compose/.env
+          grep -q '^SYNTROPY_AUTHULA_SECRET=.\+' deploy/compose/.env
+          # Local front door: plain :80, no ACME (see deploy/compose/Caddyfile header).
+          sed -i -e 's|^CADDY_SITE=.*|CADDY_SITE=:80|' -e 's|^CADDY_GLOBAL_OPTIONS=.*|CADDY_GLOBAL_OPTIONS="auto_https off"|' deploy/compose/.env
           docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build
           # API is not published on :8080; Caddy is the public door on :80.
           for i in $(seq 1 60); do
@@ -129,6 +152,11 @@ jobs:
           SYNTROPY_HUB_SMOKE_URL=http://127.0.0.1:8090 \
             ./scripts/compose-smoke.sh
           docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down -v
+      - name: Compose logs on failure
+        if: failure()
+        run: |
+          docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env ps -a || true
+          docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env logs --no-color --tail 80 postgres-roles api worker || true
 
   radius-xc:
     runs-on: ubuntu-latest

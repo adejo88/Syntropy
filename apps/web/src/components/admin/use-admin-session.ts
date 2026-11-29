@@ -3,6 +3,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import {
+  decodeJwtPayload,
+  getAdminMember,
   getAdminToken,
   setAdminToken,
   isTokenExpired,
@@ -15,15 +17,16 @@ export function getTokenClaims(token: string): {
   role?: string;
   plat?: boolean;
 } | null {
-  if (!token) return null;
-  try {
-    const parts = token.split(".");
-    if (parts.length !== 3) return null;
-    const payload = JSON.parse(atob(parts[1]));
-    return payload;
-  } catch {
-    return null;
-  }
+  const payload = decodeJwtPayload(token);
+  const member = getAdminMember();
+  const role = member?.role || (typeof payload?.role === "string" ? payload.role : undefined);
+  const email = member?.email || (typeof payload?.email === "string" ? payload.email : undefined);
+  return {
+    sub: typeof payload?.sub === "string" ? payload.sub : undefined,
+    email: email || undefined,
+    role: role || undefined,
+    plat: payload?.plat === true,
+  };
 }
 
 export function useAdminSession() {
@@ -72,13 +75,15 @@ export function useAdminSession() {
     };
   }, [token]);
 
-  const isValidToken = Boolean(token) && !isTokenExpired(token);
+  // A platform (plat) token never belongs in tenant-site storage. The API no
+  // longer mints one for this host; drop any left from the old design.
+  const isPlatformToken = Boolean(token) && Boolean(getTokenClaims(token ?? "")?.plat);
+  useEffect(() => {
+    if (isPlatformToken) setAdminToken("");
+  }, [isPlatformToken]);
 
-  // Platform authority rides in the access token itself, so the sidebar can
-  // gate platform surfaces client-side; the API still enforces the claim.
-  const isPlatformAdmin =
-    isValidToken && Boolean(getTokenClaims(token ?? "")?.plat);
+  const isValidToken = Boolean(token) && !isTokenExpired(token) && !isPlatformToken;
 
-  return { token, login, logout, isAuthed: isValidToken, isPlatformAdmin };
+  return { token: isPlatformToken ? "" : token, login, logout, isAuthed: isValidToken };
 }
 

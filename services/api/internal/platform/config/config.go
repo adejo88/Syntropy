@@ -21,7 +21,14 @@ type Config struct {
 	PublicPortalBase          string
 	PublicAppBase             string
 	CORSOrigins               []string
-	LogLevel                  string
+	// AdminOrigins are the exact browser origins of the platform host
+	// (SYNTROPY_ADMIN_ORIGINS, default https://admin.syntropy.com.ng). plat is
+	// minted and the refresh cookie set only for these.
+	AdminOrigins []string
+	// TrustedProxyCIDRs are the reverse proxies (edge, Next.js /v1 proxy) whose
+	// X-Forwarded-For is believed (SYNTROPY_TRUSTED_PROXY_CIDRS). Empty trusts none.
+	TrustedProxyCIDRs string
+	LogLevel          string
 
 	JWTAccessSecret  []byte
 	JWTRefreshSecret []byte
@@ -29,6 +36,17 @@ type Config struct {
 	JWTRefreshTTL    time.Duration
 	JWTIssuer        string
 	JWTAudience      string
+
+	// IdentityProvider is authula. Any other value refuses to boot. Authula is
+	// constructed only when the database URL passes the search-path guard.
+	IdentityProvider   string
+	AuthulaDatabaseURL string
+	AuthulaBasePath    string
+	AuthulaIssuer      string
+	AuthulaAudience    string
+	// AuthulaSecret is standard base64 of 32 bytes. It is required when
+	// IdentityProvider is authula. It is never logged.
+	AuthulaSecret string
 
 	KMSMasterKey  []byte
 	KMSKeyID      string
@@ -124,6 +142,19 @@ func Load() (Config, error) {
 		}
 	}
 
+	for _, o := range strings.Split(getenv("SYNTROPY_ADMIN_ORIGINS", "https://admin.syntropy.com.ng"), ",") {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o == "" {
+			continue
+		}
+		u, err := url.Parse(o)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+			return Config{}, fmt.Errorf("SYNTROPY_ADMIN_ORIGINS: %q must be scheme://host[:port]", o)
+		}
+		cfg.AdminOrigins = append(cfg.AdminOrigins, o)
+	}
+	cfg.TrustedProxyCIDRs = firstNonEmpty(os.Getenv("SYNTROPY_TRUSTED_PROXY_CIDRS"), cfg.CustomerTrustedProxyCIDRs)
+
 	accessTTL, err := time.ParseDuration(getenv("SYNTROPY_JWT_ACCESS_TTL", "15m"))
 	if err != nil {
 		return Config{}, fmt.Errorf("SYNTROPY_JWT_ACCESS_TTL: %w", err)
@@ -136,6 +167,12 @@ func Load() (Config, error) {
 	cfg.JWTRefreshTTL = refreshTTL
 	cfg.JWTIssuer = getenv("SYNTROPY_JWT_ISSUER", "syntropy")
 	cfg.JWTAudience = getenv("SYNTROPY_JWT_AUDIENCE", "syntropy-api")
+	cfg.IdentityProvider = getenv("SYNTROPY_IDENTITY_PROVIDER", "authula")
+	cfg.AuthulaDatabaseURL = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_DATABASE_URL"))
+	cfg.AuthulaBasePath = getenv("SYNTROPY_AUTHULA_BASE_PATH", "/authula")
+	cfg.AuthulaIssuer = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_ISSUER"))
+	cfg.AuthulaAudience = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_AUDIENCE"))
+	cfg.AuthulaSecret = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_SECRET"))
 
 	accessSecret := os.Getenv("SYNTROPY_JWT_ACCESS_SECRET")
 	refreshSecret := os.Getenv("SYNTROPY_JWT_REFRESH_SECRET")
@@ -259,6 +296,14 @@ func ApplyProductionPolicy(cfg *Config) error {
 	if IsPlaceholderSecret(cfg.RadiusSecret) {
 		return fmt.Errorf("SYNTROPY_RADIUS_SECRET looks like a placeholder; generate a real secret")
 	}
+	if IsPlaceholderSecret(cfg.AuthulaSecret) {
+		return fmt.Errorf("SYNTROPY_AUTHULA_SECRET looks like a placeholder; generate a distinct 32-byte secret")
+	}
+	for _, o := range cfg.AdminOrigins {
+		if !strings.HasPrefix(o, "https://") {
+			return fmt.Errorf("SYNTROPY_ADMIN_ORIGINS must be https in production (got %q)", o)
+		}
+	}
 	return nil
 }
 
@@ -334,6 +379,7 @@ func ProductionLocked(env, publicAPI, publicPortal string) bool {
 const (
 	committedKMSZero    = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 	committedKMSCompose = "5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ="
+	committedAuthulaDev = "c3ludHJvcHktZGV2LWF1dGh1bGEtc2VjcmV0LTMyYiE="
 	defaultLabHubToken  = "lab-hub-token-change-me"
 )
 
@@ -343,7 +389,7 @@ func IsPlaceholderSecret(v string) bool {
 	if s == "" {
 		return false
 	}
-	if s == strings.ToLower(committedKMSZero) || s == strings.ToLower(committedKMSCompose) {
+	if s == strings.ToLower(committedKMSZero) || s == strings.ToLower(committedKMSCompose) || s == strings.ToLower(committedAuthulaDev) {
 		return true
 	}
 	if s == defaultLabHubToken || strings.Contains(s, "lab-hub-token") {
@@ -388,6 +434,11 @@ func isLabHost(raw string) bool {
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" {
 		return true
 	}
+	// RFC 6761: names under .localhost are loopback, so a two-host local
+	// stack (app.localhost, admin.localhost) must not trip production lock.
+	if strings.HasSuffix(host, ".localhost") {
+		return true
+	}
 	// RFC1918 loopback-style benches count as lab too: a private LAN address
 	// is not a public production edge (bench 2026-10-04: the Mac's cable IP
 	// 192.168.88.50 must not trip the production lockdown).
@@ -404,6 +455,18 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// ApplyWorkerDatabaseURL points a worker process at SYNTROPY_WORKER_DATABASE_URL
+// when that value is set. The API must not call this. OpenShip injects one
+// project env into every service and does not expand ${VAR}, so this URL is a
+// separate full connection string. An empty value keeps SYNTROPY_DATABASE_URL,
+// which local compose overrides on the worker service only.
+func ApplyWorkerDatabaseURL(cfg Config, workerURL string) Config {
+	if u := strings.TrimSpace(workerURL); u != "" {
+		cfg.DatabaseURL = u
+	}
+	return cfg
 }
 
 // RejectWorkerDatabaseURL refuses an API process whose database user is the

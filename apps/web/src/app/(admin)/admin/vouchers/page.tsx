@@ -20,6 +20,7 @@ import {
 } from "@/lib/api";
 import {
   openVoucherPrintWindow,
+  resolveVoucherDeviceCount,
   type PrintLayout,
 } from "@/lib/voucher-print";
 import Link from "next/link";
@@ -80,6 +81,7 @@ type VoucherRow = {
   price_kobo: number;
   package_name: string;
   duration_sec?: number;
+  shared_users?: number;
   rate_limit?: string;
   expires_at?: string | null;
   redeemed_at?: string | null;
@@ -94,6 +96,8 @@ type Issued = {
   code_hint: string;
   price_kobo: number;
   package_name?: string;
+  shared_users?: number;
+  duration_sec?: number;
 };
 
 const cols = createDataTableColumns<VoucherRow>();
@@ -285,10 +289,10 @@ export default function AdminVouchersPage() {
     openVoucherPrintWindow(
       codes.map((c) => {
         const fromBatch = Boolean(c.package_name);
-        const row = fromBatch ? items.find((r) => r.id === c.id) : undefined;
-        const durationSec = fromBatch
+        const row = items.find((r) => r.id === c.id);
+        const durationSec = c.duration_sec ?? (fromBatch
           ? row?.duration_sec
-          : pkg?.duration_sec;
+          : pkg?.duration_sec);
         return {
           code: c.code,
           price_kobo: c.price_kobo,
@@ -299,7 +303,12 @@ export default function AdminVouchersPage() {
           expires_label: row?.expires_at
             ? new Date(row.expires_at).toLocaleDateString()
             : "90 days",
-          shared_users: fromBatch ? undefined : pkg?.shared_users,
+          shared_users: resolveVoucherDeviceCount({
+            code: c.shared_users,
+            inventory: row?.shared_users,
+            selectedPackage: pkg?.shared_users,
+            codeNamesItsPlan: fromBatch,
+          }),
         };
       }),
       {
@@ -338,6 +347,8 @@ export default function AdminVouchersPage() {
         price_kobo: number;
         id: string;
         package_name?: string;
+        shared_users?: number;
+        duration_sec?: number;
       }>)
         .filter((r) => r.code)
         .map((r) => ({
@@ -346,6 +357,8 @@ export default function AdminVouchersPage() {
           code_hint: r.code_hint,
           price_kobo: r.price_kobo,
           package_name: r.package_name,
+          shared_users: r.shared_users,
+          duration_sec: r.duration_sec,
         }));
       if (codes.length === 0) {
         toast.message(

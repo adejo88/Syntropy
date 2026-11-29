@@ -1,0 +1,78 @@
+# Local two-host Caddyfile (HTTP only, auto_https off).
+# Tenant:  http://app.localhost
+# Admin:   http://admin.localhost
+# Both hosts proxy the same Next.js container; host routing lives in the app.
+# Do not use this file in production.
+
+{
+	auto_https off
+	admin 127.0.0.1:2019
+}
+
+(security_headers) {
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options SAMEORIGIN
+		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+		-Server
+		-X-Powered-By
+	}
+}
+
+(syntropy_proxy) {
+	encode gzip zstd
+
+	handle /v1/* {
+		reverse_proxy api:8080
+	}
+	handle /healthz {
+		reverse_proxy api:8080
+	}
+	handle /readyz {
+		reverse_proxy api:8080
+	}
+	handle /bootstrap/* {
+		reverse_proxy api:8080
+	}
+	handle /network-config/* {
+		reverse_proxy api:8080
+	}
+	handle /hotspot/* {
+		reverse_proxy api:8080
+	}
+	handle /docs {
+		reverse_proxy api:8080
+	}
+	handle /docs/* {
+		reverse_proxy api:8080
+	}
+	handle /openapi.yaml {
+		reverse_proxy api:8080
+	}
+	handle /openapi.json {
+		reverse_proxy api:8080
+	}
+	handle /openapi/* {
+		reverse_proxy api:8080
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+http://app.localhost {
+	import security_headers
+	import syntropy_proxy
+}
+
+http://admin.localhost {
+	import security_headers
+	import syntropy_proxy
+}
+
+# Loopback probes and curl http://127.0.0.1/healthz (tenant site).
+http://127.0.0.1, http://localhost {
+	import syntropy_proxy
+}

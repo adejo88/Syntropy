@@ -854,6 +854,10 @@ func (s *Service) AutoHardeningPush(ctx context.Context, orgID, routerID uuid.UU
 // push user deliberately lacks — device-verified 2026-10-04 ("not enough
 // permissions (9)").
 func (s *Service) PushGuardedAdminDisable(ctx context.Context, orgID, routerID uuid.UUID) (PushOutcome, error) {
+	// The live router is frozen: no delete or config push from the API.
+	if bootstrapFrozen(routerID) {
+		return PushOutcome{}, ErrBootstrapFrozen
+	}
 	r, err := s.GetRouter(ctx, orgID, routerID)
 	if err != nil {
 		return PushOutcome{}, err
@@ -1401,6 +1405,10 @@ type PushOutcome struct {
 // is down or credentials are unavailable it returns Attempted=false with a
 // reason so callers can fall back to zero-touch.
 func (s *Service) PushRouterOps(ctx context.Context, orgID, routerID uuid.UUID, role auth.Role, ops []ConfigOp) (PushOutcome, error) {
+	// The live router is frozen: no delete or config push from the API.
+	if bootstrapFrozen(routerID) {
+		return PushOutcome{}, ErrBootstrapFrozen
+	}
 	if !auth.CanWriteOrg(role) {
 		return PushOutcome{}, ErrForbidden
 	}
@@ -1493,6 +1501,10 @@ func (s *Service) RebootRSC(ctx context.Context, orgID, routerID uuid.UUID) (str
 
 // DeleteRouter hard-deletes a NAS with no entitlements or payment history.
 func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID, byUser uuid.UUID, role auth.Role) error {
+	// The live router is frozen: no delete or config push from the API.
+	if bootstrapFrozen(routerID) {
+		return ErrBootstrapFrozen
+	}
 	if !auth.CanWriteOrg(role) {
 		return ErrForbidden
 	}
@@ -3052,9 +3064,8 @@ func (s *Service) allocatePeerIPTx(ctx context.Context, tx pgx.Tx, base string) 
 		ip := FormatPeerIP(base, octet)
 		host := strings.TrimSuffix(ip, "/32")
 		var taken bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS(SELECT 1 FROM wg_peers WHERE allowed_ip = $1::inet OR host(allowed_ip) = $2)
-		`, host, host).Scan(&taken); err != nil {
+		// Global across orgs: RLS would hide other tenants' peers here.
+		if err := tx.QueryRow(ctx, `SELECT syntropy_wg_ip_taken($1)`, host).Scan(&taken); err != nil {
 			return "", err
 		}
 		if !taken {

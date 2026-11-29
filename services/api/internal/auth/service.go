@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
+	"github.com/salanium/syntropy/services/api/internal/kms"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -21,12 +21,23 @@ var (
 	// ErrOrgNotActive is organizations.status other than active. Callers keep
 	// today's client response; ORG_NOT_ACTIVE is the audit reason only.
 	ErrOrgNotActive = errors.New("organization not active")
+	// ErrMFARequired means Authula asked for a TOTP code and none was sent.
+	ErrMFARequired = errors.New("mfa code required")
+	// ErrMFAInvalid means the authenticator code was wrong or could not be checked.
+	ErrMFAInvalid = errors.New("mfa code invalid")
 )
 
 // Service handles member authentication against Postgres.
 type Service struct {
 	pool   *pgxpool.Pool
 	tokens *TokenService
+	mfa    kms.Provider
+}
+
+// WithMFA keeps the process constructor. Staff TOTP is not stored on this service.
+func (s *Service) WithMFA(p kms.Provider) *Service {
+	s.mfa = p
+	return s
 }
 
 // NewService constructs an auth Service.
@@ -93,225 +104,89 @@ func (s *Service) ListMemberships(ctx context.Context, userID uuid.UUID) ([]OrgM
 	return out, rows.Err()
 }
 
-// IssueForMember issues access+refresh for a known membership (post-onboarding).
-// Onboarding is not the admin origin, so plat stays false.
-func (s *Service) IssueForMember(ctx context.Context, userID, orgID uuid.UUID, role Role, email string) (TokenPair, error) {
-	return s.issuePair(ctx, userID, orgID, role, email, false)
-}
-
-// SwitchOrg re-issues tokens scoped to another org the user belongs to.
-// The target organization must be active. A non-active org is ErrOrgNotActive,
-// not a new client code.
-func (s *Service) SwitchOrg(ctx context.Context, userID, targetOrgID uuid.UUID, email string) (TokenPair, error) {
+// MemberRole is the live role in one organization. It does not mint a token.
+func (s *Service) MemberRole(ctx context.Context, userID, targetOrgID uuid.UUID) (Role, error) {
+	if s == nil || s.pool == nil {
+		return "", fmt.Errorf("auth service not configured")
+	}
 	var role Role
 	var orgStatus string
 	err := s.pool.QueryRow(ctx, `
 		SELECT role, org_status FROM syntropy_switch_member($1, $2)
 	`, userID, targetOrgID).Scan(&role, &orgStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return TokenPair{}, ErrMemberInactive
+		return "", ErrMemberInactive
 	}
 	if err != nil {
-		return TokenPair{}, err
+		return "", err
 	}
 	if orgStatus != "active" {
-		return TokenPair{}, ErrOrgNotActive
+		return "", ErrOrgNotActive
 	}
-	return s.issuePair(ctx, userID, targetOrgID, role, email, false)
+	return role, nil
 }
 
-// Login authenticates email/password and returns tokens for the user's primary active membership.
-// If multiple orgs, prefers the most recently joined; Phase 0 assumes single-org onboarding.
-// allowPlat mints plat from users.is_platform_admin. Callers pass true only for
-// the admin origin. A syntropy.com.ng login passes false.
-func (s *Service) Login(ctx context.Context, email, password string, allowPlat bool) (TokenPair, error) {
-	var (
-		userID       uuid.UUID
-		passwordHash string
-		status       string
-	)
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, password_hash, status FROM users WHERE email = $1
-	`, email).Scan(&userID, &passwordHash, &status)
+// Membership loads the login organization for a user Authula has already authenticated.
+func (s *Service) Membership(ctx context.Context, userID uuid.UUID, allowPlat bool) (MemberInfo, error) {
+	var email, status string
+	err := s.pool.QueryRow(ctx, `SELECT email, status FROM users WHERE id = $1`, userID).Scan(&email, &status)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return TokenPair{}, ErrInvalidCredentials
+			return MemberInfo{}, ErrInvalidCredentials
 		}
-		return TokenPair{}, err
+		return MemberInfo{}, err
 	}
 	if status != "active" {
-		return TokenPair{}, ErrUserDisabled
+		return MemberInfo{}, ErrUserDisabled
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)); err != nil {
-		return TokenPair{}, ErrInvalidCredentials
-	}
+	return s.membershipOf(ctx, userID, email, allowPlat)
+}
 
+// RecordLogin stamps last_login_at. A database error is ignored.
+func (s *Service) RecordLogin(ctx context.Context, userID uuid.UUID) {
+	if s == nil || s.pool == nil || userID == uuid.Nil {
+		return
+	}
+	_, _ = s.pool.Exec(ctx, `UPDATE users SET last_login_at = now() WHERE id = $1`, userID)
+}
+
+func (s *Service) membershipOf(ctx context.Context, userID uuid.UUID, email string, allowPlat bool) (MemberInfo, error) {
 	var (
 		orgID   *uuid.UUID
 		role    *string
 		outcome string
 	)
-	err = s.pool.QueryRow(ctx, `
+	err := s.pool.QueryRow(ctx, `
 		SELECT org_id, role, outcome FROM syntropy_login_membership($1)
 	`, userID).Scan(&orgID, &role, &outcome)
 	if err != nil {
-		return TokenPair{}, err
+		return MemberInfo{}, err
 	}
 	switch outcome {
 	case "ok":
 		if orgID == nil || role == nil {
-			return TokenPair{}, ErrMemberInactive
+			return MemberInfo{}, ErrMemberInactive
 		}
-		return s.issuePair(ctx, userID, *orgID, Role(*role), email, allowPlat)
+		var flag bool
+		if err := s.pool.QueryRow(ctx, `SELECT is_platform_admin FROM users WHERE id = $1`, userID).Scan(&flag); err != nil {
+			return MemberInfo{}, err
+		}
+		return MemberInfo{
+			UserID:          userID,
+			OrgID:           *orgID,
+			Role:            Role(*role),
+			Email:           email,
+			IsPlatformAdmin: allowPlat && flag,
+		}, nil
 	case "org_not_active":
-		return TokenPair{}, ErrOrgNotActive
+		return MemberInfo{}, ErrOrgNotActive
 	default:
-		return TokenPair{}, ErrMemberInactive
+		return MemberInfo{}, ErrMemberInactive
 	}
 }
 
-func (s *Service) issuePair(ctx context.Context, userID, orgID uuid.UUID, role Role, email string, allowPlat bool) (TokenPair, error) {
-	var flag bool
-	if err := s.pool.QueryRow(ctx, `SELECT is_platform_admin FROM users WHERE id = $1`, userID).Scan(&flag); err != nil {
-		return TokenPair{}, err
-	}
-	plat := allowPlat && flag
-	access, exp, err := s.tokens.IssueAccessFull(userID, orgID, role, email, "member", plat)
-	if err != nil {
-		return TokenPair{}, err
-	}
-	raw, hash, err := NewRefreshToken()
-	if err != nil {
-		return TokenPair{}, err
-	}
-	expiresAt := time.Now().UTC().Add(s.tokens.RefreshTTL())
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO refresh_tokens (user_id, org_id, token_hash, expires_at)
-		VALUES ($1, $2, $3, $4)
-	`, userID, orgID, hash, expiresAt)
-	if err != nil {
-		return TokenPair{}, err
-	}
-	return TokenPair{
-		AccessToken:  access,
-		RefreshToken: raw,
-		ExpiresIn:    int(time.Until(exp).Seconds()),
-		Member: MemberInfo{
-			UserID:          userID,
-			OrgID:           orgID,
-			Role:            role,
-			Email:           email,
-			IsPlatformAdmin: plat,
-		},
-	}, nil
-}
-
-// Refresh rotates refresh token and issues a new access token.
-// allowPlat mints plat from users.is_platform_admin. JSON-body refresh passes
-// false. Cookie refresh passes true only for the admin origin.
-func (s *Service) Refresh(ctx context.Context, refreshRaw string, allowPlat bool) (TokenPair, error) {
-	hash := HashRefreshToken(refreshRaw)
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return TokenPair{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	var (
-		id     uuid.UUID
-		userID uuid.UUID
-		orgID  uuid.UUID
-		exp    time.Time
-		rev    *time.Time
-	)
-	err = tx.QueryRow(ctx, `
-		SELECT id, user_id, org_id, expires_at, revoked_at
-		FROM refresh_tokens WHERE token_hash = $1
-		FOR UPDATE
-	`, hash).Scan(&id, &userID, &orgID, &exp, &rev)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return TokenPair{}, ErrInvalidRefresh
-		}
-		return TokenPair{}, err
-	}
-	if rev != nil || time.Now().UTC().After(exp) {
-		return TokenPair{}, ErrInvalidRefresh
-	}
-
-	var (
-		email     string
-		role      Role
-		status    string
-		uStat     string
-		plat      bool
-		orgStatus string
-	)
-	err = tx.QueryRow(ctx, `
-		SELECT email, user_status, is_platform_admin, role, member_status, org_status
-		FROM syntropy_refresh_member($1, $2)
-	`, userID, orgID).Scan(&email, &uStat, &plat, &role, &status, &orgStatus)
-	if err != nil {
-		return TokenPair{}, ErrInvalidRefresh
-	}
-	if uStat != "active" || status != "active" {
-		return TokenPair{}, ErrInvalidRefresh
-	}
-	if orgStatus != "active" {
-		return TokenPair{}, ErrOrgNotActive
-	}
-
-	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1`, id); err != nil {
-		return TokenPair{}, err
-	}
-
-	mint := allowPlat && plat
-	access, aexp, err := s.tokens.IssueAccessFull(userID, orgID, role, email, "member", mint)
-	if err != nil {
-		return TokenPair{}, err
-	}
-	newRaw, newHash, err := NewRefreshToken()
-	if err != nil {
-		return TokenPair{}, err
-	}
-	newExp := time.Now().UTC().Add(s.tokens.RefreshTTL())
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO refresh_tokens (user_id, org_id, token_hash, expires_at)
-		VALUES ($1, $2, $3, $4)
-	`, userID, orgID, newHash, newExp); err != nil {
-		return TokenPair{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return TokenPair{}, err
-	}
-	return TokenPair{
-		AccessToken:  access,
-		RefreshToken: newRaw,
-		ExpiresIn:    int(time.Until(aexp).Seconds()),
-		Member: MemberInfo{
-			UserID:          userID,
-			OrgID:           orgID,
-			Role:            role,
-			Email:           email,
-			IsPlatformAdmin: mint,
-		},
-	}, nil
-}
-
-// Logout revokes a refresh token if provided; always succeeds for access-only logout.
-func (s *Service) Logout(ctx context.Context, refreshRaw string) error {
-	if refreshRaw == "" {
-		return nil
-	}
-	hash := HashRefreshToken(refreshRaw)
-	_, err := s.pool.Exec(ctx, `
-		UPDATE refresh_tokens SET revoked_at = NOW()
-		WHERE token_hash = $1 AND revoked_at IS NULL
-	`, hash)
-	return err
-}
-
-// HashPassword hashes a password with bcrypt.
+// HashPassword hashes a password with bcrypt. Staff passwords are not stored
+// with this hash. Customer and agent credentials may still use it.
 func HashPassword(password string) (string, error) {
 	b, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {

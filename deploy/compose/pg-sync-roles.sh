@@ -160,4 +160,11 @@ WHERE to_regprocedure('public.syntropy_note_client_seen(text, inet)') IS NOT NUL
 SELECT format('REVOKE ALL ON TABLE public.radius_client_seen FROM %I, %I, %I', :'app_user', :'worker_user', :'radius_user')
 WHERE to_regclass('public.radius_client_seen') IS NOT NULL
 \gexec
+-- Plans are written only by the 000078 SECURITY DEFINER functions.
+SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.platform_plans FROM %I, %I, %I', :'app_user', :'worker_user', :'radius_user')
+WHERE to_regclass('public.platform_plans') IS NOT NULL
+\gexec
+SELECT format('GRANT SELECT ON TABLE public.platform_plans TO %I', :'app_user')
+WHERE to_regclass('public.platform_plans') IS NOT NULL
+\gexec
 EOSQL

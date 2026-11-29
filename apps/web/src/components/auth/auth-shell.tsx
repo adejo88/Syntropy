@@ -12,6 +12,7 @@ type AuthShellProps = {
   children: ReactNode;
   footer?: ReactNode;
   className?: string;
+  contentClassName?: string;
 };
 
 /** Shared auth surface for admin / agent — full-bleed, no box. */
@@ -21,6 +22,7 @@ export function AuthShell({
   children,
   footer,
   className,
+  contentClassName,
 }: AuthShellProps) {
   return (
     <div className="flex min-h-dvh bg-background text-foreground">
@@ -82,7 +84,7 @@ export function AuthShell({
             className,
           )}
         >
-          <div className="w-full max-w-md">
+          <div className={cn("w-full max-w-md", contentClassName)}>
             {/* Title */}
             <div className="mb-10">
               <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">

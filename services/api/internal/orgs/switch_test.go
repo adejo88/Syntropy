@@ -3,6 +3,7 @@ package orgs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/auth"
+	"github.com/salanium/syntropy/services/api/internal/identity"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
 
@@ -26,24 +28,21 @@ func TestSwitchOrgInactiveKeepsClientResponse(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO organizations(id,name) VALUES($1,'Switch home'),($2,'Switch other')`, home, other); err != nil {
 		t.Fatal(err)
 	}
-	hash, err := auth.HashPassword(password)
-	if err != nil {
-		t.Fatal(err)
-	}
 	user := uuid.New()
 	email := user.String() + "@switch.test"
-	if _, err = pool.Exec(ctx, `INSERT INTO users(id,email,password_hash) VALUES($1,$2,$3)`, user, email, hash); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO users(id,email) VALUES($1,$2)`, user, email); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `
+	if _, err := pool.Exec(ctx, `
 		INSERT INTO org_members(org_id,user_id,role,status,joined_at) VALUES
 		($1,$2,'owner','active',$3),
 		($4,$2,'cashier','active',$5)
 	`, home, user, now, other, now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	svc := auth.NewService(pool, auth.NewTokenService([]byte("test-access-secret-32b-minimum"), []byte("test-refresh-secret-32b-minimum"), time.Hour, 24*time.Hour))
-	h := NewHandler(nil).WithAuth(svc)
+	tokens := auth.NewTokenService([]byte("test-access-secret-32b-minimum"), []byte("test-refresh-secret-32b-minimum"), time.Hour, 24*time.Hour)
+	svc := auth.NewService(pool, tokens)
+	h := NewHandler(nil).WithAuth(svc).WithIdentity(switchIDP{auth: svc})
 	call := func(target uuid.UUID) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/v1/auth/switch-org", strings.NewReader(`{"org_id":"`+target.String()+`"}`))
@@ -62,7 +61,7 @@ func TestSwitchOrgInactiveKeepsClientResponse(t *testing.T) {
 		t.Fatal("switch response contained the password")
 	}
 	var audited uuid.UUID
-	if err = pool.QueryRow(ctx, `
+	if err := pool.QueryRow(ctx, `
 		SELECT org_id FROM audit_logs
 		WHERE action = 'auth.org_switch' AND actor_user_id = $1 AND outcome = 'success'
 		ORDER BY created_at DESC LIMIT 1
@@ -79,7 +78,7 @@ func TestSwitchOrgInactiveKeepsClientResponse(t *testing.T) {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if err = json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
 		if rec.Code != http.StatusForbidden || body.Error.Code != "AUTH_FORBIDDEN" || body.Error.Message != "Not a member of that organization" {
@@ -90,7 +89,7 @@ func TestSwitchOrgInactiveKeepsClientResponse(t *testing.T) {
 		}
 		var reason, target string
 		var rowOrg uuid.UUID
-		if err = pool.QueryRow(ctx, `
+		if err := pool.QueryRow(ctx, `
 			SELECT org_id, reason, metadata->>'target_org_id'
 			FROM audit_logs
 			WHERE action = 'auth.org_switch' AND actor_user_id = $1 AND outcome = 'denied'
@@ -113,7 +112,7 @@ func TestSwitchOrgInactiveKeepsClientResponse(t *testing.T) {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if err = json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	if body.Error.Code != "AUTH_FORBIDDEN" || body.Error.Message != "Not a member of that organization" {
@@ -121,11 +120,65 @@ func TestSwitchOrgInactiveKeepsClientResponse(t *testing.T) {
 	}
 	var reason string
 	var rowOrg uuid.UUID
-	if err = pool.QueryRow(ctx, `
+	if err := pool.QueryRow(ctx, `
 		SELECT org_id, reason FROM audit_logs
 		WHERE action = 'auth.org_switch' AND actor_user_id = $1 AND outcome = 'denied'
 		ORDER BY created_at DESC LIMIT 1
 	`, user).Scan(&rowOrg, &reason); err != nil || rowOrg != home || reason != "ORG_NOT_MEMBER" {
 		t.Fatalf("non-member audit org=%s reason=%s err=%v", rowOrg, reason, err)
 	}
+}
+
+// switchIDP rebinds through the live membership check and does not mint a token.
+type switchIDP struct{ auth *auth.Service }
+
+func (p switchIDP) SwitchOrganization(ctx context.Context, cmd identity.SwitchCommand) (identity.Session, error) {
+	role, err := p.auth.MemberRole(ctx, cmd.UserID, cmd.OrgID)
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrOrgNotActive):
+			return identity.Session{}, identity.ErrOrgNotActive
+		case errors.Is(err, auth.ErrMemberInactive):
+			return identity.Session{}, identity.ErrMemberInactive
+		default:
+			return identity.Session{}, err
+		}
+	}
+	return identity.Session{
+		AccessToken: cmd.AccessToken,
+		ExpiresIn:   900,
+		Principal: identity.Principal{
+			UserID: cmd.UserID,
+			OrgID:  cmd.OrgID,
+			Email:  cmd.Email,
+			Role:   string(role),
+			Typ:    "member",
+		},
+	}, nil
+}
+
+func (p switchIDP) Login(context.Context, identity.LoginCommand) (identity.Session, error) {
+	return identity.Session{}, identity.ErrProviderUnavailable
+}
+func (p switchIDP) Refresh(context.Context, identity.RefreshCommand) (identity.Session, error) {
+	return identity.Session{}, identity.ErrProviderUnavailable
+}
+func (p switchIDP) Logout(context.Context, string) error { return identity.ErrProviderUnavailable }
+func (p switchIDP) ValidateAccess(context.Context, string) (identity.Principal, error) {
+	return identity.Principal{}, identity.ErrProviderUnavailable
+}
+func (p switchIDP) RevokeUser(context.Context, uuid.UUID) error {
+	return identity.ErrProviderUnavailable
+}
+func (p switchIDP) RevokeMembership(context.Context, uuid.UUID, uuid.UUID) error {
+	return identity.ErrProviderUnavailable
+}
+func (p switchIDP) StartStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
+	return identity.StepUp{}, identity.ErrStepUpUnsupported
+}
+func (p switchIDP) VerifyStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
+	return identity.StepUp{}, identity.ErrStepUpUnsupported
+}
+func (p switchIDP) UserIDBySubject(context.Context, string) (uuid.UUID, error) {
+	return uuid.Nil, identity.ErrNotLinked
 }

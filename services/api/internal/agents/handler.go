@@ -242,6 +242,9 @@ func (h *Handler) IssueVouchers(w http.ResponseWriter, r *http.Request) {
 	format, _ := ParseCodeFormat(req.Format)
 	batchID, codes, err := h.svc.IssueBatch(r.Context(), c.OrgID, agentID, pkgID, req.Quantity, req.UnitPriceKobo, by, req.IdempotencyKey, format)
 	if err != nil {
+		if platformbilling.WriteHTTP(w, err) {
+			return
+		}
 		if errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrPackageNotFound) || errors.Is(err, ErrPackageInactive) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInsufficientFunds) {
 			writeAgentErr(w, err)
 			return
@@ -293,6 +296,9 @@ func (h *Handler) IssueOrgVouchers(w http.ResponseWriter, r *http.Request) {
 	format, _ := ParseCodeFormat(req.Format)
 	batchID, codes, err := h.svc.IssueOrgBatch(r.Context(), c.OrgID, pkgID, req.Quantity, req.UnitPriceKobo, &by, req.IdempotencyKey, format)
 	if err != nil {
+		if platformbilling.WriteHTTP(w, err) {
+			return
+		}
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPackageNotFound) || errors.Is(err, ErrPackageInactive) || errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrConflict) {
 			writeAgentErr(w, err)
 			return

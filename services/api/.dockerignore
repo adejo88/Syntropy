@@ -1,5 +1,6 @@
 .git
 bin
+third_party
 **/*_test.go
 **/testdata
 *.md

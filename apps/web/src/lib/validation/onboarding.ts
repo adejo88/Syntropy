@@ -9,6 +9,7 @@ export const getStartedSchema = z.object({
   country: z.enum(["NG", "UG", "KE", "GH"]),
   currency: z.string().min(3),
   first_site_name: z.string().trim().optional().or(z.literal("")),
+  plan_code: z.string(),
 });
 
 export type GetStartedValues = z.infer<typeof getStartedSchema>;
