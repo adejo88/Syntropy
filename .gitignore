@@ -33,7 +33,6 @@ services/api/third_party/
 *.test
 coverage.out
 vendor/
-labs/authula-proof/upstream/
 
 # Worktrees / local
 .worktrees/

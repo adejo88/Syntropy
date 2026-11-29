@@ -1,7 +1,7 @@
 #!/bin/sh
 # Materialize patched Authula v1.51.0 for the API module.
 # The patch is the source of the fix. The tree it produces is gitignored.
-# Pass the patch path as the first argument. The default is the lab patch.
+# Pass the patch path as the first argument. The default is the patch in internal/identity/authula.
 set -eu
 if [ -f go.mod ]; then
   modroot=$(pwd)
@@ -17,7 +17,7 @@ fi
 
 patch="${1:-}"
 if [ -z "$patch" ]; then
-  patch="$modroot/../../labs/authula-proof/patches/v1.51.0-session-and-outage.patch"
+  patch="$modroot/internal/identity/authula/v1.51.0-session-and-outage.patch"
 fi
 if [ ! -f "$patch" ]; then
   echo "prepare-authula: patch not found" >&2
