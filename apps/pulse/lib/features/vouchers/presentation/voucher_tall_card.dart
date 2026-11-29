@@ -135,6 +135,7 @@ class VoucherTallCard extends StatelessWidget {
     required this.planName,
     super.key,
     this.durationSec = 0,
+    this.sharedUsers = 1,
     this.portalBaseUrl,
     this.slug,
     this.onCopy,
@@ -143,6 +144,7 @@ class VoucherTallCard extends StatelessWidget {
   final IssuedVoucher voucher;
   final String planName;
   final int durationSec;
+  final int sharedUsers;
   final String? portalBaseUrl;
   final String? slug;
   final VoidCallback? onCopy;
@@ -286,14 +288,14 @@ class VoucherTallCard extends StatelessWidget {
                         borderRadius: BorderRadius.zero,
                         border: Border.all(color: const Color(0xFFE2E8F0), width: 0.8),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.devices_outlined, size: 11.5, color: Color(0xFF64748B)),
-                          SizedBox(width: 3.5),
+                          const Icon(Icons.devices_outlined, size: 11.5, color: Color(0xFF64748B)),
+                          const SizedBox(width: 3.5),
                           Text(
-                            '1 Device',
-                            style: TextStyle(
+                            deviceCountLabel(sharedUsers),
+                            style: const TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.w600,
                               color: Color(0xFF334155),

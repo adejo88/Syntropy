@@ -45,8 +45,25 @@ void main() {
       expect(msg, contains('1-Day Unlimited'));
       expect(msg, contains('₦500'));
       expect(msg, contains('1 day'));
+      expect(msg, contains('Devices: 1 device'));
       expect(msg, contains('B7K49MP2X5'));
       expect(msg, contains('https://connect.syntropy.com.ng?code=B7K49MP2X5'));
+    });
+
+    test('states the plan device count instead of always one device', () {
+      const voucher = IssuedVoucher(
+        id: 'v1',
+        code: 'B7K49MP2X5',
+        priceKobo: 50000,
+      );
+      final msg = formatTicketMessage(
+        planName: 'Family Week',
+        voucher: voucher,
+        sharedUsers: 4,
+      );
+      expect(msg, contains('Devices: 4 devices'));
+      expect(deviceCountLabel(1), '1 device');
+      expect(deviceCountLabel(4), '4 devices');
     });
   });
 
@@ -81,6 +98,7 @@ void main() {
         expect(find.text('1-DAY UNLIMITED'), findsOneWidget);
         expect(find.text('₦500'), findsOneWidget);
         expect(find.text('B7K49-MP2X5'), findsOneWidget);
+        expect(find.text('1 device'), findsOneWidget);
         expect(find.text('SCAN TO AUTO-CONNECT'), findsOneWidget);
         expect(find.byType(CustomPaint), findsWidgets);
         expect(find.byIcon(Icons.copy), findsNothing);

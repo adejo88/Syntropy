@@ -91,12 +91,24 @@ class IssuedVoucher {
 }
 
 class VoucherIssue {
-  const VoucherIssue({required this.batchId, required this.planName, required this.vouchers, this.phone = ''});
+  const VoucherIssue({
+    required this.batchId,
+    required this.planName,
+    required this.vouchers,
+    this.phone = '',
+    this.durationSec = 0,
+    this.sharedUsers = 1,
+  });
 
   final String batchId;
   final String planName;
   final List<IssuedVoucher> vouchers;
   final String phone;
+  final int durationSec;
+
+  /// Devices that may be online at once on one code. Comes from the plan's
+  /// shared_users, captured at issue so the card does not fall back to 1.
+  final int sharedUsers;
 }
 
 class CustomerRecord {

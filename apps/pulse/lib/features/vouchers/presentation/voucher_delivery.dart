@@ -7,6 +7,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:syntropy_pulse/features/operate/domain/operate_models.dart';
+import 'package:syntropy_pulse/features/vouchers/domain/voucher_message.dart';
 import 'package:syntropy_pulse/features/vouchers/presentation/voucher_tall_card.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -211,7 +212,7 @@ pw.Document buildVouchersDocument(
                           ),
                           pw.SizedBox(height: 0.8 * PdfPageFormat.mm),
                           pw.Text(
-                            '1 device · Wi-Fi access',
+                            '${deviceCountLabel(issue.sharedUsers)} · Wi-Fi access',
                             style: const pw.TextStyle(
                               fontSize: 5.5,
                               color: PdfColors.grey700,
@@ -305,6 +306,7 @@ pw.Document buildVouchersDocument(
                             return _buildA4CompactCell(
                               voucher: voucher,
                               planName: issue.planName,
+                              sharedUsers: issue.sharedUsers,
                               qrPayload:
                                   '$base$path?code=${voucher.code.toUpperCase().replaceAll(RegExp('[^A-Z0-9]'), '')}',
                             );
@@ -329,6 +331,7 @@ pw.Document buildVouchersDocument(
 pw.Widget _buildA4CompactCell({
   required IssuedVoucher voucher,
   required String planName,
+  required int sharedUsers,
   required String qrPayload,
 }) {
   return pw.Container(
@@ -422,7 +425,7 @@ pw.Widget _buildA4CompactCell({
                   ),
                   pw.SizedBox(height: 1.2 * PdfPageFormat.mm),
                   pw.Text(
-                    '${planName.isNotEmpty ? planName : "Wi-Fi"} · 1 device',
+                    '${planName.isNotEmpty ? planName : "Wi-Fi"} · ${deviceCountLabel(sharedUsers)}',
                     maxLines: 1,
                     style: pw.TextStyle(
                       fontSize: 5.5,

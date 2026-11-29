@@ -593,7 +593,7 @@ class _PlanCard extends StatelessWidget {
                                       ),
                                       const SizedBox(width: 4),
                                       Text(
-                                        '${plan.sharedUsers} Device',
+                                        deviceCountLabel(plan.sharedUsers),
                                         style: Theme.of(context)
                                             .textTheme
                                             .bodySmall
@@ -737,6 +737,14 @@ class _VoucherIssueSheetState extends ConsumerState<_VoucherIssueSheet> {
             quantity: quantity,
             unitPriceKobo: widget.plan.priceKobo,
           );
+      final ticket = VoucherIssue(
+        batchId: issued.batchId,
+        planName: issued.planName,
+        vouchers: issued.vouchers,
+        phone: phone,
+        durationSec: widget.plan.durationSec,
+        sharedUsers: widget.plan.sharedUsers,
+      );
 
       if (!mounted) return;
 
@@ -744,13 +752,13 @@ class _VoucherIssueSheetState extends ConsumerState<_VoucherIssueSheet> {
       // also save the file. Digital waits until the issued card is on screen.
       if (_printMode == VoucherPrintMode.thermal) {
         try {
-          await shareVoucherPdf(issued, thermal: true);
+          await shareVoucherPdf(ticket, thermal: true);
         } on Object catch (_) {
           // Continue when the share sheet is dismissed or unavailable in tests.
         }
       } else if (_printMode == VoucherPrintMode.a4) {
         try {
-          await shareVoucherPdf(issued, thermal: false);
+          await shareVoucherPdf(ticket, thermal: false);
         } on Object catch (_) {
           // Continue when the share sheet is dismissed or unavailable in tests.
         }
@@ -761,12 +769,7 @@ class _VoucherIssueSheetState extends ConsumerState<_VoucherIssueSheet> {
 
       await context.push(
         '/vouchers/issued',
-        extra: VoucherIssue(
-          batchId: issued.batchId,
-          planName: issued.planName,
-          vouchers: issued.vouchers,
-          phone: phone,
-        ),
+        extra: ticket,
       );
     } on ApiFailure catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -910,7 +913,7 @@ class _VoucherIssueSheetState extends ConsumerState<_VoucherIssueSheet> {
                                     icon: Icons.speed_outlined,
                                   ),
                                   _SpecChip(
-                                    label: '${widget.plan.sharedUsers} Device',
+                                    label: deviceCountLabel(widget.plan.sharedUsers),
                                     icon: Icons.devices_outlined,
                                   ),
                                 ],
@@ -1415,6 +1418,8 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
           formatTicketMessage(
             planName: issue.planName,
             voucher: single,
+            durationSec: issue.durationSec,
+            sharedUsers: issue.sharedUsers,
           );
       await _shareCardImage(single, message);
       return;
@@ -1439,6 +1444,8 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
     final ticketText = formatTicketMessage(
       planName: widget.issue.planName,
       voucher: single,
+      durationSec: widget.issue.durationSec,
+      sharedUsers: widget.issue.sharedUsers,
     );
 
     await showModalBottomSheet<void>(
@@ -1621,6 +1628,8 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
                 child: VoucherTallCard(
                   voucher: single,
                   planName: issue.planName,
+                  durationSec: issue.durationSec,
+                  sharedUsers: issue.sharedUsers,
                   portalBaseUrl: 'https://connect.syntropy.com.ng',
                   onCopy: () {
                     if (mounted) setState(() => _notice = l10n.copied);
