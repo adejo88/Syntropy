@@ -172,7 +172,8 @@ else
            POSTGRES_WORKER_PASSWORD SYNTROPY_JWT_ACCESS_SECRET SYNTROPY_JWT_REFRESH_SECRET SYNTROPY_KMS_MASTER_KEY_B64 \
            SYNTROPY_HUB_AGENT_TOKEN SYNTROPY_RADIUS_SECRET SYNTROPY_PUBLIC_HOST SYNTROPY_PUBLIC_API_BASE \
            SYNTROPY_PUBLIC_APP_BASE SYNTROPY_PUBLIC_PORTAL_BASE SYNTROPY_CORS_ORIGINS SYNTROPY_RADIUS_HOST \
-           SYNTROPY_WG_HUB_ENDPOINT SYNTROPY_WG_HUB_PUBLIC_KEY; do
+           SYNTROPY_WG_HUB_ENDPOINT SYNTROPY_WG_HUB_PUBLIC_KEY \
+           POSTGRES_AUTHULA_PASSWORD SYNTROPY_AUTHULA_SECRET SYNTROPY_AUTHULA_ISSUER SYNTROPY_AUTHULA_AUDIENCE; do
     v=$(envget "$k")
     if [[ -z "$v" || "$v" == CHANGE_ME* || "$v" == *CONFIGURE_ME* ]]; then
       fail "env $k is missing or a placeholder"
@@ -184,13 +185,19 @@ else
     [[ "$n" == "32" ]] && pass "SYNTROPY_KMS_MASTER_KEY_B64 decodes to 32 bytes (keep the existing key; rotating it makes stored credentials unreadable)" \
       || fail "SYNTROPY_KMS_MASTER_KEY_B64 does not decode to 32 bytes"
   fi
+  auth_secret=$(envget SYNTROPY_AUTHULA_SECRET)
+  if [[ -n "$auth_secret" ]]; then
+    n=$(printf '%s' "$auth_secret" | base64 -d 2>/dev/null | wc -c | tr -d ' ')
+    [[ "$n" == "32" ]] && pass "SYNTROPY_AUTHULA_SECRET decodes to 32 bytes" \
+      || fail "SYNTROPY_AUTHULA_SECRET does not decode to 32 bytes"
+  fi
   rs=$(envget SYNTROPY_RADIUS_SECRET)
   if [[ -n "$rs" && -n "${ca_md5:-}" ]]; then
     if command -v md5sum >/dev/null; then m=$(printf '%s' "$rs" | md5sum | cut -d' ' -f1); else m=$(printf '%s' "$rs" | md5 -q); fi
     [[ "$m" == "$ca_md5" ]] && pass "SYNTROPY_RADIUS_SECRET matches the catch-all nas secret" \
       || warn "SYNTROPY_RADIUS_SECRET differs from the catch-all nas secret in the DB (the API rewrites the catch-all on start)"
   fi
-  unset kms rs m v
+  unset kms auth_secret rs m v
   su=$(envget SYNTROPY_ALLOW_SIGNUP)
   [[ -z "$su" || "$su" == 0 || "$su" == false ]] && pass "SYNTROPY_ALLOW_SIGNUP off" || fail "SYNTROPY_ALLOW_SIGNUP is on"
   pb=$(envget SYNTROPY_PLATFORM_BILLING)

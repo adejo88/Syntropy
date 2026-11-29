@@ -39,6 +39,9 @@ jobs:
         with:
           go-version-file: services/api/go.mod
           cache-dependency-path: services/api/go.sum
+      - name: Prepare pinned Authula source
+        working-directory: services/api
+        run: sh scripts/prepare-authula.sh internal/identity/authula/v1.51.0-session-and-outage.patch
       - name: Prepare customer and finance integration database
         env:
           PGPASSWORD: postgres
