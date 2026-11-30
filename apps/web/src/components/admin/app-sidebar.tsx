@@ -7,13 +7,13 @@ import {
   CreditCard,
   Database,
   History,
+  KeyRound,
   LayoutDashboard,
   Package,
   Radio,
   Receipt,
   ScrollText,
   Settings,
-  KeyRound,
   UserCheck,
   Users,
   Wallet,
@@ -83,6 +83,9 @@ export function AppSidebar({
   token: string | null;
   onLogout: () => void;
 }) {
+  // Platform administration lives on the admin host, never in tenant nav.
+  const groups = navGroups;
+
   return (
     <Sidebar collapsible="offcanvas" {...props}>
       <SidebarHeader>
@@ -106,7 +109,7 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        <NavMain groups={navGroups} />
+        <NavMain groups={groups} />
         <NavSecondary items={navSecondary} className="mt-auto" />
       </SidebarContent>
       <SidebarFooter>

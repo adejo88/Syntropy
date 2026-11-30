@@ -3,10 +3,6 @@ import { z } from "zod";
 export const inviteMemberSchema = z.object({
   email: z.string().trim().toLowerCase().email("Enter a valid email"),
   role: z.enum(["admin", "cashier", "viewer"]),
-  password: z
-    .string()
-    .min(10, "Password must be at least 10 characters")
-    .or(z.literal("")),
 });
 
 export type InviteMemberValues = z.infer<typeof inviteMemberSchema>;
@@ -84,3 +80,31 @@ export const commsSchema = z.object({
 });
 
 export type CommsValues = z.infer<typeof commsSchema>;
+
+export const profileSchema = z.object({
+  display_name: z
+    .string()
+    .trim()
+    .max(120, "Name must be 120 characters or fewer"),
+  email: z.string().trim().toLowerCase().email("Enter a valid email"),
+  current_password: z.string().optional(),
+});
+
+export type ProfileValues = z.infer<typeof profileSchema>;
+
+export const changePasswordSchema = z
+  .object({
+    current_password: z.string().min(1, "Enter your current password"),
+    new_password: z.string().min(10, "Password must be at least 10 characters"),
+    confirm: z.string(),
+  })
+  .refine((v) => v.new_password === v.confirm, {
+    message: "Passwords do not match",
+    path: ["confirm"],
+  });
+
+export type ChangePasswordValues = z.infer<typeof changePasswordSchema>;
+
+export const transferOwnershipSchema = z.object({
+  confirm_name: z.string().trim().min(1, "Type the organization name to confirm"),
+});

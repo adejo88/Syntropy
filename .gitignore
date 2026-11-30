@@ -22,8 +22,6 @@ node_modules/
 .next/
 out/
 dist/
-# Copied when apps/admin builds. Source is Syntropy-Blue-Brand/Web/brand-tokens.css.
-apps/admin/src/brand-tokens.css
 coverage/
 *.tsbuildinfo
 npm-debug.log*

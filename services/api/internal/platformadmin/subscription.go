@@ -19,18 +19,6 @@ type Subscription struct {
 	AmountKobo    *int64     `json:"amount_kobo"`
 }
 
-// Plan is the monthly platform plan. It has no Paystack plan code.
-type Plan struct {
-	ID         uuid.UUID `json:"id"`
-	Code       string    `json:"code"`
-	Interval   string    `json:"interval"`
-	AmountKobo *int64    `json:"amount_kobo"`
-	Currency   string    `json:"currency"`
-	MaxSites   int       `json:"max_sites"`
-	MaxRouters int       `json:"max_routers"`
-	Active     bool      `json:"active"`
-}
-
 // Subscription returns one organization's platform subscription.
 func (s *Service) Subscription(ctx context.Context, orgID uuid.UUID) (Subscription, error) {
 	var sub Subscription
@@ -45,25 +33,4 @@ func (s *Service) Subscription(ctx context.Context, orgID uuid.UUID) (Subscripti
 		return Subscription{}, mapDBErr(err)
 	}
 	return sub, nil
-}
-
-// ListPlans returns the active monthly plan. It does not create one.
-func (s *Service) ListPlans(ctx context.Context) ([]Plan, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, code, plan_interval, amount_kobo, currency, max_sites, max_routers, active
-		FROM platform_list_plans()
-	`)
-	if err != nil {
-		return nil, mapDBErr(err)
-	}
-	defer rows.Close()
-	out := []Plan{}
-	for rows.Next() {
-		var p Plan
-		if err := rows.Scan(&p.ID, &p.Code, &p.Interval, &p.AmountKobo, &p.Currency, &p.MaxSites, &p.MaxRouters, &p.Active); err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
 }

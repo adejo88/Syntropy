@@ -1,5 +1,5 @@
 # Syntropy monorepo — Phase 0
-.PHONY: bootstrap up down migrate api web worker hub test test-api test-web test-radius lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke compose-local-up compose-local-down compose-local-logs compose-local-ps
+.PHONY: bootstrap up down migrate api web worker hub test test-api test-web test-radius lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke compose-local-up compose-local-down compose-local-logs compose-local-ps compose-saas-local-up compose-saas-local-down compose-saas-local-ps compose-saas-local-logs deploy-single-host
 
 ROOT := $(abspath .)
 API  := $(ROOT)/services/api
@@ -180,3 +180,30 @@ demo3:
 
 compose-smoke:
 	@./scripts/compose-smoke.sh
+
+
+## Isolated two-host local stack (syntropy-local2). Secrets: ~/.syntropy-audit/local2/.env
+COMPOSE_SAAS_LOCAL_ENV := $(HOME)/.syntropy-audit/local2/.env
+COMPOSE_SAAS_LOCAL := docker compose -p syntropy-local2 -f deploy/compose/docker-compose.saas-local.yml --env-file $(COMPOSE_SAAS_LOCAL_ENV)
+
+compose-saas-local-up:
+	@test -f $(COMPOSE_SAAS_LOCAL_ENV) || (echo "Missing $(COMPOSE_SAAS_LOCAL_ENV) (mode 600). Generate it before starting."; exit 1)
+	$(COMPOSE_SAAS_LOCAL) up -d --build
+	@echo "Tenant  http://app.localhost"
+	@echo "Admin   http://admin.localhost"
+	@echo "Health  http://app.localhost/healthz"
+	@$(COMPOSE_SAAS_LOCAL) ps
+
+compose-saas-local-down:
+	$(COMPOSE_SAAS_LOCAL) down --remove-orphans
+
+compose-saas-local-ps:
+	$(COMPOSE_SAAS_LOCAL) ps
+
+compose-saas-local-logs:
+	$(COMPOSE_SAAS_LOCAL) logs -f --tail=100
+
+# Ship committed HEAD to a single-host VPS (deploy/single-host/README.md).
+#   make deploy-single-host HOST=deploy@173.212.201.114 [ARGS=--install-units]
+deploy-single-host:
+	deploy/single-host/deploy.sh $(or $(HOST),deploy@173.212.201.114) $(ARGS)

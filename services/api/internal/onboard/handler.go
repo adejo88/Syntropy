@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
@@ -21,13 +22,20 @@ var createLimit = ratelimit.New(10, time.Hour)
 // false cmd/api does not mount create/retry/get at all (404, not 403), so the
 // only thing left here is telling the web bundle which page to render.
 type Handler struct {
-	svc         *Service
-	allowSignup bool
+	svc               *Service
+	allowSignup       bool
+	allowRegistration bool
 }
 
 // NewHandler constructs onboard Handler.
 func NewHandler(svc *Service, allowSignup bool) *Handler {
 	return &Handler{svc: svc, allowSignup: allowSignup}
+}
+
+// WithRegistration records SYNTROPY_ALLOW_REGISTRATION for SignupState.
+func (h *Handler) WithRegistration(on bool) *Handler {
+	h.allowRegistration = on
+	return h
 }
 
 // SignupEnabled reports whether the public self-serve routes should be mounted.
@@ -39,9 +47,23 @@ func (h *Handler) SignupEnabled() bool { return h.allowSignup }
 // true: code redemption is the production onboarding path on locked hosts.
 func (h *Handler) SignupState(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{
-		"signup_enabled":     h.allowSignup,
-		"activation_enabled": true,
+		"signup_enabled":       h.allowSignup,
+		"activation_enabled":   true,
+		"registration_enabled": h.allowRegistration,
 	})
+}
+
+// ListPlans handles GET /v1/onboarding/plans (public, always mounted).
+func (h *Handler) ListPlans(w http.ResponseWriter, r *http.Request) {
+	plans, err := h.svc.ListPlans(r.Context())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Could not load plans")
+		return
+	}
+	if plans == nil {
+		plans = []Plan{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, plans)
 }
 
 // CreateOrganization handles POST /v1/onboarding/organizations (public).
@@ -85,11 +107,13 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "ONBOARD_INVALID_REQUEST", "invalid job id")
 		return
 	}
-	if err := h.svc.VerifyJobCapability(r.Context(), id, jobCapability(r)); err != nil {
+	orgID, err := h.svc.VerifyJobCapability(r.Context(), id, jobCapability(r))
+	if err != nil {
 		writeOnboardErr(w, err)
 		return
 	}
-	job, err := h.svc.GetJob(r.Context(), id)
+	ctx := auth.WithResolvedOrg(r.Context(), orgID)
+	job, err := h.svc.GetJob(ctx, id)
 	if err != nil {
 		writeOnboardErr(w, err)
 		return
@@ -106,11 +130,13 @@ func (h *Handler) RetryJob(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "ONBOARD_INVALID_REQUEST", "invalid job id")
 		return
 	}
-	if err := h.svc.VerifyJobCapability(r.Context(), id, jobCapability(r)); err != nil {
+	orgID, err := h.svc.VerifyJobCapability(r.Context(), id, jobCapability(r))
+	if err != nil {
 		writeOnboardErr(w, err)
 		return
 	}
-	job, err := h.svc.RetryJob(r.Context(), id)
+	ctx := auth.WithResolvedOrg(r.Context(), orgID)
+	job, err := h.svc.RetryJob(ctx, id)
 	if err != nil {
 		writeOnboardErr(w, err)
 		return
@@ -132,7 +158,13 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 	if req.CompleteToken == "" {
 		req.CompleteToken = r.URL.Query().Get("complete_token")
 	}
-	pair, err := h.svc.CompleteTokens(r.Context(), id, req.CompleteToken)
+	orgID, err := h.svc.VerifyJobCapability(r.Context(), id, req.CompleteToken)
+	if err != nil {
+		writeOnboardErr(w, err)
+		return
+	}
+	ctx := auth.WithResolvedOrg(r.Context(), orgID)
+	pair, err := h.svc.CompleteTokens(ctx, id, req.CompleteToken)
 	if err != nil {
 		writeOnboardErr(w, err)
 		return

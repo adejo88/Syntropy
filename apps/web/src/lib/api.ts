@@ -468,11 +468,30 @@ export type PortalPaymentMethod = {
 };
 
 export type OrgMember = {
+  id: string;
   user_id: string;
-  org_id: string;
-  role: "owner" | "admin" | "manager" | "cashier" | "viewer";
+  org_id?: string;
+  role: "owner" | "admin" | "cashier" | "viewer";
   email: string;
+  display_name?: string | null;
   status: "active" | "invited" | "disabled";
+  invited_at?: string | null;
+  joined_at?: string | null;
+  last_login_at?: string | null;
+};
+
+export type MemberList = {
+  items: OrgMember[];
+  total: number;
+  page: number;
+  limit: number;
+};
+
+export type InviteResult = {
+  member: OrgMember;
+  delivery: "email" | "console_link" | "existing_account";
+  invite_url?: string;
+  email_id?: string | null;
 };
 
 export type AuditLog = {
@@ -668,6 +687,8 @@ export async function fetchCaptiveState(
 export type SignupState = {
   signup_enabled: boolean;
   activation_enabled: boolean;
+  /** SYNTROPY_ALLOW_REGISTRATION: /register takes applications. */
+  registration_enabled: boolean;
 };
 
 export async function fetchSignupState(): Promise<SignupState> {
@@ -676,16 +697,42 @@ export async function fetchSignupState(): Promise<SignupState> {
       cache: "no-store",
     });
     if (!res.ok) {
-      return { signup_enabled: false, activation_enabled: true };
+      return { signup_enabled: false, activation_enabled: true, registration_enabled: false };
     }
     const body = (await res.json()) as Partial<SignupState>;
     return {
       signup_enabled: Boolean(body.signup_enabled),
       // Older APIs predate the field; redeem then 400s with a clear message.
       activation_enabled: body.activation_enabled !== false,
+      registration_enabled: Boolean(body.registration_enabled),
     };
   } catch {
-    return { signup_enabled: false, activation_enabled: true };
+    return { signup_enabled: false, activation_enabled: true, registration_enabled: false };
+  }
+}
+
+export type OnboardingPlan = {
+  id: string;
+  code: string;
+  name: string;
+  interval: string;
+  amount_kobo: number;
+  currency: string;
+  max_sites: number;
+  max_routers: number;
+  trial_days: number;
+  features: string[];
+};
+
+export async function fetchOnboardingPlans(): Promise<OnboardingPlan[]> {
+  try {
+    const res = await fetch(`${apiBase()}/v1/onboarding/plans`, {
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    return (await res.json()) as OnboardingPlan[];
+  } catch {
+    return [];
   }
 }
 
@@ -713,6 +760,7 @@ export async function activateOrganization(body: {
   country: string;
   currency: string;
   first_site_name?: string;
+  plan_code?: string;
 }): Promise<{ job_id: string; complete_token?: string }> {
   return publicPost(`${apiBase()}/v1/activation/redeem`, body);
 }

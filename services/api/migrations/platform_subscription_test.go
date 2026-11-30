@@ -127,12 +127,26 @@ func TestPlatformSubscriptionMigration(t *testing.T) {
 		apply(file)
 	}
 
-	var plans int
-	if err := p.QueryRow(ctx, `SELECT count(*) FROM platform_plans`).Scan(&plans); err != nil {
+	var monthly int
+	if err := p.QueryRow(ctx, `SELECT count(*) FROM platform_plans WHERE code = 'syntropy-monthly'`).Scan(&monthly); err != nil {
 		t.Fatal(err)
 	}
-	if plans != 0 {
-		t.Fatalf("plans seeded: %d", plans)
+	if monthly != 0 {
+		t.Fatal("syntropy-monthly must be created at checkout, not by a migration")
+	}
+	var catalog int
+	if err := p.QueryRow(ctx, `SELECT count(*) FROM platform_plans WHERE code IN ('starter-monthly','growth-monthly','scale-monthly','enterprise-monthly')`).Scan(&catalog); err != nil {
+		t.Fatal(err)
+	}
+	if catalog != 0 {
+		t.Fatalf("priced catalog plans must not be seeded: %d", catalog)
+	}
+	var operatorPlans int
+	if err := p.QueryRow(ctx, `SELECT count(*) FROM platform_plans WHERE code = 'operator' AND amount_kobo IS NULL AND max_sites = 1 AND max_routers = 2`).Scan(&operatorPlans); err != nil {
+		t.Fatal(err)
+	}
+	if operatorPlans != 1 {
+		t.Fatalf("operator plan: %d", operatorPlans)
 	}
 	var status, source string
 	if err := p.QueryRow(ctx, `SELECT status, billing_source FROM org_subscriptions WHERE org_id = $1`, orgID).Scan(&status, &source); err != nil {
@@ -170,12 +184,27 @@ func TestPlatformSubscriptionMigration(t *testing.T) {
 		t.Fatal("syntropy_radius can execute apply_webhook")
 	}
 
-	down, err := os.ReadFile("000061_platform_subscription.down.sql")
+	// Later migrations reference platform_plans. Roll them back in order
+	// before 000061's down, which drops the billing tables.
+	var downs []string
+	all, err := FS.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Exec(ctx, string(down)); err != nil {
-		t.Fatal(err)
+	for _, f := range all {
+		if strings.HasSuffix(f.Name(), ".down.sql") && f.Name() >= "000061_" {
+			downs = append(downs, f.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(downs)))
+	for _, file := range downs {
+		down, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Exec(ctx, string(down)); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
 	}
 	var left int
 	if err := p.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('platform_plans','org_subscriptions','platform_invoices','platform_webhook_events')`).Scan(&left); err != nil {

@@ -32,8 +32,20 @@ func TestIsLabHost(t *testing.T) {
 	if !isLabHost("http://localhost") || !isLabHost("http://127.0.0.1:8080") {
 		t.Fatal("lab hosts")
 	}
+	if !isLabHost("http://app.localhost") || !isLabHost("http://admin.localhost") {
+		t.Fatal(".localhost is a loopback name (RFC 6761)")
+	}
 	if isLabHost("https://syntropy.com.ng") || isLabHost("https://app.example.com") {
 		t.Fatal("public hosts must not be lab")
+	}
+}
+
+func TestProductionLockedLocalhostSubdomains(t *testing.T) {
+	if ProductionLocked("development", "http://app.localhost", "http://app.localhost") {
+		t.Fatal("app.localhost must not be production-locked")
+	}
+	if MockForbidden(true, "development", "http://app.localhost", "http://app.localhost") {
+		t.Fatal("paystack mock must be allowed on app.localhost")
 	}
 }
 
@@ -198,6 +210,21 @@ func TestAllowSignupDefaultFollowsProductionLock(t *testing.T) {
 	}
 }
 
+func TestApplyWorkerDatabaseURL(t *testing.T) {
+	base := Config{DatabaseURL: "postgres://syntropy_app:pw@127.0.0.1:5433/syntropy"}
+	kept := ApplyWorkerDatabaseURL(base, "  ")
+	if kept.DatabaseURL != base.DatabaseURL {
+		t.Fatalf("empty worker URL changed the API URL: %s", kept.DatabaseURL)
+	}
+	worker := ApplyWorkerDatabaseURL(base, " postgres://syntropy_worker:pw@127.0.0.1:5433/syntropy ")
+	if worker.DatabaseURL != "postgres://syntropy_worker:pw@127.0.0.1:5433/syntropy" {
+		t.Fatalf("worker URL: %s", worker.DatabaseURL)
+	}
+	if base.DatabaseURL != "postgres://syntropy_app:pw@127.0.0.1:5433/syntropy" {
+		t.Fatal("apply mutated the API config")
+	}
+}
+
 func TestRejectWorkerDatabaseURL(t *testing.T) {
 	if err := RejectWorkerDatabaseURL("postgres://syntropy_app:pw@127.0.0.1:5433/syntropy_test?sslmode=disable"); err != nil {
 		t.Fatal(err)
@@ -213,5 +240,29 @@ func TestRejectWorkerDatabaseURL(t *testing.T) {
 		if err := RejectWorkerDatabaseURL(dsn); err == nil {
 			t.Fatal("expected syntropy_worker to be refused")
 		}
+	}
+}
+
+func TestAdminOriginsParsedAndHTTPSInProduction(t *testing.T) {
+	t.Setenv("SYNTROPY_JWT_ACCESS_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("SYNTROPY_JWT_REFRESH_SECRET", "abcdef0123456789abcdef0123456789")
+	t.Setenv("SYNTROPY_KMS_MASTER_KEY_B64", "5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ=")
+	t.Setenv("SYNTROPY_DATABASE_URL", "postgres://x@localhost/x")
+	t.Setenv("SYNTROPY_ADMIN_ORIGINS", "http://admin.localhost:3000/, https://admin.example.test")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.AdminOrigins) != 2 || cfg.AdminOrigins[0] != "http://admin.localhost:3000" {
+		t.Fatalf("origins %v", cfg.AdminOrigins)
+	}
+	cfg.Env = "production"
+	cfg.RadiusSecret = "a-real-looking-radius-secret-9f2c1"
+	if err := ApplyProductionPolicy(&cfg); err == nil {
+		t.Fatal("http admin origin accepted in production")
+	}
+	t.Setenv("SYNTROPY_ADMIN_ORIGINS", "https://admin.example.test/path")
+	if _, err := Load(); err == nil {
+		t.Fatal("origin with a path accepted")
 	}
 }

@@ -4,9 +4,11 @@ import Link from "next/link";
 import {
   Bell,
   Building2,
+  CircleDollarSign,
   CreditCard,
   Palette,
   Timer,
+  UserRound,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -14,7 +16,9 @@ import { cn } from "@/lib/utils";
 
 export type SettingsTabId =
   | "general"
+  | "billing"
   | "team"
+  | "account"
   | "payments"
   | "grace"
   | "portal"
@@ -36,11 +40,25 @@ export const SETTINGS_TABS: SettingsTabItem[] = [
     icon: Building2,
   },
   {
+    id: "billing",
+    label: "Billing",
+    category: "Organization",
+    description: "Syntropy plan, invoices, and renewal",
+    icon: CircleDollarSign,
+  },
+  {
     id: "team",
     label: "Team & access",
     category: "Organization",
     description: "Members and permissions",
     icon: Users,
+  },
+  {
+    id: "account",
+    label: "Your account",
+    category: "Organization",
+    description: "Name, email, password, and sessions",
+    icon: UserRound,
   },
   {
     id: "payments",

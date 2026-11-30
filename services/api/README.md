@@ -22,7 +22,12 @@ make build-api
 | GET | `/healthz` | public |
 | GET | `/readyz` | public |
 | POST | `/v1/onboarding/organizations` | public **only when `SYNTROPY_ALLOW_SIGNUP=1`** — otherwise unmounted, 404 (ADR 0013) |
-| GET | `/v1/onboarding/signup-state` | public (single boolean) |
+| GET | `/v1/onboarding/signup-state` | public (`allow_signup`, `registration_enabled`) |
+| GET | `/v1/public/registrations/config` | public **only when `SYNTROPY_ALLOW_REGISTRATION=1`** — signed form token, options, Turnstile site key |
+| POST | `/v1/public/registrations` | same gate; always `202` with a generic message (no account enumeration); 16 KB body, rate limited |
+| POST | `/v1/public/registrations/verify` | same gate; confirms the emailed link (hashed, 24 h, single use) |
+| GET | `/v1/platform/registrations[/counts\|/{id}]` | platform admin (superadmin + support) |
+| POST | `/v1/platform/registrations/{id}/approve\|reject` | platform superadmin; audited |
 | POST | `/v1/auth/login` | public |
 | POST | `/v1/auth/refresh` | public |
 | POST | `/v1/auth/logout` | Bearer |

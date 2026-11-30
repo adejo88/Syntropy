@@ -72,13 +72,15 @@ export function useAdminSession() {
     };
   }, [token]);
 
-  const isValidToken = Boolean(token) && !isTokenExpired(token);
+  // A platform (plat) token never belongs in tenant-site storage. The API no
+  // longer mints one for this host; drop any left from the old design.
+  const isPlatformToken = Boolean(token) && Boolean(getTokenClaims(token ?? "")?.plat);
+  useEffect(() => {
+    if (isPlatformToken) setAdminToken("");
+  }, [isPlatformToken]);
 
-  // Platform authority rides in the access token itself, so the sidebar can
-  // gate platform surfaces client-side; the API still enforces the claim.
-  const isPlatformAdmin =
-    isValidToken && Boolean(getTokenClaims(token ?? "")?.plat);
+  const isValidToken = Boolean(token) && !isTokenExpired(token) && !isPlatformToken;
 
-  return { token, login, logout, isAuthed: isValidToken, isPlatformAdmin };
+  return { token: isPlatformToken ? "" : token, login, logout, isAuthed: isValidToken };
 }
 

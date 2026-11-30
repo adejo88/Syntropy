@@ -56,7 +56,7 @@ func syncAppPermissions(databaseURL string) error {
 				FOR t IN SELECT tablename FROM pg_tables WHERE schemaname='public'
                   AND tablename NOT LIKE 'finance\_%' ESCAPE '\'
                   AND tablename NOT LIKE 'audit\_%' ESCAPE '\'
-                  AND tablename NOT IN ('payments','wallet_ledger','customer_wallet_txns','webhook_events')
+                  AND tablename NOT IN ('payments','wallet_ledger','customer_wallet_txns','webhook_events','platform_plans')
                 LOOP
                   EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.%I TO syntropy_app',t.tablename);
                 END LOOP;

@@ -94,7 +94,7 @@ func TestPlatformRefreshCookie(t *testing.T) {
 		t.Fatal("syntropy.com.ng login with X-Syntropy-Client minted plat")
 	}
 
-	adminLogin := postLogin(t, router, email, auth.AdminOrigin)
+	adminLogin := postLogin(t, router, email, auth.DefaultAdminOrigin)
 	if adminLogin.Code != http.StatusOK {
 		t.Fatalf("admin login status %d", adminLogin.Code)
 	}
@@ -121,7 +121,7 @@ func TestPlatformRefreshCookie(t *testing.T) {
 
 	noHeader := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader("{}"))
 	noHeader.Header.Set("Content-Type", "application/json")
-	noHeader.Header.Set("Origin", auth.AdminOrigin)
+	noHeader.Header.Set("Origin", auth.DefaultAdminOrigin)
 	noHeader.AddCookie(adminCookie)
 	noHeaderRec := httptest.NewRecorder()
 	router.ServeHTTP(noHeaderRec, noHeader)
@@ -157,7 +157,7 @@ func TestPlatformRefreshCookie(t *testing.T) {
 
 	cookieReq := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader("{}"))
 	cookieReq.Header.Set("Content-Type", "application/json")
-	cookieReq.Header.Set("Origin", auth.AdminOrigin)
+	cookieReq.Header.Set("Origin", auth.DefaultAdminOrigin)
 	cookieReq.Header.Set(auth.ClientHeader, "admin")
 	cookieReq.AddCookie(adminCookie)
 	cookieRec := httptest.NewRecorder()
@@ -192,7 +192,7 @@ func TestPlatformRefreshCookie(t *testing.T) {
 
 	again := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader("{}"))
 	again.Header.Set(auth.ClientHeader, "admin")
-	again.Header.Set("Origin", auth.AdminOrigin)
+	again.Header.Set("Origin", auth.DefaultAdminOrigin)
 	again.AddCookie(rotated)
 	againRec := httptest.NewRecorder()
 	router.ServeHTTP(againRec, again)
@@ -326,7 +326,7 @@ func refreshCookie(t *testing.T, res *http.Response) *http.Cookie {
 
 func assertCookieFlags(t *testing.T, raw string) {
 	t.Helper()
-	if !strings.Contains(raw, "HttpOnly") || !strings.Contains(raw, "Secure") || !strings.Contains(raw, "SameSite=None") {
+	if !strings.Contains(raw, "HttpOnly") || !strings.Contains(raw, "Secure") || !strings.Contains(raw, "SameSite=Strict") {
 		t.Fatal("cookie flags")
 	}
 	if strings.Contains(strings.ToLower(raw), "domain=") {

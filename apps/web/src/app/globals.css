@@ -206,6 +206,14 @@ html.dark .portal-theme,
     @apply ring-0 ring-offset-0 outline-none;
   }
 
+  /* Suppress native browser password eye icons to prevent duplicate icons */
+  input::-ms-reveal,
+  input::-ms-clear {
+    display: none;
+    pointer-events: none;
+    visibility: hidden;
+  }
+
   /* ── Strip browser autofill yellow/blue background across all entries ── */
   input:-webkit-autofill,
   input:-webkit-autofill:hover,

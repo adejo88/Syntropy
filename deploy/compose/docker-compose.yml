@@ -27,6 +27,13 @@ x-api-env: &api-env
   SYNTROPY_PUBLIC_APP_BASE: ${SYNTROPY_PUBLIC_APP_BASE:?SYNTROPY_PUBLIC_APP_BASE is required}
   SYNTROPY_PUBLIC_HOST: ${SYNTROPY_PUBLIC_HOST:?SYNTROPY_PUBLIC_HOST is required}
   SYNTROPY_CORS_ORIGINS: ${SYNTROPY_CORS_ORIGINS:?SYNTROPY_CORS_ORIGINS is required}
+  # Platform console origin (plat is minted only for these). Comma-separated scheme://host[:port].
+  SYNTROPY_ADMIN_ORIGINS: ${SYNTROPY_ADMIN_ORIGINS:-https://admin.syntropy.com.ng}
+  # Trust X-Forwarded-For only from these hops (Caddy, the Next /v1 proxy).
+  SYNTROPY_TRUSTED_PROXY_CIDRS: ${SYNTROPY_TRUSTED_PROXY_CIDRS:-172.16.0.0/12,127.0.0.1/32}
+  # Transactional email is on only when BOTH this and RESEND_API_KEY are set.
+  SYNTROPY_EMAIL_FROM: ${SYNTROPY_EMAIL_FROM:-}
+  RESEND_API_KEY: ${RESEND_API_KEY:-}
   SYNTROPY_JWT_ACCESS_SECRET: ${SYNTROPY_JWT_ACCESS_SECRET:?SYNTROPY_JWT_ACCESS_SECRET is required}
   SYNTROPY_JWT_REFRESH_SECRET: ${SYNTROPY_JWT_REFRESH_SECRET:?SYNTROPY_JWT_REFRESH_SECRET is required}
   SYNTROPY_JWT_ACCESS_TTL: ${SYNTROPY_JWT_ACCESS_TTL:-15m}
@@ -264,6 +271,7 @@ services:
       NODE_ENV: production
       NEXT_PUBLIC_SYNTROPY_API_BASE: same-origin
       SYNTROPY_API_PROXY_TARGET: http://api:8080
+      SYNTROPY_ADMIN_HOSTS: ${SYNTROPY_ADMIN_HOSTS:-admin.syntropy.com.ng}
     expose:
       - "3000"
     logging: *default-logging
@@ -277,6 +285,7 @@ services:
       retries: 6
       start_period: 40s
     networks: [syntropy]
+
 
   # Edge control: peers + CoA. Host network so `wg set` manages native WireGuard.
   # MUST bind 0.0.0.0:8090 (not 127.0.0.1) so api/worker can reach via host.docker.internal.

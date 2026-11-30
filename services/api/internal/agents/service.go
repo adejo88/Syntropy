@@ -290,6 +290,11 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 	if idem == "" {
 		idem = uuid.NewString()
 	}
+	if s.platformBilling {
+		if err := platformbilling.Allow(ctx, s.pool, orgID, platformbilling.ActSell); err != nil {
+			return uuid.Nil, nil, err
+		}
+	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

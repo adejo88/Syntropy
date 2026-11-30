@@ -21,7 +21,14 @@ type Config struct {
 	PublicPortalBase          string
 	PublicAppBase             string
 	CORSOrigins               []string
-	LogLevel                  string
+	// AdminOrigins are the exact browser origins of the platform host
+	// (SYNTROPY_ADMIN_ORIGINS, default https://admin.syntropy.com.ng). plat is
+	// minted and the refresh cookie set only for these.
+	AdminOrigins []string
+	// TrustedProxyCIDRs are the reverse proxies (edge, Next.js /v1 proxy) whose
+	// X-Forwarded-For is believed (SYNTROPY_TRUSTED_PROXY_CIDRS). Empty trusts none.
+	TrustedProxyCIDRs string
+	LogLevel          string
 
 	JWTAccessSecret  []byte
 	JWTRefreshSecret []byte
@@ -66,6 +73,20 @@ type Config struct {
 	// Defaults open on a lab host and closed wherever ProductionLocked applies;
 	// SYNTROPY_ALLOW_SIGNUP=1|0 overrides either direction explicitly.
 	AllowSignup bool
+
+	// AllowRegistration mounts the public "Register your company" application
+	// routes (/v1/public/registrations*). An application is reviewed by a
+	// platform superadmin before any org exists, so this is separate from
+	// AllowSignup and defaults off everywhere (SYNTROPY_ALLOW_REGISTRATION=1).
+	AllowRegistration bool
+	// Optional Cloudflare Turnstile on the registration form. Both keys must be
+	// set; the secret never leaves the API.
+	TurnstileSiteKey   string
+	TurnstileSecret    string
+	TurnstileHostnames []string
+	// Links shown next to the registration consent checkbox.
+	PrivacyURL string
+	TermsURL   string
 
 	// Lab seed (optional; both email+password required — empty = no seed)
 	SeedAdminEmail       string
@@ -123,6 +144,19 @@ func Load() (Config, error) {
 			cfg.CORSOrigins = append(cfg.CORSOrigins, o)
 		}
 	}
+
+	for _, o := range strings.Split(getenv("SYNTROPY_ADMIN_ORIGINS", "https://admin.syntropy.com.ng"), ",") {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o == "" {
+			continue
+		}
+		u, err := url.Parse(o)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+			return Config{}, fmt.Errorf("SYNTROPY_ADMIN_ORIGINS: %q must be scheme://host[:port]", o)
+		}
+		cfg.AdminOrigins = append(cfg.AdminOrigins, o)
+	}
+	cfg.TrustedProxyCIDRs = firstNonEmpty(os.Getenv("SYNTROPY_TRUSTED_PROXY_CIDRS"), cfg.CustomerTrustedProxyCIDRs)
 
 	accessTTL, err := time.ParseDuration(getenv("SYNTROPY_JWT_ACCESS_TTL", "15m"))
 	if err != nil {
@@ -215,6 +249,20 @@ func Load() (Config, error) {
 	// deliberately (SYNTROPY_ALLOW_SIGNUP=1) without a code change.
 	cfg.AllowSignup = getenvBool("SYNTROPY_ALLOW_SIGNUP", !ProductionLocked(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase))
 
+	cfg.AllowRegistration = getenvBool("SYNTROPY_ALLOW_REGISTRATION", false)
+	cfg.TurnstileSiteKey = strings.TrimSpace(os.Getenv("TURNSTILE_SITE_KEY"))
+	cfg.TurnstileSecret = strings.TrimSpace(os.Getenv("TURNSTILE_SECRET"))
+	for _, h := range strings.Split(os.Getenv("TURNSTILE_HOSTNAMES"), ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			cfg.TurnstileHostnames = append(cfg.TurnstileHostnames, strings.ToLower(h))
+		}
+	}
+	if (cfg.TurnstileSiteKey == "") != (cfg.TurnstileSecret == "") {
+		return Config{}, fmt.Errorf("TURNSTILE_SITE_KEY and TURNSTILE_SECRET must be set together")
+	}
+	cfg.PrivacyURL = strings.TrimSpace(os.Getenv("SYNTROPY_PRIVACY_URL"))
+	cfg.TermsURL = strings.TrimSpace(os.Getenv("SYNTROPY_TERMS_URL"))
+
 	cfg.PlatformBilling = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_BILLING")) == "1"
 	cfg.PlatformPaystackSecret = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_PAYSTACK_SECRET_KEY"))
 	cfg.PlatformPlanAmountKobo = getenvKobo("SYNTROPY_PLATFORM_PLAN_AMOUNT_KOBO")
@@ -258,6 +306,11 @@ func ApplyProductionPolicy(cfg *Config) error {
 	}
 	if IsPlaceholderSecret(cfg.RadiusSecret) {
 		return fmt.Errorf("SYNTROPY_RADIUS_SECRET looks like a placeholder; generate a real secret")
+	}
+	for _, o := range cfg.AdminOrigins {
+		if !strings.HasPrefix(o, "https://") {
+			return fmt.Errorf("SYNTROPY_ADMIN_ORIGINS must be https in production (got %q)", o)
+		}
 	}
 	return nil
 }
@@ -388,6 +441,11 @@ func isLabHost(raw string) bool {
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" {
 		return true
 	}
+	// RFC 6761: names under .localhost are loopback, so a two-host local
+	// stack (app.localhost, admin.localhost) must not trip production lock.
+	if strings.HasSuffix(host, ".localhost") {
+		return true
+	}
 	// RFC1918 loopback-style benches count as lab too: a private LAN address
 	// is not a public production edge (bench 2026-10-04: the Mac's cable IP
 	// 192.168.88.50 must not trip the production lockdown).
@@ -404,6 +462,18 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// ApplyWorkerDatabaseURL points a worker process at SYNTROPY_WORKER_DATABASE_URL
+// when that value is set. The API must not call this. OpenShip injects one
+// project env into every service and does not expand ${VAR}, so this URL is a
+// separate full connection string. An empty value keeps SYNTROPY_DATABASE_URL,
+// which local compose overrides on the worker service only.
+func ApplyWorkerDatabaseURL(cfg Config, workerURL string) Config {
+	if u := strings.TrimSpace(workerURL); u != "" {
+		cfg.DatabaseURL = u
+	}
+	return cfg
 }
 
 // RejectWorkerDatabaseURL refuses an API process whose database user is the

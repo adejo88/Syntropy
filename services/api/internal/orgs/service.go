@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -36,19 +36,12 @@ type Organization struct {
 	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
-// Member is an org membership row.
-type Member struct {
-	ID     uuid.UUID `json:"id"`
-	UserID uuid.UUID `json:"user_id"`
-	Email  string    `json:"email"`
-	Role   auth.Role `json:"role"`
-	Status string    `json:"status"`
-}
-
 // Service implements org + membership operations.
 type Service struct {
-	pool *pgxpool.Pool
-	kms  kms.Provider
+	pool         *pgxpool.Pool
+	kms          kms.Provider
+	appBase      string
+	emailEnabled bool
 }
 
 // NewService constructs an orgs Service.
@@ -84,6 +77,7 @@ type CreateOrgRequest struct {
 	OwnerEmail    string
 	OwnerPassword string
 	OwnerName     string
+	PlanCode      string
 }
 
 // Create creates org + owner user + membership; generates encrypted org RADIUS secret.
@@ -117,6 +111,11 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 		return Organization{}, err
 	}
 	defer tx.Rollback(ctx)
+
+	// Set syntropy.org_id in the transaction session so RLS allows inserting this org and its child rows
+	if _, err := tx.Exec(ctx, `SELECT set_config('syntropy.org_id', $1, true)`, orgID.String()); err != nil {
+		return Organization{}, err
+	}
 
 	var existing uuid.UUID
 	err = tx.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, req.OwnerEmail).Scan(&existing)
@@ -176,6 +175,39 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 		VALUES ($1, $2, 'user', 'org.create', 'organization', $1, '{}'::jsonb)
 	`, org.ID, userID)
 
+	// SaaS subscription: assign selected monthly plan or default to lowest active plan on 14-day free trial.
+	var subPlanID *uuid.UUID
+	reqPlan := strings.TrimSpace(req.PlanCode)
+	if reqPlan != "" {
+		_ = tx.QueryRow(ctx, `
+			SELECT id FROM platform_plans
+			WHERE code = $1 AND active AND interval = 'monthly' AND amount_kobo IS NOT NULL
+			LIMIT 1
+		`, reqPlan).Scan(&subPlanID)
+	}
+	if subPlanID == nil {
+		_ = tx.QueryRow(ctx, `
+			SELECT id FROM platform_plans
+			WHERE active AND interval = 'monthly' AND amount_kobo IS NOT NULL
+			ORDER BY amount_kobo ASC
+			LIMIT 1
+		`).Scan(&subPlanID)
+	}
+
+	if subPlanID != nil {
+		_, _ = tx.Exec(ctx, `
+			INSERT INTO org_subscriptions (org_id, plan_id, status, billing_source, trial_ends_at)
+			VALUES ($1, $2, 'trialing', 'paystack', now() + interval '14 days')
+			ON CONFLICT (org_id) DO NOTHING
+		`, org.ID, *subPlanID)
+	} else {
+		_, _ = tx.Exec(ctx, `
+			INSERT INTO org_subscriptions (org_id, status, billing_source)
+			VALUES ($1, 'active', 'operator')
+			ON CONFLICT (org_id) DO NOTHING
+		`, org.ID)
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return Organization{}, err
 	}
@@ -234,89 +266,6 @@ func (s *Service) Patch(ctx context.Context, orgID, actor uuid.UUID, role auth.R
 		VALUES ($1, $2, 'user', 'org.update', 'organization', $1)
 	`, orgID, actor)
 	return org, nil
-}
-
-// ListMembers lists org members.
-func (s *Service) ListMembers(ctx context.Context, orgID uuid.UUID) ([]Member, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT m.id, m.user_id, u.email, m.role, m.status
-		FROM org_members m
-		JOIN users u ON u.id = m.user_id
-		WHERE m.org_id = $1
-		ORDER BY m.created_at
-	`, orgID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Member
-	for rows.Next() {
-		var m Member
-		if err := rows.Scan(&m.ID, &m.UserID, &m.Email, &m.Role, &m.Status); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-// InviteMember adds a member (lab-friendly: optional password creates user).
-func (s *Service) InviteMember(ctx context.Context, orgID, actor uuid.UUID, role auth.Role, email string, memberRole auth.Role, password string) (Member, error) {
-	if !auth.CanManageMembers(role) {
-		return Member{}, ErrForbidden
-	}
-	if email == "" {
-		return Member{}, ErrInvalidInput
-	}
-	if _, ok := auth.ParseInviteRole(string(memberRole)); !ok {
-		return Member{}, fmt.Errorf("%w: role must be admin, cashier, or viewer", ErrInvalidInput)
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Member{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	var userID uuid.UUID
-	err = tx.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, email).Scan(&userID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if password == "" || len(password) < 10 {
-			return Member{}, fmt.Errorf("%w: password required for new user (min 10)", ErrInvalidInput)
-		}
-		hash, herr := auth.HashPassword(password)
-		if herr != nil {
-			return Member{}, herr
-		}
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id
-		`, email, hash).Scan(&userID); err != nil {
-			return Member{}, err
-		}
-	} else if err != nil {
-		return Member{}, err
-	}
-
-	var m Member
-	err = tx.QueryRow(ctx, `
-		INSERT INTO org_members (org_id, user_id, role, status, joined_at)
-		VALUES ($1, $2, $3, 'active', NOW())
-		RETURNING id, user_id, role, status
-	`, orgID, userID, memberRole).Scan(&m.ID, &m.UserID, &m.Role, &m.Status)
-	if err != nil {
-		if isUniqueViolation(err) {
-			return Member{}, ErrConflict
-		}
-		return Member{}, err
-	}
-	m.Email = email
-	_, _ = tx.Exec(ctx, `
-		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
-		VALUES ($1, $2, 'user', 'member.invite', 'org_member', $3, jsonb_build_object('email', $4::text))
-	`, orgID, actor, m.ID, email)
-	if err := tx.Commit(ctx); err != nil {
-		return Member{}, err
-	}
-	return m, nil
 }
 
 func nullIfEmpty(s string) *string {

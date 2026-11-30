@@ -1,0 +1,16 @@
+DROP FUNCTION IF EXISTS platform_list_admins();
+DROP FUNCTION IF EXISTS platform_list_audit(uuid, uuid, text, timestamptz, timestamptz, int, int);
+DROP FUNCTION IF EXISTS platform_search_users(text, int);
+DROP FUNCTION IF EXISTS platform_org_usage(uuid);
+DROP FUNCTION IF EXISTS platform_get_router(uuid);
+DROP FUNCTION IF EXISTS platform_list_routers(uuid, text, int, int);
+DROP FUNCTION IF EXISTS platform_stats();
+DROP FUNCTION IF EXISTS syntropy_platform_clear_limits(uuid, uuid);
+DROP FUNCTION IF EXISTS syntropy_platform_set_limits(uuid, uuid, int, int, text, timestamptz);
+DROP TABLE IF EXISTS org_limit_overrides;
+DROP FUNCTION IF EXISTS syntropy_platform_set_role(uuid, uuid, text);
+DROP FUNCTION IF EXISTS syntropy_platform_live_role(uuid);
+DROP TRIGGER IF EXISTS users_platform_role_sync ON users;
+DROP FUNCTION IF EXISTS syntropy_platform_role_sync();
+ALTER TABLE users DROP COLUMN IF EXISTS last_login_at;
+ALTER TABLE users DROP COLUMN IF EXISTS platform_role;

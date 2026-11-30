@@ -125,7 +125,7 @@ func TestPlatformBilling(t *testing.T) {
 	if code, body := do(srv, ownerTok, http.MethodPost, "/v1/platform/billing/checkout", []byte(`{"org_id":"`+orgB.String()+`"}`)); code != http.StatusOK {
 		t.Fatalf("second checkout %d %s", code, body)
 	}
-	if mustCount(t, ctx, pool, `SELECT count(*) FROM platform_plans`) != 1 {
+	if mustCount(t, ctx, pool, `SELECT count(*) FROM platform_plans WHERE code = 'syntropy-monthly'`) != 1 {
 		t.Fatal("checkout created a second plan")
 	}
 	adminTok := ownerToken(t, tokens, admin, orgA, auth.RoleAdmin)

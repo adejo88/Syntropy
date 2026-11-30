@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/salanium/syntropy/services/api/internal/platformhealth"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -46,11 +48,13 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/internal/platformadmin"
 	"github.com/salanium/syntropy/services/api/internal/platformbilling"
+	"github.com/salanium/syntropy/services/api/internal/platformmail"
 	"github.com/salanium/syntropy/services/api/internal/portal"
 	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiusops"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
+	"github.com/salanium/syntropy/services/api/internal/registration"
 	"github.com/salanium/syntropy/services/api/internal/reports"
 	"github.com/salanium/syntropy/services/api/internal/restore"
 	"github.com/salanium/syntropy/services/api/internal/seed"
@@ -132,10 +136,21 @@ func main() {
 		slog.Info("seed admin skipped (no SYNTROPY_SEED_ADMIN_EMAIL/PASSWORD)")
 	}
 
+	// Platform host origins: plat and the refresh cookie are issued only here.
+	auth.SetAdminOrigins(cfg.AdminOrigins)
+	trustedProxies, err := middleware.ParseTrustedProxies(cfg.TrustedProxyCIDRs)
+	if err != nil {
+		slog.Error("SYNTROPY_TRUSTED_PROXY_CIDRS", "error", err)
+		os.Exit(1)
+	}
+
 	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL).
 		WithIssuerAudience(cfg.JWTIssuer, cfg.JWTAudience)
-	authSvc := auth.NewService(pool, tokenSvc)
-	orgSvc := orgs.NewService(pool, kmsProvider)
+	authSvc := auth.NewService(pool, tokenSvc).WithMFA(kmsProvider)
+	orgSvc := orgs.NewService(pool, kmsProvider).WithInvites(orgs.InviteConfig{
+		AppBase:      cfg.PublicAppBase,
+		EmailEnabled: platformmail.Enabled(os.Getenv),
+	})
 
 	onboardSvc := onboard.NewService(pool, kmsProvider, orgSvc, authSvc, onboard.EdgeConfig{
 		PublicHost:      cfg.PublicHost,
@@ -149,25 +164,32 @@ func main() {
 		HubAgentToken:   cfg.HubAgentToken,
 		RequireComplete: cfg.ProvisionStrict, // only fail signup if platform edge env incomplete
 	})
-	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup)
+	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup).WithRegistration(cfg.AllowRegistration)
 
-	// Platform admin seed (SYNTROPY_PLATFORM_ADMIN_EMAIL): provisions the
-	// account through the full onboarding pipeline (org + owner + network
-	// profile + provision job) with a discard password, and logs a one-time
-	// setup URL. No-op when the env is unset or the account is already set up.
-	// Runs after onboardSvc is built because it provisions through it.
-	if err := platformadmin.Seed(ctx, pool, onboardSvc, platformadmin.SeedConfig{
-		Email:         cfg.PlatformAdminEmail,
-		OrgName:       cfg.PlatformAdminOrgName,
-		DisplayName:   cfg.PlatformAdminDisplayName,
-		PublicAppBase: cfg.PublicAppBase,
-	}); err != nil {
-		slog.Error("platform admin seed", "error", err)
-		os.Exit(1)
+	// Platform admin seed (SYNTROPY_PLATFORM_ADMIN_EMAIL), FR-58: promotes an
+	// existing account and logs a one-time /platform/setup?t= link on the admin host. It never
+	// creates an org or user; an unknown email is logged as an error and the
+	// api keeps serving (no crash loop on a fresh deploy).
+	if _, err := platformadmin.Seed(ctx, pool, platformadmin.SeedConfig{Email: cfg.PlatformAdminEmail}); err != nil {
+		if errors.Is(err, platformadmin.ErrSeedUnknownEmail) {
+			slog.Error("platform admin seed refused", "error", err)
+		} else {
+			slog.Error("platform admin seed", "error", err)
+			os.Exit(1)
+		}
 	}
 	activationSvc := activation.NewService(pool, actHasher, onboardSvc)
 	activationH := activation.NewHandler(activationSvc)
-	platformAdminH := platformadmin.NewHandler(pool, tokenSvc)
+	// Console org creation goes through the same onboarding pipeline as
+	// self-serve, without an activation code. Mail is sent by the worker; the
+	// api only needs to know whether mail is configured (never the key value).
+	// FR-52: the api reports its own heartbeat; the console reads rows only.
+	go platformhealth.Loop(ctx, "api", func(c context.Context) error { return platformhealth.ReportAPI(c, pool) })
+	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithKMS(kmsProvider).WithLifecycle(platformadmin.Lifecycle{
+		Provisioner:  onboardSvc,
+		AppBase:      cfg.PublicAppBase,
+		EmailEnabled: platformmail.Enabled(os.Getenv),
+	})
 	credSvc := credentials.NewService(pool, kmsProvider, cfg.PublicAPIBase)
 	hubClient := fleet.NewHubClient(cfg.HubAgentBaseURL, cfg.HubAgentToken)
 	fleetSvc := fleet.NewService(pool, kmsProvider, hubClient, cfg.RadiusHost, cfg.WGHubEndpoint, cfg.WGHubPublicKey, cfg.PublicPortalBase, cfg.PublicAPIBase).
@@ -190,6 +212,12 @@ func main() {
 		pkgSvc = pkgSvc.WithPlatformBilling(true)
 	}
 	psClient := paystack.NewClient(cfg.PaystackMock)
+	billingH := platformbilling.NewOwnerHandler(platformbilling.NewOwner(pool, psClient, platformbilling.OwnerConfig{
+		Open:        cfg.PlatformBilling,
+		Secret:      cfg.PlatformPaystackSecret,
+		AppBase:     cfg.PublicAppBase,
+		PastDueDays: cfg.PlatformPastDueDays,
+	}))
 	// Multi-gateway registry (BYOK Paystack / Monnify / OPay)
 	gwReg := gateway.Registry{
 		gateway.Paystack: paystack.NewAdapter(psClient),
@@ -252,7 +280,8 @@ func main() {
 
 	r := chi.NewRouter()
 	r.Use(chimw.Recoverer)
-	r.Use(chimw.RealIP)
+	// Spoof-proof client address: X-Forwarded-For only from trusted proxies.
+	r.Use(middleware.ClientIP(trustedProxies))
 	r.Use(accountH.Optional)
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Source)
@@ -433,9 +462,9 @@ func main() {
 			httpx.WriteJSON(w, http.StatusOK, out)
 		})
 		// Specific webhook paths before the generic {provider} matcher.
-		// Platform billing stays unmounted unless SYNTROPY_PLATFORM_BILLING=1.
+		// The owner checkout webhook stays unmounted unless SYNTROPY_PLATFORM_BILLING=1.
 		if cfg.PlatformBilling {
-			platformbilling.MountPublic(r, platformBillH)
+			r.Post("/webhooks/platform/paystack", billingH.Webhook)
 		}
 		r.Post("/webhooks/paystack/{pathToken}", whH.Paystack)
 		r.Post("/webhooks/telegram/{pathToken}", whH.Telegram)
@@ -479,7 +508,30 @@ func main() {
 		// mounts only when SYNTROPY_ALLOW_SIGNUP allows it; closed means
 		// unmounted, so a locked deployment answers 404 rather than advertising
 		// a refusing endpoint.
+		// Public "Register your company" applications. Unmounted (404) unless
+		// SYNTROPY_ALLOW_REGISTRATION=1. An application never creates an org:
+		// a platform superadmin approves it from the console.
+		if cfg.AllowRegistration {
+			regOpts := registration.Options{PrivacyURL: cfg.PrivacyURL, TermsURL: cfg.TermsURL}
+			if cfg.TurnstileSecret != "" {
+				hosts := cfg.TurnstileHostnames
+				if len(hosts) == 0 {
+					if u, err := url.Parse(cfg.PublicAppBase); err == nil && u.Hostname() != "" {
+						hosts = []string{strings.ToLower(u.Hostname())}
+					}
+				}
+				regOpts.TurnstileSiteKey = cfg.TurnstileSiteKey
+				regOpts.Human = &registration.Turnstile{Secret: cfg.TurnstileSecret, Hostnames: hosts, Action: "register"}
+			}
+			emailOn := platformmail.Enabled(os.Getenv)
+			regH := registration.NewHandler(registration.NewService(pool, cfg.PublicAppBase, emailOn), emailOn, cfg.JWTAccessSecret, regOpts)
+			r.Get("/public/registrations/config", regH.Config)
+			r.Post("/public/registrations", regH.Submit)
+			r.Post("/public/registrations/verify", regH.Verify)
+			slog.Info("company registration open", "email_verification", emailOn, "turnstile", regOpts.Human != nil)
+		}
 		r.Get("/onboarding/signup-state", onboardH.SignupState)
+		r.Get("/onboarding/plans", onboardH.ListPlans)
 		if onboardH.SignupEnabled() {
 			r.Post("/onboarding/organizations", onboardH.CreateOrganization)
 		}
@@ -502,11 +554,16 @@ func main() {
 			r.Use(middleware.RequireTyp("member"))
 			// Tenant routes reject plat. Platform routes are a separate group.
 			r.Use(middleware.ForbidPlat())
+			// FR-54: a locked user's access token stops working at once.
+			r.Use(middleware.RequireActiveUser(middleware.DBActiveUserLookup(pool)))
 
 			r.Get("/auth/memberships", orgH.ListMemberships)
 			r.Post("/auth/switch-org", orgH.SwitchOrg)
 
 			r.Get("/orgs/me", orgH.GetMe)
+			r.Get("/orgs/me/billing", billingH.Get)
+			r.Post("/orgs/me/billing/checkout", billingH.Checkout)
+			r.Post("/orgs/me/billing/cancel", billingH.Cancel)
 			r.Post("/me/devices", pushH.Register)
 			r.Delete("/me/devices/{id}", pushH.Delete)
 			r.Patch("/orgs/me", orgH.PatchMe)
@@ -514,6 +571,20 @@ func main() {
 			r.Get("/orgs/me/network-profile", onboardH.GetNetworkProfile)
 			r.Get("/orgs/me/members", orgH.ListMembers)
 			r.Post("/orgs/me/members", orgH.InviteMember)
+			r.Patch("/orgs/me/members/{memberId}", orgH.UpdateMember)
+			r.Delete("/orgs/me/members/{memberId}", orgH.RemoveMember)
+			r.Post("/orgs/me/members/{memberId}/resend", orgH.ResendInvite)
+			r.Post("/orgs/me/transfer-ownership", orgH.TransferOwnership)
+			r.Get("/me", authH.GetMe)
+			r.Patch("/me", authH.PatchMe)
+			r.Post("/me/password", authH.ChangePassword)
+			r.Get("/me/sessions", authH.ListSessions)
+			r.Delete("/me/sessions/{sessionId}", authH.RevokeSession)
+			r.Post("/me/sessions/revoke-others", authH.RevokeOtherSessions)
+			r.Get("/me/mfa", authH.MFAStatus)
+			r.Post("/me/mfa/enroll", authH.MFAEnroll)
+			r.Post("/me/mfa/confirm", authH.MFAConfirm)
+			r.Post("/me/mfa/disable", authH.MFADisable)
 			r.Get("/orgs/me/audit-logs", auditH.List)
 
 			r.Put("/orgs/me/paystack", credH.PutPaystack)
@@ -631,23 +702,16 @@ func main() {
 			r.Use(middleware.Authenticate(tokenSvc))
 			r.Use(middleware.RequireTyp("member"))
 			r.Use(middleware.RequirePlatformAdmin())
-			r.Post("/activation/codes", activationH.Mint)
+			// A revoked or disabled admin loses access now, not at token expiry.
+			r.Use(middleware.RequireLivePlatformRole(middleware.DBPlatformRoleLookup(pool)))
 			r.Get("/activation/codes", activationH.List)
-			r.Post("/activation/codes/{codeId}/void", activationH.Void)
+			r.With(middleware.RequirePlatformRole(platformAdminH.RoleDenied, middleware.PlatformRoleSuperadmin)).
+				Post("/activation/codes", activationH.Mint)
+			r.With(middleware.RequirePlatformRole(platformAdminH.RoleDenied, middleware.PlatformRoleSuperadmin)).
+				Post("/activation/codes/{codeId}/void", activationH.Void)
 
-			r.Get("/platform/orgs", platformAdminH.ListOrgs)
-			r.Get("/platform/orgs/{orgId}", platformAdminH.GetOrg)
-			r.Get("/platform/orgs/{orgId}/subscription", platformAdminH.GetSubscription)
-			r.Get("/platform/plans", platformAdminH.ListPlans)
-			r.Post("/platform/orgs/{orgId}/suspend", platformAdminH.Suspend)
-			r.Post("/platform/orgs/{orgId}/restore", platformAdminH.Restore)
-			r.Post("/platform/orgs/{orgId}/delete", platformAdminH.Delete)
-			r.Post("/platform/orgs/{orgId}/support-session", platformAdminH.StartSupport)
-			r.Post("/platform/orgs/{orgId}/support-session/end", platformAdminH.EndSupport)
-			r.Post("/platform/orgs/{orgId}/export", platformAdminH.Export)
-			r.Get("/platform/orgs/{orgId}/exports/{exportId}", platformAdminH.DownloadExport)
-			r.Post("/platform/admins", platformAdminH.GrantAdmin)
-			r.Post("/platform/admins/{userId}/revoke", platformAdminH.RevokeAdmin)
+			// Console routes; writes need the superadmin role.
+			platformAdminH.Mount(r)
 		})
 	})
 
@@ -686,7 +750,7 @@ func main() {
 // A wildcard header list is illegal with AllowCredentials.
 func apiCORS(origins []string) cors.Options {
 	return cors.Options{
-		AllowedOrigins: ensureAdminOrigin(origins),
+		AllowedOrigins: origins,
 		AllowedMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders: []string{
 			"Authorization",
@@ -704,17 +768,6 @@ func apiCORS(origins []string) cors.Options {
 		AllowCredentials: true,
 		MaxAge:           300,
 	}
-}
-
-func ensureAdminOrigin(origins []string) []string {
-	for _, o := range origins {
-		if o == auth.AdminOrigin {
-			return origins
-		}
-	}
-	out := make([]string, 0, len(origins)+1)
-	out = append(out, origins...)
-	return append(out, auth.AdminOrigin)
 }
 
 func firstNonEmpty(vals ...string) string {

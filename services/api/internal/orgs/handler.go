@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
 	"github.com/salanium/syntropy/services/api/internal/auth"
@@ -147,15 +150,25 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
 		return
 	}
-	items, err := h.svc.ListMembers(r.Context(), c.OrgID)
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	list, err := h.svc.ListMembersPage(r.Context(), c.OrgID, MemberQuery{
+		Q:      q.Get("q"),
+		Role:   q.Get("role"),
+		Status: q.Get("status"),
+		Page:   page,
+		Limit:  limit,
+	})
 	if err != nil {
+		if errors.Is(err, ErrInvalidInput) {
+			httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", err.Error())
+			return
+		}
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list members")
 		return
 	}
-	if items == nil {
-		items = []Member{}
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	httpx.WriteJSON(w, http.StatusOK, list)
 }
 
 // InviteMember handles POST /v1/orgs/me/members.
@@ -181,19 +194,142 @@ func (h *Handler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	}
 	m, err := h.svc.InviteMember(r.Context(), c.OrgID, c.UserID, c.Role, req.Email, role, req.Password)
 	if err != nil {
-		switch {
-		case errors.Is(err, ErrForbidden):
-			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "Insufficient role")
-		case errors.Is(err, ErrConflict):
-			httpx.WriteError(w, http.StatusConflict, "ORG_CONFLICT", "Member already exists")
-		case errors.Is(err, ErrInvalidInput):
-			httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", err.Error())
-		default:
-			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to invite member")
-		}
+		writeMemberErr(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteJSON(w, http.StatusCreated, m)
+}
+
+// UpdateMember handles PATCH /v1/orgs/me/members/{memberId}.
+func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "memberId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "invalid member id")
+		return
+	}
+	var req struct {
+		Role   *string `json:"role"`
+		Status *string `json:"status"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "Invalid JSON body")
+		return
+	}
+	var role *auth.Role
+	if req.Role != nil {
+		parsed, ok := auth.ParseInviteRole(*req.Role)
+		if !ok {
+			httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "role must be admin, cashier, or viewer")
+			return
+		}
+		role = &parsed
+	}
+	m, err := h.svc.UpdateMember(r.Context(), c.OrgID, c.UserID, c.Role, id, role, req.Status)
+	if err != nil {
+		writeMemberErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, m)
+}
+
+// RemoveMember handles DELETE /v1/orgs/me/members/{memberId}.
+func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "memberId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "invalid member id")
+		return
+	}
+	if err := h.svc.RemoveMember(r.Context(), c.OrgID, c.UserID, c.Role, id); err != nil {
+		writeMemberErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ResendInvite handles POST /v1/orgs/me/members/{memberId}/resend.
+func (h *Handler) ResendInvite(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "memberId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "invalid member id")
+		return
+	}
+	m, err := h.svc.ResendInvite(r.Context(), c.OrgID, c.UserID, c.Role, id)
+	if err != nil {
+		writeMemberErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, m)
+}
+
+// TransferOwnership handles POST /v1/orgs/me/transfer-ownership.
+func (h *Handler) TransferOwnership(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	var req struct {
+		UserID      string `json:"user_id"`
+		ConfirmName string `json:"confirm_name"`
+	}
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "Invalid JSON body")
+		return
+	}
+	uid, err := uuid.Parse(strings.TrimSpace(req.UserID))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", "user_id is required")
+		return
+	}
+	if err := h.svc.TransferOwnership(r.Context(), c.OrgID, c.UserID, c.Role, uid, req.ConfirmName); err != nil {
+		writeMemberErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func writeMemberErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrForbidden):
+		httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "You need an owner or admin account to manage the team.")
+	case errors.Is(err, ErrConflict):
+		httpx.WriteError(w, http.StatusConflict, "ORG_CONFLICT", "That person is already a member of this organization.")
+	case errors.Is(err, ErrPasswordNotAllowed):
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_PASSWORD_NOT_ALLOWED", "Invitees set their own password through a one-time link. Do not send a password.")
+	case errors.Is(err, ErrLastOwner):
+		httpx.WriteError(w, http.StatusConflict, "ORG_LAST_OWNER", "This organization must keep at least one owner.")
+	case errors.Is(err, ErrSelfAction):
+		httpx.WriteError(w, http.StatusConflict, "ORG_SELF_ACTION", "You cannot disable your own access.")
+	case errors.Is(err, ErrOwnerTarget):
+		httpx.WriteError(w, http.StatusForbidden, "ORG_OWNER_PROTECTED", "An owner's role can only change through an ownership transfer.")
+	case errors.Is(err, ErrInviteNotPending):
+		httpx.WriteError(w, http.StatusConflict, "ORG_INVITE_NOT_PENDING", "That invitation is no longer pending.")
+	case errors.Is(err, ErrNameMismatch):
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_NAME_MISMATCH", "Type the organization's exact name to confirm the transfer.")
+	case errors.Is(err, ErrNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "ORG_MEMBER_NOT_FOUND", "Member not found")
+	case errors.Is(err, ErrInvalidInput):
+		httpx.WriteError(w, http.StatusBadRequest, "ORG_INVALID_REQUEST", err.Error())
+	default:
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update team membership")
+	}
 }
 
 // ListMemberships handles GET /v1/auth/memberships.
@@ -276,7 +412,7 @@ func (h *Handler) SwitchOrg(w http.ResponseWriter, r *http.Request) {
 	// switch-org always mints plat=false. The cookie follows WantsRefreshCookie.
 	// The JSON refresh token stays.
 	if auth.WantsRefreshCookie(r) {
-		auth.SetRefreshCookie(w, pair.RefreshToken, h.auth.Tokens().RefreshTTL())
+		auth.SetRefreshCookie(w, r, pair.RefreshToken, h.auth.Tokens().RefreshTTL())
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"access_token":  pair.AccessToken,

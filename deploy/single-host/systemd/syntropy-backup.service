@@ -1,0 +1,13 @@
+[Unit]
+Description=Syntropy nightly database backup
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+ExecStart=/opt/syntropy/bin/syntropy-backup
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

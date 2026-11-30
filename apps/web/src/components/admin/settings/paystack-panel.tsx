@@ -5,8 +5,6 @@ import {
   Check,
   Copy,
   CreditCard,
-  Eye,
-  EyeOff,
   ExternalLink,
   KeyRound,
   Loader2,
@@ -24,6 +22,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -57,7 +56,6 @@ export function PaystackPanel({ token }: { token: string }) {
   const [saving, setSaving] = useState(false);
   const [publicKey, setPublicKey] = useState("");
   const [secretKey, setSecretKey] = useState("");
-  const [showSecret, setShowSecret] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [apiError, setApiError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -265,31 +263,14 @@ export function PaystackPanel({ token }: { token: string }) {
             </div>
             <div className="space-y-2">
               <Label htmlFor="ps-sk">Secret key</Label>
-              <div className="relative">
-                <Input
-                  id="ps-sk"
-                  type={showSecret ? "text" : "password"}
-                  autoComplete="off"
-                  placeholder="sk_test_… or sk_live_…"
-                  value={secretKey}
-                  onChange={(e) => setSecretKey(e.target.value)}
-                  className="font-mono text-sm pr-10"
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="absolute right-1 top-1/2 -translate-y-1/2"
-                  onClick={() => setShowSecret((v) => !v)}
-                  aria-label={showSecret ? "Hide secret" : "Show secret"}
-                >
-                  {showSecret ? (
-                    <EyeOff className="size-4" />
-                  ) : (
-                    <Eye className="size-4" />
-                  )}
-                </Button>
-              </div>
+              <PasswordInput
+                id="ps-sk"
+                autoComplete="off"
+                placeholder="sk_test_… or sk_live_…"
+                value={secretKey}
+                onChange={(e) => setSecretKey(e.target.value)}
+                className="font-mono text-sm"
+              />
               {errors.secretKey && (
                 <p className="text-xs text-destructive">{errors.secretKey}</p>
               )}

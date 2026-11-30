@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"github.com/salanium/syntropy/services/api/internal/orgpurge"
+	"github.com/salanium/syntropy/services/api/internal/platformhealth"
+	"github.com/salanium/syntropy/services/api/internal/platformmail"
+	"github.com/salanium/syntropy/services/api/internal/registration"
 	"log/slog"
 	"net/http"
 	"os"
@@ -39,6 +43,7 @@ func main() {
 		slog.Error("config", "error", err)
 		os.Exit(1)
 	}
+	cfg = config.ApplyWorkerDatabaseURL(cfg, os.Getenv("SYNTROPY_WORKER_DATABASE_URL"))
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: config.ParseLogLevel(cfg.LogLevel)}))
 	slog.SetDefault(logger)
 
@@ -106,6 +111,22 @@ func main() {
 		runner = runner.WithPush(push.NewService(pool), fcm)
 	}
 	go serveWorkerHealth(cfg.WorkerHealthAddr)
+
+	// FR-52: worker, outbox, radius and wireguard heartbeats from DB data only.
+	go platformhealth.Loop(ctx, "worker", func(c context.Context) error { return platformhealth.ReportWorker(c, pool) })
+
+	// FR-66: platform email (owner invites, reset links) through Resend.
+	// FR-76: purge orgs deleted more than 30 days ago (hourly).
+	go orgpurge.Loop(ctx, pool, time.Hour)
+	// Company registration retention (000082): unverified 30 d, rejected 90 d,
+	// approved PII scrubbed after 180 d. Runs even with registration closed.
+	go registration.PurgeLoop(ctx, registration.NewService(pool, "", false).Purge, 6*time.Hour)
+	if sender, why := platformmail.FromEnv(os.Getenv); sender != nil {
+		go platformmail.NewRunner(pool, sender).Run(ctx)
+		slog.Info("platform email enabled", "provider", "resend")
+	} else {
+		slog.Info("platform email disabled", "reason", why)
+	}
 
 	// AAA-04 (D4): rewrite pre-keyed voucher digests in the background, so a
 	// backlog never delays the outbox runner. Idempotent, and rows it cannot open
