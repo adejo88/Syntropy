@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/salanium/syntropy/services/api/internal/identity"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
 
@@ -85,76 +84,11 @@ func TestCompleteSetupHandler(t *testing.T) {
 	}
 }
 
-func TestCompleteSetupProviderDown(t *testing.T) {
-	withFreshLimiter(t)
-	h := &Handler{setup: func(context.Context, string, string) error {
-		return identity.ErrProviderUnavailable
-	}}
-	req := httptest.NewRequest(http.MethodPost, "/v1/platform/admin/setup", strings.NewReader(`{"token":"t","password":"long-enough-pass"}`))
-	rec := httptest.NewRecorder()
-	h.CompleteSetup(rec, req)
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "AUTH_PROVIDER_UNAVAILABLE") {
-		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestCompleteSetupServiceGuards(t *testing.T) {
-	if err := CompleteSetup(context.Background(), nil, "", "long-enough-pass", nil); !errors.Is(err, ErrInvalidToken) {
+	if err := CompleteSetup(context.Background(), nil, "", "long-enough-pass"); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("empty token: %v", err)
 	}
-	if err := CompleteSetup(context.Background(), nil, "tok", "short", nil); !errors.Is(err, ErrWeakPassword) {
+	if err := CompleteSetup(context.Background(), nil, "tok", "short"); !errors.Is(err, ErrWeakPassword) {
 		t.Fatalf("weak password: %v", err)
 	}
 }
-
-func TestPlanInputValidation(t *testing.T) {
-	s := &Service{}
-	ctx := context.Background()
-	actor := [16]byte{1}
-
-	// Create with empty code
-	_, err := s.CreatePlan(ctx, actor, CreatePlanInput{
-		Code:       "",
-		AmountKobo: i64(5000),
-		MaxSites:   1,
-		MaxRouters: 2,
-	})
-	if !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("empty code: want ErrInvalidInput, got %v", err)
-	}
-
-	// Create with negative or zero amount
-	_, err = s.CreatePlan(ctx, actor, CreatePlanInput{
-		Code:       "starter",
-		AmountKobo: i64(0),
-		MaxSites:   1,
-		MaxRouters: 2,
-	})
-	if !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("zero amount: want ErrInvalidInput, got %v", err)
-	}
-
-	// Create with zero max sites
-	_, err = s.CreatePlan(ctx, actor, CreatePlanInput{
-		Code:       "starter",
-		AmountKobo: i64(5000),
-		MaxSites:   0,
-		MaxRouters: 2,
-	})
-	if !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("zero sites: want ErrInvalidInput, got %v", err)
-	}
-
-	// Create with zero max routers
-	_, err = s.CreatePlan(ctx, actor, CreatePlanInput{
-		Code:       "starter",
-		AmountKobo: i64(5000),
-		MaxSites:   1,
-		MaxRouters: 0,
-	})
-	if !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("zero routers: want ErrInvalidInput, got %v", err)
-	}
-}
-
-func i64(v int64) *int64 { return &v }

@@ -3,12 +3,9 @@ package agents
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
 
 func TestRedeemCodeKeyIgnoresSeparatorsAndCase(t *testing.T) {
@@ -101,26 +98,12 @@ func TestRedeemIPLimitsAcrossManyCodes(t *testing.T) {
 }
 
 func TestRedeemIPCeilingReadsForwardedFor(t *testing.T) {
-	// Behind Caddy, RemoteAddr is the proxy, so the ClientIP middleware must
-	// resolve the forwarded client or every customer shares one bucket; a
-	// client that is not a trusted proxy cannot pick its own key.
-	trusted, err := middleware.ParseTrustedProxies("10.0.0.0/8")
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyFor := func(remote, xff string) string {
-		var got string
-		h := middleware.ClientIP(trusted)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = redeemIPKey(r) }))
-		r := httptest.NewRequest("POST", "/v1/portal/redeem", nil)
-		r.RemoteAddr = remote
-		r.Header.Set("X-Forwarded-For", xff)
-		h.ServeHTTP(httptest.NewRecorder(), r)
-		return got
-	}
-	if got := keyFor("10.0.0.9:5555", "198.51.100.7, 10.0.0.9"); got != "ip:198.51.100.7" {
-		t.Fatalf("via proxy key = %s", got)
-	}
-	if got := keyFor("203.0.113.50:5555", "198.51.100.7"); got != "ip:203.0.113.50" {
-		t.Fatalf("spoofed key = %s", got)
+	// Behind Caddy, RemoteAddr is the proxy, so the key must come from the
+	// forwarded header or every customer shares one bucket.
+	r := httptest.NewRequest("POST", "/v1/portal/redeem", nil)
+	r.RemoteAddr = "10.0.0.9:5555"
+	r.Header.Set("X-Forwarded-For", "198.51.100.7, 10.0.0.9")
+	if got := redeemIPKey(r); got != "ip:198.51.100.7" {
+		t.Fatalf("ip key = %s", got)
 	}
 }

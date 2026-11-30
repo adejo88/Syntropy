@@ -24,13 +24,6 @@ String clockSpan(int seconds) {
   return '${seconds}s';
 }
 
-/// Concurrent devices one code allows. A missing or zero count is the
-/// single-device default stored on packages.
-String deviceCountLabel(int count) {
-  final n = count < 1 ? 1 : count;
-  return n == 1 ? '1 device' : '$n devices';
-}
-
 /// Customer-facing copy. Core stores WhatsApp and Telegram credentials for the
 /// org's own ops channel, not for handing a code to one customer, so the phone
 /// sends this text through the operator's apps.
@@ -50,7 +43,6 @@ String formatTicketMessage({
   required String planName,
   required IssuedVoucher voucher,
   int durationSec = 0,
-  int sharedUsers = 1,
   String portalUrl = 'https://connect.syntropy.com.ng',
 }) {
   final code = voucher.code;
@@ -62,7 +54,7 @@ String formatTicketMessage({
       'Plan: $plan\n'
       'Price: $price\n'
       'Duration: $dur\n'
-      'Devices: ${deviceCountLabel(sharedUsers)}\n\n'
+      'Devices: 1 Device\n\n'
       'VOUCHER CODE:\n'
       '$code\n\n'
       'Open the Wi-Fi portal and enter this code under "Voucher", or visit:\n'

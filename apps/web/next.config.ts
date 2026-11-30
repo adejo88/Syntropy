@@ -32,7 +32,12 @@ const allowedDevOrigins = (process.env.SYNTROPY_DEV_ALLOWED_ORIGINS ?? "")
 const nextConfig: NextConfig = {
   output: "standalone",
   ...(allowedDevOrigins.length ? { allowedDevOrigins } : {}),
-  // Security headers and CSP for both hosts are set in src/proxy.ts.
+  async headers() {
+    return [{ source: "/p/:path*", headers: [
+      { key: "Referrer-Policy", value: "no-referrer" },
+      { key: "X-Frame-Options", value: "DENY" },
+    ] }];
+  },
   async rewrites() {
     return [
       { source: "/v1/:path*", destination: `${apiTarget}/v1/:path*` },

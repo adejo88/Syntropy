@@ -65,45 +65,38 @@ function SessionStatsContent() {
   }, [slug]);
 
   // Load session stats
-  // State updates only run in promise callbacks, so the polling effect never
-  // sets state synchronously; manual refresh flips `refreshing` itself.
   const loadStats = useCallback(
-    () => {
-      if (!slug) return Promise.resolve();
-      return Promise.resolve()
-        .then(() =>
-          fetchSessionStats(slug, {
-            mac: macParam || undefined,
-            // Look up restore token from query param or localStorage
-            token: tokenParam || readRestoreToken(slug) || undefined,
-            ip: ipParam || undefined,
-            code: codeParam || undefined,
-          }),
-        )
-        .then(
-          (data) => {
-            if (isMounted.current) {
-              setStats(data);
-              setLastUpdated(new Date());
-              setError(null);
-            }
-          },
-          (e: unknown) => {
-            if (isMounted.current) {
-              setError(
-                e instanceof Error
-                  ? e.message
-                  : "Could not load active session stats",
-              );
-            }
-          },
-        )
-        .finally(() => {
-          if (isMounted.current) {
-            setLoading(false);
-            setRefreshing(false);
-          }
+    async (isManualRefresh = false) => {
+      if (!slug) return;
+      if (isManualRefresh) setRefreshing(true);
+      try {
+        // Look up restore token from query param or localStorage
+        const restoreToken = tokenParam || readRestoreToken(slug) || undefined;
+        const data = await fetchSessionStats(slug, {
+          mac: macParam || undefined,
+          token: restoreToken,
+          ip: ipParam || undefined,
+          code: codeParam || undefined,
         });
+        if (isMounted.current) {
+          setStats(data);
+          setLastUpdated(new Date());
+          setError(null);
+        }
+      } catch (e) {
+        if (isMounted.current) {
+          setError(
+            e instanceof Error
+              ? e.message
+              : "Could not load active session stats",
+          );
+        }
+      } finally {
+        if (isMounted.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
     },
     [slug, macParam, tokenParam, ipParam, codeParam],
   );
@@ -124,11 +117,6 @@ function SessionStatsContent() {
       clearInterval(interval);
     };
   }, [slug, loadStats]);
-
-  const manualRefresh = () => {
-    setRefreshing(true);
-    void loadStats();
-  };
 
   // Manual lookup handler for voucher code or restore code
   const handleManualLookup = async (codeOrToken: string) => {
@@ -196,7 +184,7 @@ function SessionStatsContent() {
 
           <button
             type="button"
-            onClick={manualRefresh}
+            onClick={() => void loadStats(true)}
             disabled={refreshing}
             className="inline-flex min-h-10 items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
           >
@@ -233,7 +221,7 @@ function SessionStatsContent() {
             slug={slug}
             accent={accent}
             loading={refreshing}
-            onRefresh={manualRefresh}
+            onRefresh={() => void loadStats(true)}
             lastUpdated={lastUpdated}
             mac={macParam}
             onLookup={handleManualLookup}

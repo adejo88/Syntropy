@@ -18,9 +18,7 @@ export function RevenueBreakdown({
   const [group, setGroup] = useState("day");
   const [report, setReport] = useState<RevenueReport | null>(null);
   const [error, setError] = useState("");
-  // Loading is derived: true until the response for the current inputs lands,
-  // so the effect never has to set it synchronously.
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const dimensions = [
     { id: "day", label: "By Day", icon: Calendar },
@@ -29,11 +27,9 @@ export function RevenueBreakdown({
     { id: "channel", label: "By Sales Channel", icon: ShoppingCart },
   ];
 
-  const fetchKey = JSON.stringify([token, query, group]);
-  const loading = loadedKey !== fetchKey;
-
   useEffect(() => {
     let active = true;
+    setLoading(true);
     financeRequest<RevenueReport>(
       token,
       `/v1/reports/revenue?${query}&group_by=${group}&tz=Africa/Lagos`,
@@ -48,12 +44,12 @@ export function RevenueBreakdown({
         if (active) setError(e.message);
       })
       .finally(() => {
-        if (active) setLoadedKey(fetchKey);
+        if (active) setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [token, fetchKey, query, group]);
+  }, [token, query, group]);
 
   const rows = report?.rows || [];
   const totalAmount = rows.reduce((s, r) => s + Math.max(0, r.amount_kobo), 0);

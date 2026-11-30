@@ -125,7 +125,7 @@ func TestPlatformBilling(t *testing.T) {
 	if code, body := do(srv, ownerTok, http.MethodPost, "/v1/platform/billing/checkout", []byte(`{"org_id":"`+orgB.String()+`"}`)); code != http.StatusOK {
 		t.Fatalf("second checkout %d %s", code, body)
 	}
-	if mustCount(t, ctx, pool, `SELECT count(*) FROM platform_plans WHERE code = 'syntropy-monthly'`) != 1 {
+	if mustCount(t, ctx, pool, `SELECT count(*) FROM platform_plans`) != 1 {
 		t.Fatal("checkout created a second plan")
 	}
 	adminTok := ownerToken(t, tokens, admin, orgA, auth.RoleAdmin)
@@ -354,7 +354,7 @@ func memberRouter(h *platformbilling.Handler, tokens *auth.TokenService) http.Ha
 	r.Route("/v1", func(r chi.Router) {
 		platformbilling.MountPublic(r, h)
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.Authenticate(platformbilling.ClaimParserForTest{Tokens: tokens}))
+			r.Use(middleware.Authenticate(tokens))
 			r.Use(middleware.RequireTyp("member"))
 			platformbilling.MountMember(r, h)
 		})
@@ -403,7 +403,7 @@ func insertOrg(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name strin
 func insertUser(t *testing.T, ctx context.Context, pool *pgxpool.Pool, email string) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
-	exec(t, ctx, pool, `INSERT INTO users (id, email) VALUES ($1, $2)`, id, email)
+	exec(t, ctx, pool, `INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')`, id, email)
 	return id
 }
 

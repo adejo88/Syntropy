@@ -6,6 +6,8 @@ import {
   LogOut,
   Printer,
   Ticket,
+  Eye,
+  EyeOff,
   Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -25,7 +27,6 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Separator } from "@/components/ui/separator";
@@ -83,6 +84,7 @@ export default function AgentConsole() {
 
   const [phone, setPhone] = useState("");
   const [pin, setPin] = useState("");
+  const [showPin, setShowPin] = useState(false);
   const [packageId, setPackageId] = useState("");
   const [qty, setQty] = useState(5);
   const [unitPrice, setUnitPrice] = useState(50000);
@@ -262,16 +264,34 @@ export default function AgentConsole() {
 
           <div className="space-y-2">
             <Label htmlFor="pin">PIN</Label>
-            <PasswordInput
-              id="pin"
-              inputMode="numeric"
-              required
-              minLength={4}
-              value={pin}
-              onChange={(e) => setPin(e.target.value)}
-              placeholder="••••"
-              autoComplete="current-password"
-            />
+            <div className="relative">
+              <Input
+                id="pin"
+                type={showPin ? "text" : "password"}
+                inputMode="numeric"
+                required
+                minLength={4}
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+                className="pr-10"
+                placeholder="••••"
+                autoComplete="current-password"
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="absolute right-0 top-1/2 -translate-y-1/2"
+                onClick={() => setShowPin((v) => !v)}
+                aria-label={showPin ? "Hide PIN" : "Show PIN"}
+              >
+                {showPin ? (
+                  <EyeOff className="size-4" />
+                ) : (
+                  <Eye className="size-4" />
+                )}
+              </Button>
+            </div>
           </div>
 
           {error && (

@@ -1,5 +1,5 @@
 # Syntropy monorepo — Phase 0
-.PHONY: bootstrap up down migrate api web worker hub test test-api test-web test-radius test-pulse lint lint-api lint-web typecheck-web build build-api build-web build-hub build-pulse-apk ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke compose-local-up compose-local-down compose-local-logs compose-local-ps compose-saas-local-up compose-saas-local-down compose-saas-local-ps compose-saas-local-logs
+.PHONY: bootstrap up down migrate api web worker hub test test-api test-web test-radius lint lint-api lint-web typecheck-web build build-api build-web build-hub ci demo demo1 demo3 compose-up compose-down compose-logs compose-ps compose-smoke compose-local-up compose-local-down compose-local-logs compose-local-ps
 
 ROOT := $(abspath .)
 API  := $(ROOT)/services/api
@@ -18,11 +18,6 @@ export SYNTROPY_JWT_ACCESS_SECRET ?= dev-access-secret-change-me-min-32-chars!!
 export SYNTROPY_JWT_REFRESH_SECRET ?= dev-refresh-secret-change-me-min-32-chars!
 export SYNTROPY_JWT_ACCESS_TTL ?= 1h
 export SYNTROPY_JWT_REFRESH_TTL ?= 168h
-export SYNTROPY_IDENTITY_PROVIDER ?= authula
-export SYNTROPY_AUTHULA_DATABASE_URL ?= postgres://syntropy_authula:syntropy_authula_dev_secret@localhost:5433/syntropy_authula?sslmode=disable&options=-csearch_path%3Dauthula
-export SYNTROPY_AUTHULA_ISSUER ?= syntropy-authula
-export SYNTROPY_AUTHULA_AUDIENCE ?= syntropy-authula-api
-export SYNTROPY_AUTHULA_SECRET ?= c3ludHJvcHktZGV2LWF1dGh1bGEtc2VjcmV0LTMyYiE=
 export SYNTROPY_KMS_MASTER_KEY_B64 ?= 5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ=
 export SYNTROPY_KMS_KEY_ID ?= local/dev
 export SYNTROPY_KMS_KEY_VERSION ?= 1
@@ -44,8 +39,6 @@ export SYNTROPY_SEED_ADMIN_NAME ?= Lab Admin
 
 ## bootstrap: install deps, start Postgres, migrate (via API start path), verify builds
 bootstrap: up
-	@echo "==> Pinned Authula source"
-	cd $(API) && sh scripts/prepare-authula.sh internal/identity/authula/v1.51.0-session-and-outage.patch
 	@echo "==> Go modules"
 	cd $(API) && go mod tidy
 	@echo "==> Web deps"
@@ -68,7 +61,6 @@ up:
 	done
 	@docker compose -f deploy/compose/docker-compose.yml exec -T postgres pg_isready -U postgres -d syntropy
 	@docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env run --rm --no-deps postgres-roles
-	@docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env run --rm authula-db
 
 down:
 	docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env down
@@ -172,9 +164,6 @@ build-hub:
 build-web:
 	cd $(WEB) && npm run build
 
-build-pulse-apk:
-	cd $(ROOT)/apps/pulse && flutter build apk --flavor production -t lib/main_production.dart --dart-define-from-file=config/production.json --obfuscate --split-debug-info=build/app/outputs/symbols --split-per-abi
-
 ci: lint-api test-api test-radius typecheck-web lint-web build-api build-hub
 
 ## demo: Phase 0 exit criteria — org create, login, encrypted paystack store
@@ -191,25 +180,3 @@ demo3:
 
 compose-smoke:
 	@./scripts/compose-smoke.sh
-
-
-## Isolated two-host local stack (syntropy-local2). Secrets: ~/.syntropy-audit/local2/.env
-COMPOSE_SAAS_LOCAL_ENV := $(HOME)/.syntropy-audit/local2/.env
-COMPOSE_SAAS_LOCAL := docker compose -p syntropy-local2 -f deploy/compose/docker-compose.saas-local.yml --env-file $(COMPOSE_SAAS_LOCAL_ENV)
-
-compose-saas-local-up:
-	@test -f $(COMPOSE_SAAS_LOCAL_ENV) || (echo "Missing $(COMPOSE_SAAS_LOCAL_ENV) (mode 600). Generate it before starting."; exit 1)
-	$(COMPOSE_SAAS_LOCAL) up -d --build
-	@echo "Tenant  http://app.localhost"
-	@echo "Admin   http://admin.localhost"
-	@echo "Health  http://app.localhost/healthz"
-	@$(COMPOSE_SAAS_LOCAL) ps
-
-compose-saas-local-down:
-	$(COMPOSE_SAAS_LOCAL) down --remove-orphans
-
-compose-saas-local-ps:
-	$(COMPOSE_SAAS_LOCAL) ps
-
-compose-saas-local-logs:
-	$(COMPOSE_SAAS_LOCAL) logs -f --tail=100

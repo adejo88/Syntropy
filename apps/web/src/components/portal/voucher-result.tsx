@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy, MessageCircle, Share2, Ticket } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -21,26 +21,6 @@ function storageKey(codeHint: string) {
   return `syntropy_voucher_${codeHint}`;
 }
 
-const noopSubscribe = () => () => {};
-
-function connectHrefFor(slug: string, search: string): string {
-  const q = new URLSearchParams(search);
-  const carry = CARRY_PARAMS.map((p) =>
-    q.get(p) ? `${p}=${encodeURIComponent(q.get(p)!)}` : null,
-  )
-    .filter(Boolean)
-    .join("&");
-  return `/p/${slug}${carry ? `?${carry}` : ""}`;
-}
-
-function readStored(key: string): string {
-  try {
-    return sessionStorage.getItem(key) || "";
-  } catch {
-    return "";
-  }
-}
-
 export function VoucherResult({
   code,
   hint,
@@ -49,27 +29,37 @@ export function VoucherResult({
   slug,
 }: VoucherResultProps) {
   const [copied, setCopied] = useState(false);
-  // Derived from the URL and sessionStorage (external stores, "" on the
-  // server) rather than copied into state from effects.
-  const connectHref = useSyncExternalStore(
-    noopSubscribe,
-    () => (slug ? connectHrefFor(slug, window.location.search) : ""),
-    () => "",
-  );
-  const storedForHint = useSyncExternalStore(
-    noopSubscribe,
-    () => (hint ? readStored(storageKey(hint)) : ""),
-    () => "",
-  );
-  const kept = code || storedForHint;
+  const [kept, setKept] = useState("");
+  const [connectHref, setConnectHref] = useState("");
 
-  // Remember a freshly issued code for this tab (side effect only).
   useEffect(() => {
-    if (!code) return;
-    try {
-      sessionStorage.setItem(storageKey(hint || code), code);
-    } catch {
-      /* private mode */
+    if (!slug) return;
+    const q = new URLSearchParams(window.location.search);
+    const carry = CARRY_PARAMS.map((p) =>
+      q.get(p) ? `${p}=${encodeURIComponent(q.get(p)!)}` : null,
+    )
+      .filter(Boolean)
+      .join("&");
+    setConnectHref(`/p/${slug}${carry ? `?${carry}` : ""}`);
+  }, [slug]);
+
+  useEffect(() => {
+    if (code) {
+      setKept(code);
+      try {
+        sessionStorage.setItem(storageKey(hint || code), code);
+      } catch {
+        /* private mode */
+      }
+      return;
+    }
+    if (hint) {
+      try {
+        const prev = sessionStorage.getItem(storageKey(hint));
+        if (prev) setKept(prev);
+      } catch {
+        /* ignore */
+      }
     }
   }, [code, hint]);
 

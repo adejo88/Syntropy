@@ -1,17 +1,13 @@
 package middleware
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/auth"
-	"github.com/salanium/syntropy/services/api/internal/identity"
-	"github.com/salanium/syntropy/services/api/internal/identity/local"
 )
 
 func TestForbidPlatLeavesSupportShapedToken(t *testing.T) {
@@ -79,107 +75,6 @@ func TestRequirePlatformAdmin(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no principal: %d, want 401", rec.Code)
 	}
-}
-
-func TestAuthenticateRejectsStaffHS256AndAcceptsAgent(t *testing.T) {
-	secret := []byte("0123456789abcdef0123456789abcdef")
-	tokens := auth.NewTokenService(secret, secret, time.Minute, time.Hour)
-	idp := local.New(auth.NewService(nil, tokens), tokens)
-	userID, orgID := uuid.New(), uuid.New()
-
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, ok := Principal(r.Context())
-		if !ok || c.Typ != "agent" {
-			t.Fatalf("principal %+v ok=%v", c, ok)
-		}
-		w.WriteHeader(http.StatusOK)
-	})
-	raw, _, err := tokens.IssueAccessFull(userID, orgID, auth.RoleOwner, "ops@example.com", "member", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/v1/packages", nil)
-	req.Header.Set("Authorization", "Bearer "+raw)
-	rec := httptest.NewRecorder()
-	Authenticate(idp)(next).ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("staff hs256: %d %s", rec.Code, rec.Body.String())
-	}
-
-	agent, _, err := tokens.IssueAccessTyped(userID, orgID, auth.RoleViewer, "agent@example.com", "agent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	agentReq := httptest.NewRequest(http.MethodGet, "/v1/packages", nil)
-	agentReq.Header.Set("Authorization", "Bearer "+agent)
-	agentRec := httptest.NewRecorder()
-	Authenticate(idp)(RequireTyp("member")(next)).ServeHTTP(agentRec, agentReq)
-	if agentRec.Code != http.StatusForbidden {
-		t.Fatalf("agent typ: %d %s", agentRec.Code, agentRec.Body.String())
-	}
-
-	badReq := httptest.NewRequest(http.MethodGet, "/v1/packages", nil)
-	badReq.Header.Set("Authorization", "Bearer not-an-hs256-token")
-	badRec := httptest.NewRecorder()
-	Authenticate(idp)(next).ServeHTTP(badRec, badReq)
-	if badRec.Code != http.StatusUnauthorized || !strings.Contains(badRec.Body.String(), "AUTH_UNAUTHORIZED") {
-		t.Fatalf("bad token: %d %s", badRec.Code, badRec.Body.String())
-	}
-}
-
-func TestAuthenticateProviderDownIsUnavailable(t *testing.T) {
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	down := Authenticate(mwProvider{err: identity.ErrProviderUnavailable})
-	req := httptest.NewRequest(http.MethodGet, "/v1/packages", nil)
-	req.Header.Set("Authorization", "Bearer eddsa-token")
-	rec := httptest.NewRecorder()
-	down(next).ServeHTTP(rec, req)
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "AUTH_PROVIDER_UNAVAILABLE") || !strings.Contains(rec.Body.String(), "authentication provider unavailable") {
-		t.Fatalf("down %d %s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "dial") || strings.Contains(rec.Body.String(), "eddsa-token") {
-		t.Fatalf("body leaked %s", rec.Body.String())
-	}
-
-	bad := Authenticate(mwProvider{err: identity.ErrInvalidCredentials})
-	badReq := httptest.NewRequest(http.MethodGet, "/v1/packages", nil)
-	badReq.Header.Set("Authorization", "Bearer not-a-token")
-	badRec := httptest.NewRecorder()
-	bad(next).ServeHTTP(badRec, badReq)
-	if badRec.Code != http.StatusUnauthorized || !strings.Contains(badRec.Body.String(), "AUTH_UNAUTHORIZED") {
-		t.Fatalf("bad %d %s", badRec.Code, badRec.Body.String())
-	}
-}
-
-type mwProvider struct{ err error }
-
-func (p mwProvider) Login(context.Context, identity.LoginCommand) (identity.Session, error) {
-	return identity.Session{}, p.err
-}
-func (p mwProvider) Refresh(context.Context, identity.RefreshCommand) (identity.Session, error) {
-	return identity.Session{}, p.err
-}
-func (p mwProvider) Logout(context.Context, string) error { return p.err }
-func (p mwProvider) ValidateAccess(context.Context, string) (identity.Principal, error) {
-	return identity.Principal{}, p.err
-}
-func (p mwProvider) SwitchOrganization(context.Context, identity.SwitchCommand) (identity.Session, error) {
-	return identity.Session{}, p.err
-}
-func (p mwProvider) RevokeUser(context.Context, uuid.UUID) error { return p.err }
-func (p mwProvider) RevokeMembership(context.Context, uuid.UUID, uuid.UUID) error {
-	return p.err
-}
-func (p mwProvider) StartStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
-	return identity.StepUp{}, p.err
-}
-func (p mwProvider) VerifyStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
-	return identity.StepUp{}, p.err
-}
-func (p mwProvider) UserIDBySubject(context.Context, string) (uuid.UUID, error) {
-	return uuid.Nil, p.err
 }
 
 func TestPlatformClaimSurvivesTokenRoundTrip(t *testing.T) {

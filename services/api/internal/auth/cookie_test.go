@@ -10,7 +10,7 @@ import (
 
 func TestRefreshCookieFlags(t *testing.T) {
 	rec := httptest.NewRecorder()
-	SetRefreshCookie(rec, httptest.NewRequest(http.MethodPost, "/v1/auth/login", nil), "refresh-value", time.Hour)
+	SetRefreshCookie(rec, "refresh-value", time.Hour)
 	res := rec.Result()
 	raw := setCookieLine(t, res)
 	assertCookieFlags(t, raw)
@@ -18,7 +18,7 @@ func TestRefreshCookieFlags(t *testing.T) {
 	if c.Value == "" {
 		t.Fatal("empty cookie")
 	}
-	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Domain != "" {
+	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteNoneMode || c.Domain != "" {
 		t.Fatal("parsed cookie flags")
 	}
 	if c.Path != RefreshCookiePath {
@@ -39,7 +39,7 @@ func TestWantsRefreshCookieOnlyForPlatform(t *testing.T) {
 		t.Fatal("syntropy.com.ng with X-Syntropy-Client must not set the cookie")
 	}
 	admin := httptest.NewRequest(http.MethodPost, "/v1/auth/login", nil)
-	admin.Header.Set("Origin", DefaultAdminOrigin)
+	admin.Header.Set("Origin", AdminOrigin)
 	if !WantsRefreshCookie(admin) {
 		t.Fatal("admin origin must set the cookie")
 	}
@@ -55,7 +55,7 @@ func TestCookieRefreshWithoutHeaderIs403(t *testing.T) {
 	h := NewHandler(NewService(nil, NewTokenService(secret, secret, time.Minute, time.Hour)))
 	req := httptest.NewRequest(http.MethodPost, "/v1/auth/refresh", strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", DefaultAdminOrigin)
+	req.Header.Set("Origin", AdminOrigin)
 	req.AddCookie(&http.Cookie{Name: RefreshCookieName, Value: "present"})
 	rec := httptest.NewRecorder()
 	h.Refresh(rec, req)
@@ -160,8 +160,8 @@ func assertCookieFlags(t *testing.T, raw string) {
 	if !strings.Contains(raw, "Secure") {
 		t.Fatal("Secure missing")
 	}
-	if !strings.Contains(raw, "SameSite=Strict") {
-		t.Fatal("SameSite=Strict missing")
+	if !strings.Contains(raw, "SameSite=None") {
+		t.Fatal("SameSite=None missing")
 	}
 	if strings.Contains(strings.ToLower(raw), "domain=") {
 		t.Fatal("Domain attribute must be absent")

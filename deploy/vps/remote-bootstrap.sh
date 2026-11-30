@@ -280,7 +280,7 @@ caddy_is_domain_site() {
 
 OPTIONAL_DIR="$ROOT/deploy/compose/caddy-optional"
 mkdir -p "$OPTIONAL_DIR"
-rm -f "$OPTIONAL_DIR/www.caddy" "$OPTIONAL_DIR/ip-http.caddy" "$OPTIONAL_DIR/admin.caddy"
+rm -f "$OPTIONAL_DIR/www.caddy" "$OPTIONAL_DIR/ip-http.caddy"
 
 if caddy_is_domain_site; then
   CANON="${CADDY_CANONICAL_HOST:-$CADDY_SITE}"
@@ -305,18 +305,6 @@ EOF
     cat > "$OPTIONAL_DIR/ip-http.caddy" <<EOF
 http://${IPFB} {
 	import syntropy_proxy
-}
-EOF
-  fi
-  ADMIN_SITE="${CADDY_ADMIN_SITE:-}"
-  if [[ -n "$ADMIN_SITE" ]]; then
-    log "Caddy platform console: https://${ADMIN_SITE} -> web:3000 (same Next.js build; host routing serves /platform)"
-    cat > "$OPTIONAL_DIR/admin.caddy" <<EOF
-${ADMIN_SITE} {
-	header {
-		-Server
-	}
-	reverse_proxy web:3000
 }
 EOF
   fi

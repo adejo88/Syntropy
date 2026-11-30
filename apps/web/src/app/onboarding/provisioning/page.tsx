@@ -31,33 +31,31 @@ function ProvisioningInner() {
   const jobId = params.get("job") || "";
   const completeToken = params.get("c") || "";
   const [job, setJob] = useState<Job | null>(null);
-  const [pollError, setError] = useState<string | null>(null);
-  // A missing job id is derived from the URL, not stored from an effect.
-  const error = jobId ? pollError : "Missing job id. Start from Get started.";
+  const [error, setError] = useState<string | null>(null);
   const [completing, setCompleting] = useState(false);
 
-  // Promise chain so a synchronous failure can't set state inside the effect.
-  const poll = useCallback(() => {
-    if (!jobId) return Promise.resolve();
-    return Promise.resolve()
-      .then(() =>
-        fetch(`${apiBase()}/v1/onboarding/jobs/${jobId}`, {
-          headers: { "X-Onboarding-Token": completeToken },
-        }),
-      )
-      .then(async (res) => {
-        if (!res.ok) {
-          setError("Could not load provision status");
-          return;
-        }
-        const body: Job = await res.json();
-        setJob(body);
-      })
-      .catch(() => setError("Network error while polling provision job"));
+  const poll = useCallback(async () => {
+    if (!jobId) return;
+    try {
+      const res = await fetch(`${apiBase()}/v1/onboarding/jobs/${jobId}`, {
+        headers: { "X-Onboarding-Token": completeToken },
+      });
+      if (!res.ok) {
+        setError("Could not load provision status");
+        return;
+      }
+      const body: Job = await res.json();
+      setJob(body);
+    } catch {
+      setError("Network error while polling provision job");
+    }
   }, [jobId, completeToken]);
 
   useEffect(() => {
-    if (!jobId) return;
+    if (!jobId) {
+      setError("Missing job id. Start from Get started.");
+      return;
+    }
     void poll();
     const id = window.setInterval(() => void poll(), 1500);
     return () => window.clearInterval(id);
@@ -82,15 +80,8 @@ function ProvisioningInner() {
           setCompleting(false);
           return;
         }
-        const access = typeof body.access_token === "string" ? body.access_token.trim() : "";
-        if (!access) {
-          router.replace("/login");
-          return;
-        }
-        setAdminToken(access);
-        if (typeof body.refresh_token === "string" && body.refresh_token) {
-          setRefreshToken(body.refresh_token);
-        }
+        setAdminToken(body.access_token as string);
+        if (body.refresh_token) setRefreshToken(body.refresh_token as string);
         router.replace("/admin");
       } catch {
         setError("Network error completing onboarding");

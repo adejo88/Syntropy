@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/salanium/syntropy/services/api/internal/auth"
-	"github.com/salanium/syntropy/services/api/internal/identity"
 	"github.com/salanium/syntropy/services/api/internal/platform/db"
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 	"github.com/salanium/syntropy/services/api/migrations"
@@ -35,6 +34,10 @@ func TestPlatformRouteGuards(t *testing.T) {
 	orgID := uuid.New()
 	userID := uuid.New()
 
+	support, _, err := tokens.IssueSupportAccess(userID, orgID, "ops@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
 	member, _, err := tokens.IssueAccessFull(userID, orgID, auth.RoleOwner, "ops@example.com", "member", false)
 	if err != nil {
 		t.Fatal(err)
@@ -44,15 +47,18 @@ func TestPlatformRouteGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	status := post(router, "/v1/platform/orgs/"+orgID.String()+"/suspend", member, `{"confirm_name":"x"}`)
+	status := post(router, "/v1/platform/orgs/"+orgID.String()+"/suspend", support, `{"confirm_name":"x"}`)
 	if status != http.StatusForbidden {
-		t.Fatalf("non-plat token suspend: %d, want 403", status)
+		t.Fatalf("support token suspend: %d, want 403", status)
 	}
 	for _, path := range []string{
 		"/v1/platform/orgs",
 		"/v1/platform/orgs/" + orgID.String() + "/subscription",
 		"/v1/platform/plans",
 	} {
+		if code := getRec(router, path, support).Code; code != http.StatusForbidden {
+			t.Fatalf("support token %s: %d, want 403", path, code)
+		}
 		if code := getRec(router, path, member).Code; code != http.StatusForbidden {
 			t.Fatalf("owner token %s: %d, want 403", path, code)
 		}
@@ -99,6 +105,10 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 	)
 	adminEmailAddr := adminEmail
 	_ = adminEmailAddr
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := adminPool.Exec(ctx, q, args...); err != nil {
@@ -107,9 +117,9 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 	}
 	exec(`INSERT INTO organizations(id, name) VALUES ($1,'Platform Home'),($2,'Fixture Org')`, home, fixture)
 	exec(`UPDATE organizations SET radius_secret_ciphertext = '\xdeadbeef' WHERE id = $1`, fixture)
-	exec(`INSERT INTO users(id, email, is_platform_admin) VALUES
-		($1,$2,true),($3,$4,false),($5,$6,false),($7,'nomember@example.test',false)`,
-		adminID, adminEmail, fixtureUser, fixtureMail, otherID, otherMail, noMember)
+	exec(`INSERT INTO users(id, email, password_hash, is_platform_admin) VALUES
+		($1,$2,$3,true),($4,$5,$3,false),($6,$7,$3,false),($8,'nomember@example.test',$3,false)`,
+		adminID, adminEmail, hash, fixtureUser, fixtureMail, otherID, otherMail, noMember)
 	exec(`INSERT INTO org_members(org_id, user_id, role, status, joined_at) VALUES
 		($1,$2,'owner','active',now()),($3,$4,'owner','active',now()),($1,$5,'viewer','active',now())`,
 		home, adminID, fixture, fixtureUser, otherID)
@@ -136,7 +146,7 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 		t.Fatal(err)
 	}
 	authSvc := auth.NewService(app, tokens)
-	if _, err := authSvc.Membership(ctx, fixtureUser, false); err != nil {
+	if _, err := authSvc.Login(ctx, fixtureMail, password, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -228,8 +238,8 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 	if status := orgStatus(t, adminPool, fixture); status != "suspended" {
 		t.Fatalf("status %s", status)
 	}
-	if _, err := authSvc.Membership(ctx, fixtureUser, false); !errors.Is(err, auth.ErrOrgNotActive) {
-		t.Fatalf("membership after suspend: %v", err)
+	if _, err := authSvc.Login(ctx, fixtureMail, password, false); !errors.Is(err, auth.ErrOrgNotActive) {
+		t.Fatalf("login after suspend: %v", err)
 	}
 	var radValue string
 	if err := adminPool.QueryRow(ctx, `SELECT value FROM radcheck WHERE username=$1 AND attribute='Cleartext-Password'`, username).Scan(&radValue); err != nil || radValue != "radius-still-there" {
@@ -254,12 +264,21 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 		t.Fatalf("support: %d %s", rec.Code, rec.Body.String())
 	}
 	var issued struct {
-		GrantID     uuid.UUID `json:"grant_id"`
-		ReadOnly    bool      `json:"read_only"`
-		AccessToken string    `json:"access_token"`
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &issued); err != nil || issued.GrantID == uuid.Nil || !issued.ReadOnly || issued.AccessToken != "" {
-		t.Fatalf("support grant: %v %s", err, rec.Body.String())
+	if err := json.Unmarshal(rec.Body.Bytes(), &issued); err != nil || issued.AccessToken == "" {
+		t.Fatal(err)
+	}
+	supportClaims, err := tokens.ParseAccess(issued.AccessToken)
+	if err != nil || supportClaims.Plat || !supportClaims.Sup || supportClaims.Role != auth.RoleViewer || supportClaims.OrgID != fixture {
+		t.Fatalf("issued support claims: %+v %v", supportClaims, err)
+	}
+	if issued.ExpiresIn < 800 || issued.ExpiresIn > 900 {
+		t.Fatalf("expires_in %d", issued.ExpiresIn)
+	}
+	if post(router, "/v1/platform/orgs/"+fixture.String()+"/suspend", issued.AccessToken, `{"confirm_name":"Fixture Org"}`) != http.StatusForbidden {
+		t.Fatal("support token was allowed to suspend")
 	}
 	if post(router, "/v1/platform/orgs/"+fixture.String()+"/support-session/end", plat, "") != http.StatusOK {
 		t.Fatal("end support")
@@ -302,7 +321,7 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 	if !bytes.Contains(plain, []byte(phone)) || !bytes.Contains(plain, []byte("Fixture Org")) {
 		t.Fatal("export omitted the organization or customer phone")
 	}
-	if bytes.Contains(plain, []byte(nasSecret)) || bytes.Contains(plain, []byte("deadbeef")) || bytes.Contains(plain, []byte(password)) {
+	if bytes.Contains(plain, []byte(nasSecret)) || bytes.Contains(plain, []byte("deadbeef")) || bytes.Contains(plain, []byte(password)) || bytes.Contains(plain, []byte(hash)) {
 		t.Fatal("export contained a secret or password hash")
 	}
 	if getRec(router, "/v1/platform/orgs/"+fixture.String()+"/exports/"+exported.ExportID.String(), plat).Code != http.StatusNotFound {
@@ -317,8 +336,8 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 	if post(router, "/v1/platform/orgs/"+fixture.String()+"/restore", plat, `{"confirm_name":"Fixture Org"}`) != http.StatusOK {
 		t.Fatal("restore")
 	}
-	if _, err := authSvc.Membership(ctx, fixtureUser, false); err != nil {
-		t.Fatalf("membership after restore: %v", err)
+	if _, err := authSvc.Login(ctx, fixtureMail, password, false); err != nil {
+		t.Fatalf("login after restore: %v", err)
 	}
 
 	var usersBefore int
@@ -378,8 +397,8 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 	if status := orgStatus(t, adminPool, fixture); status != "deleted" {
 		t.Fatalf("deleted status %s", status)
 	}
-	if _, err := authSvc.Membership(ctx, fixtureUser, false); !errors.Is(err, auth.ErrOrgNotActive) {
-		t.Fatalf("membership after delete: %v", err)
+	if _, err := authSvc.Login(ctx, fixtureMail, password, false); !errors.Is(err, auth.ErrOrgNotActive) {
+		t.Fatalf("login after delete: %v", err)
 	}
 
 	oldID := uuid.New()
@@ -397,90 +416,26 @@ func TestPlatformOrgDirectorySuspendAndSupport(t *testing.T) {
 func platformRouter(h *Handler, tokens *auth.TokenService) http.Handler {
 	r := chi.NewRouter()
 	r.Route("/v1", func(r chi.Router) {
-		r.Use(middleware.Authenticate(claimParser{tokens: tokens}))
+		r.Use(middleware.Authenticate(tokens))
 		r.Use(middleware.RequireTyp("member"))
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequirePlatformAdmin())
-			lookup := func(context.Context, uuid.UUID) (string, error) { return middleware.PlatformRoleSuperadmin, nil }
-			if h.svc != nil {
-				lookup = middleware.DBPlatformRoleLookup(h.svc.pool)
-			}
-			r.Use(middleware.RequireLivePlatformRole(lookup))
-			h.Mount(r)
+			r.Get("/platform/orgs", h.ListOrgs)
+			r.Get("/platform/orgs/{orgId}", h.GetOrg)
+			r.Get("/platform/orgs/{orgId}/subscription", h.GetSubscription)
+			r.Get("/platform/plans", h.ListPlans)
+			r.Post("/platform/orgs/{orgId}/suspend", h.Suspend)
+			r.Post("/platform/orgs/{orgId}/restore", h.Restore)
+			r.Post("/platform/orgs/{orgId}/delete", h.Delete)
+			r.Post("/platform/orgs/{orgId}/support-session", h.StartSupport)
+			r.Post("/platform/orgs/{orgId}/support-session/end", h.EndSupport)
+			r.Post("/platform/orgs/{orgId}/export", h.Export)
+			r.Get("/platform/orgs/{orgId}/exports/{exportId}", h.DownloadExport)
+			r.Post("/platform/admins", h.GrantAdmin)
+			r.Post("/platform/admins/{userId}/revoke", h.RevokeAdmin)
 		})
 	})
 	return r
-}
-
-// claimParser reads a token the test already signed. It does not mint a session.
-type claimParser struct {
-	tokens *auth.TokenService
-}
-
-func (p claimParser) ValidateAccess(_ context.Context, raw string) (identity.Principal, error) {
-	claims, err := p.tokens.ParseAccess(raw)
-	if err != nil || claims.Typ != "member" {
-		return identity.Principal{}, identity.ErrInvalidCredentials
-	}
-	return identity.Principal{
-		UserID: claims.UserID,
-		OrgID:  claims.OrgID,
-		Role:   string(claims.Role),
-		Email:  claims.Email,
-		Typ:    claims.Typ,
-		Plat:   claims.Plat,
-		Sup:    claims.Sup,
-	}, nil
-}
-
-func (p claimParser) Login(context.Context, identity.LoginCommand) (identity.Session, error) {
-	return identity.Session{}, identity.ErrProviderUnavailable
-}
-func (p claimParser) Refresh(context.Context, identity.RefreshCommand) (identity.Session, error) {
-	return identity.Session{}, identity.ErrProviderUnavailable
-}
-func (p claimParser) Logout(context.Context, string) error { return identity.ErrProviderUnavailable }
-func (p claimParser) SwitchOrganization(context.Context, identity.SwitchCommand) (identity.Session, error) {
-	return identity.Session{}, identity.ErrProviderUnavailable
-}
-func (p claimParser) RevokeUser(context.Context, uuid.UUID) error {
-	return identity.ErrProviderUnavailable
-}
-func (p claimParser) RevokeMembership(context.Context, uuid.UUID, uuid.UUID) error {
-	return identity.ErrProviderUnavailable
-}
-func (p claimParser) StartStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
-	return identity.StepUp{}, identity.ErrProviderUnavailable
-}
-func (p claimParser) VerifyStepUp(context.Context, identity.StepUpCommand) (identity.StepUp, error) {
-	return identity.StepUp{}, identity.ErrProviderUnavailable
-}
-func (p claimParser) UserIDBySubject(context.Context, string) (uuid.UUID, error) {
-	return uuid.Nil, identity.ErrProviderUnavailable
-}
-
-func patchRec(router http.Handler, path, token, body string) *httptest.ResponseRecorder {
-	var reader io.Reader
-	if body != "" {
-		reader = strings.NewReader(body)
-	}
-	req := httptest.NewRequest(http.MethodPatch, path, reader)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	return rec
-}
-
-func deleteRec(router http.Handler, path, token string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodDelete, path, nil)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	return rec
 }
 
 func post(router http.Handler, path, token, body string) int {

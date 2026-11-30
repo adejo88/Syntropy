@@ -40,10 +40,7 @@ func TestAPIMountsBillingOnlyWhenFlagOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(b)
-	pub := strings.Index(text, "billingH.Webhook")
-	if pub < 0 {
-		pub = strings.Index(text, "platformbilling.MountPublic")
-	}
+	pub := strings.Index(text, "platformbilling.MountPublic")
 	mem := strings.Index(text, "platformbilling.MountMember")
 	if pub < 0 || mem < 0 {
 		t.Fatal("platform routes are not mounted")

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Calendar,
   SlidersHorizontal,
@@ -113,21 +113,14 @@ export function ReportDialog({
   const [tempAccount, setTempAccount] = useState(account);
   const [basis, setBasis] = useState<"accrual" | "cash">("accrual");
 
-  // Reset the draft whenever the dialog opens (or its inputs change while
-  // open). Adjusting state during render avoids a cascading effect render.
-  const syncKey = open
-    ? JSON.stringify([period.from, period.to, activePreset, account])
-    : null;
-  const [syncedKey, setSyncedKey] = useState(syncKey);
-  if (syncKey !== syncedKey) {
-    setSyncedKey(syncKey);
+  useEffect(() => {
     if (open) {
       setTempFrom(period.from);
       setTempTo(period.to);
       setTempPreset(activePreset);
       setTempAccount(account);
     }
-  }
+  }, [open, period.from, period.to, activePreset, account]);
 
   const handleSelectPreset = (presetKey: string) => {
     setTempPreset(presetKey);

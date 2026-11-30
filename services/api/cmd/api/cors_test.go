@@ -17,9 +17,7 @@ func TestAPICORSCredentials(t *testing.T) {
 		}
 		seen[origin]++
 	}
-	// The admin host calls the API same-origin through the Next.js /v1 proxy,
-	// so no admin origin is forced into CORS any more.
-	if seen["https://syntropy.com.ng"] != 1 || seen["https://admin.syntropy.com.ng"] != 0 {
+	if seen["https://syntropy.com.ng"] != 1 || seen["https://admin.syntropy.com.ng"] != 1 {
 		t.Fatalf("origins = %v", opt.AllowedOrigins)
 	}
 	for _, h := range opt.AllowedHeaders {
@@ -38,8 +36,8 @@ func TestAPICORSCredentials(t *testing.T) {
 		}
 	}
 
-	again := apiCORS([]string{"https://syntropy.com.ng"})
-	if len(again.AllowedOrigins) != 1 {
-		t.Fatalf("origins changed: %v", again.AllowedOrigins)
+	again := apiCORS([]string{"https://admin.syntropy.com.ng", "https://syntropy.com.ng"})
+	if len(again.AllowedOrigins) != 2 {
+		t.Fatalf("duplicate admin origin: %v", again.AllowedOrigins)
 	}
 }

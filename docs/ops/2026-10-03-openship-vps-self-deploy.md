@@ -76,7 +76,7 @@ If `wg-syntropy` is already up on this host and routers already use its key, sto
 | api | `services/api` | `/app/api`. No public hostname. |
 | worker | `services/api` | `/app/worker`. |
 | web | `apps/web` | `syntropy.com.ng`. Build args `NEXT_PUBLIC_SYNTROPY_API_BASE=same-origin` and `SYNTROPY_API_PROXY_TARGET=http://api:8080`. |
-| web (admin host) | `apps/web` | `admin.syntropy.com.ng` is a second hostname on the same Next.js container (port 3000). Host routing serves `/platform` only. The browser calls the API same-origin through the `/v1` rewrite. |
+| admin | `apps/admin` | `admin.syntropy.com.ng`. nginx on 8080. Build arg `VITE_API_ORIGIN=https://api.syntropy.com.ng`. No host port and no database. |
 | radius | `deploy/radius` | UDP `1812` and `1813`. |
 | hub-agent-image | `services/hub-agent` | Builds the image, then exits. Entrypoint `/bin/true`. |
 | wireguard-ensure | `deploy/openship` | One-shot. Mounts `/var/run/docker.sock` and starts the tunnel. |

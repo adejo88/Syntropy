@@ -1,8 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
-import { useEnterTransition } from "@/lib/use-mounted";
 
 export type TypewriterWord = {
   text: string;
@@ -20,10 +19,14 @@ export function TypewriterEffect({
   className,
   cursorClassName,
 }: TypewriterEffectProps) {
-  const mounted = useEnterTransition();
+  const [mounted, setMounted] = useState(false);
   const [displayedWords, setDisplayedWords] = useState<
     { text: string; className?: string }[]
   >([]);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   // Split words into characters for smooth typing reveal
   const wordsArray = words.map((word) => ({
@@ -82,7 +85,11 @@ export function TypewriterEffectSmooth({
   className,
   cursorClassName,
 }: TypewriterEffectProps) {
-  const mounted = useEnterTransition();
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   return (
     <div

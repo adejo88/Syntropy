@@ -24,9 +24,8 @@ import (
 //     customer's voucher for up to an hour by failing against it on purpose;
 //     NIST accepts that trade, and the first lockouts are 30 seconds.
 //   - Per client: 30 failures per 10 minutes, which is what stops a cheap
-//     dictionary spray. It keys on httpx.ClientIP, which the ClientIP
-//     middleware resolves from X-Forwarded-For only when the hop is in
-//     SYNTROPY_TRUSTED_PROXY_CIDRS, so a direct client cannot pick its key.
+//     dictionary spray. It keys on httpx.ClientIP, so it is evadable by
+//     spoofing X-Forwarded-For if Caddy is bypassed. Best effort by design.
 var (
 	redeemCodeBackoff = ratelimit.NewFailureBackoff(10, 100, 30*time.Second, time.Hour, 20000)
 	redeemIPFailures  = ratelimit.New(30, 10*time.Minute)

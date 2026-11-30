@@ -8,11 +8,29 @@ import (
 	"github.com/google/uuid"
 )
 
-func TestParseAccessRejectsSupportShapedTokens(t *testing.T) {
+func TestSupportTokenShape(t *testing.T) {
 	secret := []byte("0123456789abcdef0123456789abcdef")
 	svc := NewTokenService(secret, secret, time.Hour, 24*time.Hour)
 	userID := uuid.New()
 	orgID := uuid.New()
+	raw, exp, err := svc.IssueSupportAccess(userID, orgID, "ops@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := svc.ParseAccess(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims.Plat || !claims.Sup || claims.Role != RoleViewer || claims.Typ != "member" || claims.OrgID != orgID {
+		t.Fatalf("claims plat=%v sup=%v role=%s typ=%s org=%s", claims.Plat, claims.Sup, claims.Role, claims.Typ, claims.OrgID)
+	}
+	if CanWriteOrg(claims.Role) || CanManageMembers(claims.Role) || CanManageCredentials(claims.Role) {
+		t.Fatal("support viewer must not write")
+	}
+	left := time.Until(exp)
+	if left < 14*time.Minute || left > 16*time.Minute {
+		t.Fatalf("support ttl %s, want 15 minutes", left)
+	}
 
 	plat, _, err := svc.IssueAccessFull(userID, orgID, RoleOwner, "ops@example.com", "member", true)
 	if err != nil {

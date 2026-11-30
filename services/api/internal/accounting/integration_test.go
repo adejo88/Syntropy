@@ -49,17 +49,7 @@ func seed(t *testing.T, p *pgxpool.Pool) fixture {
 		}
 	}
 	exec(`INSERT INTO organizations(id,name) VALUES($1,'Finance integration')`, f.org)
-	// Legacy-migration tests seed before 000085 drops users.password_hash.
-	var legacyPassword bool
-	if err := p.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns
-		WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'password_hash')`).Scan(&legacyPassword); err != nil {
-		t.Fatal(err)
-	}
-	if legacyPassword {
-		exec(`INSERT INTO users(id,email,password_hash) VALUES($1,$2,'test-only')`, f.actor, f.actor.String()+"@finance.invalid")
-	} else {
-		exec(`INSERT INTO users(id,email) VALUES($1,$2)`, f.actor, f.actor.String()+"@finance.invalid")
-	}
+	exec(`INSERT INTO users(id,email,password_hash) VALUES($1,$2,'test-only')`, f.actor, f.actor.String()+"@finance.invalid")
 	exec(`INSERT INTO sites(id,org_id,name) VALUES($1,$2,'Test site')`, site, f.org)
 	exec(`INSERT INTO routers(id,org_id,site_id,name,portal_slug,nas_identifier) VALUES($1,$2,$3,'Test router',$4,$4)`, f.router, f.org, site, "finance-"+f.router.String())
 	exec(`INSERT INTO packages(id,org_id,name,price_kobo,duration_sec,rate_limit) VALUES($1,$2,'Test plan',10000,100,'1M/1M')`, f.pkg, f.org)

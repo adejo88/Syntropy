@@ -36,17 +36,13 @@ export function FinanceJournal({
 }) {
   const [page, setPage] = useState<JournalPage>({ items: [] });
   const [cursor, setCursor] = useState("");
-  // Loading is derived: true until the response for the current inputs lands,
-  // so the effect never has to set it synchronously.
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
-  const fetchKey = JSON.stringify([token, query, account, cursor]);
-  const loading = loadedKey !== fetchKey;
-
   useEffect(() => {
     let active = true;
+    setLoading(true);
     financeRequest<JournalPage>(
       token,
       `/v1/finance/journals?${query}&account=${encodeURIComponent(account)}&cursor=${encodeURIComponent(cursor)}`,
@@ -61,12 +57,12 @@ export function FinanceJournal({
         if (active) setError(e.message);
       })
       .finally(() => {
-        if (active) setLoadedKey(fetchKey);
+        if (active) setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [token, fetchKey, query, account, cursor]);
+  }, [token, query, account, cursor]);
 
   const toggleExpand = (id: string) => {
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -303,6 +299,7 @@ export function FinanceJournal({
           size="sm"
           disabled={!cursor || loading}
           onClick={() => {
+            setLoading(true);
             setCursor("");
           }}
           className="text-xs uppercase tracking-wider font-mono"
@@ -317,6 +314,7 @@ export function FinanceJournal({
             size="sm"
             disabled={loading}
             onClick={() => {
+              setLoading(true);
               setCursor(page.next_cursor || "");
             }}
             className="text-xs uppercase tracking-wider font-mono"

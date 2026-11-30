@@ -109,19 +109,12 @@ fill POSTGRES_APP_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
 fill POSTGRES_MIGRATE_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
 fill POSTGRES_RADIUS_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
 ensure_user POSTGRES_RADIUS_USER "syntropy_radius"
-# Multitenant stack: the worker logs in as its own role (RLS, CoA definer).
-fill POSTGRES_WORKER_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
-ensure_user POSTGRES_WORKER_USER "syntropy_worker"
-fill POSTGRES_AUTHULA_PASSWORD "$(openssl rand -hex 24)" && CHANGED=1
 ensure_user SYNTROPY_IMAGE_TAG "production"
-ensure_user SYNTROPY_AUTHULA_ISSUER "syntropy-authula"
-ensure_user SYNTROPY_AUTHULA_AUDIENCE "syntropy-authula-api"
 fill SYNTROPY_JWT_ACCESS_SECRET "$(openssl rand -base64 48 | tr -d '\n')" && CHANGED=1
 fill SYNTROPY_JWT_REFRESH_SECRET "$(openssl rand -base64 48 | tr -d '\n')" && CHANGED=1
 fill SYNTROPY_HUB_AGENT_TOKEN "$(openssl rand -hex 32)" && CHANGED=1
 fill SYNTROPY_RADIUS_SECRET "$(openssl rand -hex 16)" && CHANGED=1
 fill SYNTROPY_KMS_MASTER_KEY_B64 "$(openssl rand -base64 32 | tr -d '\n')" && CHANGED=1
-fill SYNTROPY_AUTHULA_SECRET "$(openssl rand -base64 32 | tr -d '\n')" && CHANGED=1
 fill PGADMIN_DEFAULT_PASSWORD "$(openssl rand -hex 16)" && CHANGED=1 || true
 
 require_set() {
@@ -137,12 +130,6 @@ require_set POSTGRES_APP_PASSWORD
 require_set POSTGRES_MIGRATE_PASSWORD
 require_set POSTGRES_RADIUS_PASSWORD
 require_set POSTGRES_RADIUS_USER
-require_set POSTGRES_WORKER_PASSWORD
-require_set POSTGRES_WORKER_USER
-require_set POSTGRES_AUTHULA_PASSWORD
-require_set SYNTROPY_AUTHULA_SECRET
-require_set SYNTROPY_AUTHULA_ISSUER
-require_set SYNTROPY_AUTHULA_AUDIENCE
 
 if [[ "$CHANGED" -eq 1 ]]; then
   log "Secrets written to $ENV_FILE (mode 600). Keep a copy off the VPS."

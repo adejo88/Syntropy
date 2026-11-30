@@ -7,12 +7,11 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
 import { apiBase } from "@/lib/api";
-import { setAdminMember, setAdminToken, setRefreshToken } from "@/lib/auth-storage";
+import { setAdminToken, setRefreshToken } from "@/lib/auth-storage";
 import { loginSchema, type LoginValues } from "@/lib/validation/auth";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { PasswordInput } from "@/components/ui/password-input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Form,
@@ -51,13 +50,9 @@ export default function LoginPage() {
             }),
           });
           const body = await res.json().catch(() => ({}));
-          if (res.ok && typeof body.access_token === "string" && body.access_token) {
-            setAdminToken(body.access_token);
-            if (typeof body.refresh_token === "string" && body.refresh_token) {
-              setRefreshToken(body.refresh_token);
-            }
-            const member = body.member as { role?: string; email?: string } | undefined;
-            if (member) setAdminMember({ role: member.role, email: member.email });
+          if (res.ok && body.access_token) {
+            setAdminToken(body.access_token as string);
+            if (body.refresh_token) setRefreshToken(body.refresh_token as string);
             router.push(redirect);
           }
         } catch {
@@ -83,17 +78,8 @@ export default function LoginPage() {
         );
         return;
       }
-      const access = typeof body.access_token === "string" ? body.access_token : "";
-      if (!access) {
-        setApiError("Sign-in did not return a session.");
-        return;
-      }
-      setAdminToken(access);
-      if (typeof body.refresh_token === "string" && body.refresh_token) {
-        setRefreshToken(body.refresh_token);
-      }
-      const member = body.member as { role?: string; email?: string } | undefined;
-      if (member) setAdminMember({ role: member.role, email: member.email });
+      setAdminToken(body.access_token as string);
+      if (body.refresh_token) setRefreshToken(body.refresh_token as string);
       const redirect =
         typeof window !== "undefined"
           ? new URLSearchParams(window.location.search).get("redirect") || "/admin"
@@ -136,7 +122,8 @@ export default function LoginPage() {
               <FormItem>
                 <FormLabel>Password</FormLabel>
                 <FormControl>
-                  <PasswordInput
+                  <Input
+                    type="password"
                     autoComplete="current-password"
                     {...field}
                   />
