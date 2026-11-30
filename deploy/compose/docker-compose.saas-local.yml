@@ -40,6 +40,15 @@ x-api-env: &api-env
   SYNTROPY_HTTP_ADDR: ":8080"
   SYNTROPY_ENV: development
   SYNTROPY_ALLOW_SIGNUP: "0"
+  # Company registration (/register -> review queue at admin /platform/registrations).
+  # Separate from SYNTROPY_ALLOW_SIGNUP, which stays 0. See docs/ops/company-registrations.md.
+  SYNTROPY_ALLOW_REGISTRATION: ${SYNTROPY_ALLOW_REGISTRATION:-0}
+  TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+  TURNSTILE_SECRET: ${TURNSTILE_SECRET:-}
+  TURNSTILE_HOSTNAMES: ${TURNSTILE_HOSTNAMES:-}
+  SYNTROPY_PRIVACY_URL: ${SYNTROPY_PRIVACY_URL:-}
+  SYNTROPY_TERMS_URL: ${SYNTROPY_TERMS_URL:-}
+  SYNTROPY_RESEND_BASE_URL: ${SYNTROPY_RESEND_BASE_URL:-}
   SYNTROPY_PUBLIC_API_BASE: ${SYNTROPY_PUBLIC_API_BASE:?SYNTROPY_PUBLIC_API_BASE is required}
   SYNTROPY_PUBLIC_PORTAL_BASE: ${SYNTROPY_PUBLIC_PORTAL_BASE:?SYNTROPY_PUBLIC_PORTAL_BASE is required}
   SYNTROPY_PUBLIC_APP_BASE: ${SYNTROPY_PUBLIC_APP_BASE:?SYNTROPY_PUBLIC_APP_BASE is required}
@@ -62,11 +71,6 @@ x-api-env: &api-env
   SYNTROPY_DOCS_PUBLIC: "1"
   SYNTROPY_JWT_ISSUER: ${SYNTROPY_JWT_ISSUER:-syntropy}
   SYNTROPY_JWT_AUDIENCE: ${SYNTROPY_JWT_AUDIENCE:-syntropy-api}
-  SYNTROPY_IDENTITY_PROVIDER: authula
-  SYNTROPY_AUTHULA_DATABASE_URL: "postgres://syntropy_authula:${POSTGRES_AUTHULA_PASSWORD:-syntropy_authula_dev_secret}@postgres:5432/syntropy_authula?sslmode=disable&options=-csearch_path%3Dauthula"
-  SYNTROPY_AUTHULA_ISSUER: syntropy-authula
-  SYNTROPY_AUTHULA_AUDIENCE: syntropy-authula-api
-  SYNTROPY_AUTHULA_SECRET: ${SYNTROPY_AUTHULA_SECRET:-c3ludHJvcHktZGV2LWF1dGh1bGEtc2VjcmV0LTMyYiE=}
   SYNTROPY_WORKER_HEALTH_ADDR: 0.0.0.0:8081
   SYNTROPY_RADIUS_HOST: ${SYNTROPY_RADIUS_HOST:?SYNTROPY_RADIUS_HOST is required}
   SYNTROPY_RADIUS_AUTH_PORT: ${SYNTROPY_RADIUS_AUTH_PORT:-1812}
@@ -115,7 +119,6 @@ services:
       POSTGRES_USER: ${POSTGRES_SUPERUSER:?POSTGRES_SUPERUSER is required}
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:-syntropy}
-      POSTGRES_AUTHULA_PASSWORD: ${POSTGRES_AUTHULA_PASSWORD:-syntropy_authula_dev_secret}
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./initdb:/docker-entrypoint-initdb.d:ro
@@ -153,24 +156,6 @@ services:
         condition: service_healthy
     networks: [syntropy]
 
-  authula-db:
-    image: postgres:16-alpine
-    restart: "no"
-    environment:
-      PGHOST: postgres
-      PGUSER: ${POSTGRES_SUPERUSER:?POSTGRES_SUPERUSER is required}
-      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD is required}
-      POSTGRES_USER: ${POSTGRES_SUPERUSER:?POSTGRES_SUPERUSER is required}
-      POSTGRES_DB: ${POSTGRES_DB:-syntropy}
-      POSTGRES_AUTHULA_PASSWORD: ${POSTGRES_AUTHULA_PASSWORD:-syntropy_authula_dev_secret}
-    volumes:
-      - ./initdb/02-authula-db.sh:/authula-db.sh:ro
-    entrypoint: ["/bin/sh", "/authula-db.sh"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks: [syntropy]
-
   api:
     build:
       context: ../../services/api
@@ -187,8 +172,6 @@ services:
       postgres:
         condition: service_healthy
       postgres-roles:
-        condition: service_completed_successfully
-      authula-db:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
@@ -260,6 +243,7 @@ services:
       NEXT_PUBLIC_SYNTROPY_API_BASE: same-origin
       SYNTROPY_API_PROXY_TARGET: http://api:8080
       SYNTROPY_ADMIN_HOSTS: ${SYNTROPY_ADMIN_HOSTS:?SYNTROPY_ADMIN_HOSTS is required}
+      SYNTROPY_PRIVACY_EMAIL: ${SYNTROPY_PRIVACY_EMAIL:-}
     expose:
       - "3000"
     depends_on:

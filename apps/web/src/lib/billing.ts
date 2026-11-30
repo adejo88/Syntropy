@@ -2,7 +2,7 @@ export type BillingPlan = {
   id: string;
   code: string;
   interval: string;
-  amount_kobo: number;
+  amount_kobo: number | null;
   currency: string;
   max_sites: number;
   max_routers: number;
@@ -44,6 +44,8 @@ export function planTitle(code: string): string {
       return "Scale";
     case "enterprise-monthly":
       return "Enterprise";
+    case "operator":
+      return "Operator";
     default: {
       const name = code.replace(/-monthly$/, "").replace(/-/g, " ");
       if (!name) return "Plan";
@@ -201,8 +203,8 @@ export function statusSummary(view: BillingView): { title: string; body: string 
   const sub = view.subscription;
   if (sub.billing_source !== "paystack") {
     return {
-      title: "Billed by Syntropy",
-      body: "This company is not on a card subscription. Choose a plan when you want to pay by card. The network stays as it is until Paystack confirms that payment.",
+      title: "Managed by Syntropy",
+      body: "This company is on a Syntropy-managed plan. Card checkout is not open. Contact Syntropy if you want to change plan. Your current access is unchanged.",
     };
   }
   if (sub.cancel_at_period_end && sub.status !== "suspended") {
@@ -242,4 +244,36 @@ export function statusSummary(view: BillingView): { title: string; body: string 
   }
 }
 
+/** A price is only shown when the plan actually has one. Never invent a figure. */
+export function planPrice(amountKobo: number | null | undefined, currency = "NGN"): string | null {
+  if (amountKobo == null || !Number.isFinite(amountKobo)) return null;
+  if (currency !== "NGN") {
+    return `${(amountKobo / 100).toLocaleString()} ${currency} / month`;
+  }
+  const naira = (amountKobo / 100).toLocaleString("en-NG", {
+    style: "currency",
+    currency: "NGN",
+    maximumFractionDigits: 0,
+  });
+  return `${naira} / month`;
+}
 
+/** Informational note when usage is over listed limits and caps are not billed. */
+export function usageNote(view: BillingView): string | null {
+  const paid = usageWarning(view);
+  if (paid) return paid;
+  const plan = view.subscription.plan;
+  if (!plan) return null;
+  const over =
+    view.usage.sites > plan.max_sites || view.usage.routers > plan.max_routers;
+  if (!over) return null;
+  return "Usage is above this plan's listed limits. Those limits are a guide until plan caps are enforced.";
+}
+
+/** True when the page should offer card checkout. Local and current production stay off. */
+export function showCheckout(view: BillingView): boolean {
+  return (
+    view.billing_open &&
+    view.plans.some((plan) => plan.amount_kobo != null && plan.amount_kobo > 0)
+  );
+}

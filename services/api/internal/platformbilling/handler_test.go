@@ -29,7 +29,7 @@ func TestCheckoutRejectsNonOwner(t *testing.T) {
 	}
 	h := NewOwnerHandler(NewOwner(nil, paystack.NewClient(true), OwnerConfig{Open: true, Secret: "sk_test"}))
 	r := chi.NewRouter()
-	r.Use(middleware.Authenticate(ClaimParserForTest{Tokens: tokens}))
+	r.Use(middleware.Authenticate(tokens))
 	r.Post("/v1/orgs/me/billing/checkout", h.Checkout)
 	r.Post("/v1/orgs/me/billing/cancel", h.Cancel)
 

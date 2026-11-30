@@ -3,8 +3,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import {
-  decodeJwtPayload,
-  getAdminMember,
   getAdminToken,
   setAdminToken,
   isTokenExpired,
@@ -17,16 +15,15 @@ export function getTokenClaims(token: string): {
   role?: string;
   plat?: boolean;
 } | null {
-  const payload = decodeJwtPayload(token);
-  const member = getAdminMember();
-  const role = member?.role || (typeof payload?.role === "string" ? payload.role : undefined);
-  const email = member?.email || (typeof payload?.email === "string" ? payload.email : undefined);
-  return {
-    sub: typeof payload?.sub === "string" ? payload.sub : undefined,
-    email: email || undefined,
-    role: role || undefined,
-    plat: payload?.plat === true,
-  };
+  if (!token) return null;
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(atob(parts[1]));
+    return payload;
+  } catch {
+    return null;
+  }
 }
 
 export function useAdminSession() {

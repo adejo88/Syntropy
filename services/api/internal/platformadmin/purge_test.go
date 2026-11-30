@@ -3,7 +3,6 @@ package platformadmin
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -29,10 +28,15 @@ func TestSoftDeleteUndeleteAndPurge(t *testing.T) {
 	}
 	home, old, recent, live := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	adminID, oldUser, recentUser, shared := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	const pw = "fixture-password-1"
+	hash, err := auth.HashPassword(pw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	exec(`INSERT INTO organizations(id, name) VALUES ($1,'Home'),($2,'Old Org'),($3,'Recent Org'),($4,'Live Org')`, home, old, recent, live)
-	exec(`INSERT INTO users(id, email, is_platform_admin, platform_role) VALUES ($1,'padmin@example.test',true,'superadmin'),
-		($2,'old@example.test',false,NULL),($3,'recent@example.test',false,NULL),($4,'shared@example.test',false,NULL)`,
-		adminID, oldUser, recentUser, shared)
+	exec(`INSERT INTO users(id, email, password_hash, is_platform_admin, platform_role) VALUES ($1,'padmin@example.test',$5,true,'superadmin'),
+		($2,'old@example.test',$5,false,NULL),($3,'recent@example.test',$5,false,NULL),($4,'shared@example.test',$5,false,NULL)`,
+		adminID, oldUser, recentUser, shared, hash)
 	exec(`INSERT INTO org_members(org_id, user_id, role, status, joined_at) VALUES
 		($1,$2,'owner','active',now()),($3,$4,'owner','active',now()),($5,$6,'owner','active',now()),
 		($3,$7,'viewer','active',now()),($8,$7,'owner','active',now())`,
@@ -112,8 +116,8 @@ func TestSoftDeleteUndeleteAndPurge(t *testing.T) {
 		t.Fatalf("undelete wrong name: %d", rec.Code)
 	}
 	authSvc := auth.NewService(app, tokens)
-	if _, err := authSvc.Membership(ctx, recentUser, false); !errors.Is(err, auth.ErrOrgNotActive) {
-		t.Fatalf("membership on deleted org: %v", err)
+	if _, err := authSvc.Login(ctx, "recent@example.test", pw, false); err == nil {
+		t.Fatal("login on deleted org")
 	}
 	if rec := postRec(router, "/v1/platform/orgs/"+recent.String()+"/undelete", plat, `{"confirm_name":"Recent Org"}`); rec.Code != http.StatusOK {
 		t.Fatalf("undelete: %d %s", rec.Code, rec.Body.String())
@@ -121,8 +125,8 @@ func TestSoftDeleteUndeleteAndPurge(t *testing.T) {
 	if s := orgStatus(t, adminPool, recent); s != "active" {
 		t.Fatalf("restored status %s", s)
 	}
-	if _, err := authSvc.Membership(ctx, recentUser, false); err != nil {
-		t.Fatalf("membership after undelete: %v", err)
+	if _, err := authSvc.Login(ctx, "recent@example.test", pw, false); err != nil {
+		t.Fatalf("login after undelete: %v", err)
 	}
 	// The shared member also belongs to Live Org, so it is untouched.
 	if err := adminPool.QueryRow(ctx, `SELECT email FROM users WHERE id=$1`, shared).Scan(&email); err != nil || email != "shared@example.test" {

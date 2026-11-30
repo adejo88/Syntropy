@@ -35,7 +35,7 @@ func (f *fakeProvisioner) CreateOrganization(ctx context.Context, req onboard.Cr
 	if _, err := f.pool.Exec(ctx, `INSERT INTO organizations(id, name) VALUES ($1,$2)`, org, req.OrgName); err != nil {
 		return onboard.CreateResult{}, err
 	}
-	if _, err := f.pool.Exec(ctx, `INSERT INTO users(id, email) VALUES ($1,$2)`, user, req.Email); err != nil {
+	if _, err := f.pool.Exec(ctx, `INSERT INTO users(id, email, password_hash) VALUES ($1,$2,'discard')`, user, req.Email); err != nil {
 		return onboard.CreateResult{}, err
 	}
 	if _, err := f.pool.Exec(ctx, `INSERT INTO org_members(org_id, user_id, role, status, joined_at) VALUES ($1,$2,'owner','active',now())`, org, user); err != nil {
@@ -64,8 +64,8 @@ func TestPlatformTenantLifecycleAndEmail(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO organizations(id, name) VALUES ($1,'Lifecycle Home')`, home)
-	exec(`INSERT INTO users(id, email, is_platform_admin, platform_role) VALUES
-		($1,'life-super@example.test',true,'superadmin'),($2,'life-support@example.test',true,'support')`, superID, supportID)
+	exec(`INSERT INTO users(id, email, password_hash, is_platform_admin, platform_role) VALUES
+		($1,'life-super@example.test','x',true,'superadmin'),($2,'life-support@example.test','x',true,'support')`, superID, supportID)
 	planID := uuid.New()
 	exec(`INSERT INTO platform_plans (id, code, interval, amount_kobo, currency, max_sites, max_routers, active)
 		VALUES ($1,'lifecycle-monthly','monthly',2500000,'NGN',1,2,true)`, planID)
@@ -158,10 +158,10 @@ func TestPlatformTenantLifecycleAndEmail(t *testing.T) {
 	}
 	// The emailed link sets the owner's password once.
 	raw := strings.TrimPrefix(gotLink, "https://app.example.test/set-password?t=")
-	if err := CompleteSetup(ctx, app, raw, "owner-password-1", &recordingPassword{}); err != nil {
+	if err := CompleteSetup(ctx, app, raw, "owner-password-1"); err != nil {
 		t.Fatalf("setup with invite: %v", err)
 	}
-	if err := CompleteSetup(ctx, app, raw, "owner-password-2", &recordingPassword{}); err == nil {
+	if err := CompleteSetup(ctx, app, raw, "owner-password-2"); err == nil {
 		t.Fatal("invite link must be single-use")
 	}
 	rec = getRec(router, "/v1/platform/emails?status=sent", ro)
@@ -202,7 +202,7 @@ func TestPlatformTenantLifecycleAndEmail(t *testing.T) {
 
 	// FR-44 transfer.
 	second := uuid.New()
-	exec(`INSERT INTO users(id, email) VALUES ($1,'beta-admin@example.test')`, second)
+	exec(`INSERT INTO users(id, email, password_hash) VALUES ($1,'beta-admin@example.test','x')`, second)
 	exec(`INSERT INTO org_members(org_id, user_id, role, status, joined_at) VALUES ($1,$2,'admin','active',now())`, beta.OrgID, second)
 	path := "/v1/platform/orgs/" + beta.OrgID.String() + "/owner"
 	if c := postRec(router, path, sup, `{"user_id":"`+second.String()+`","confirm_name":"Beta Net"}`).Code; c != 409 {

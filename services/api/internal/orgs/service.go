@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -37,32 +36,12 @@ type Organization struct {
 	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
-// Member is an org membership row.
-type Member struct {
-	ID     uuid.UUID `json:"id"`
-	UserID uuid.UUID `json:"user_id"`
-	Email  string    `json:"email"`
-	Role   auth.Role `json:"role"`
-	Status string    `json:"status"`
-}
-
 // Service implements org + membership operations.
-type staffPasswords interface {
-	Replace(ctx context.Context, userID uuid.UUID, email, password string) error
-}
-
 type Service struct {
-	pool      *pgxpool.Pool
-	kms       kms.Provider
-	passwords staffPasswords
-}
-
-// WithStaffPassword stores a new owner's password in Authula after the user row commits.
-func (s *Service) WithStaffPassword(p staffPasswords) *Service {
-	if s != nil {
-		s.passwords = p
-	}
-	return s
+	pool         *pgxpool.Pool
+	kms          kms.Provider
+	appBase      string
+	emailEnabled bool
 }
 
 // NewService constructs an orgs Service.
@@ -106,6 +85,10 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 	if req.Name == "" || req.OwnerEmail == "" || len(req.OwnerPassword) < 10 {
 		return Organization{}, ErrInvalidInput
 	}
+	hash, err := auth.HashPassword(req.OwnerPassword)
+	if err != nil {
+		return Organization{}, err
+	}
 
 	// Generate RADIUS secret for dual-store later; store envelope on org now.
 	// Allocate org ID first so AAD can bind ciphertext to this org.
@@ -145,10 +128,10 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 
 	var userID uuid.UUID
 	err = tx.QueryRow(ctx, `
-		INSERT INTO users (email, display_name)
-		VALUES ($1, $2)
+		INSERT INTO users (email, password_hash, display_name)
+		VALUES ($1, $2, $3)
 		RETURNING id
-	`, req.OwnerEmail, nullIfEmpty(req.OwnerName)).Scan(&userID)
+	`, req.OwnerEmail, hash, nullIfEmpty(req.OwnerName)).Scan(&userID)
 	if err != nil {
 		return Organization{}, err
 	}
@@ -228,11 +211,6 @@ func (s *Service) Create(ctx context.Context, req CreateOrgRequest) (Organizatio
 	if err := tx.Commit(ctx); err != nil {
 		return Organization{}, err
 	}
-	if s.passwords != nil {
-		if err := s.passwords.Replace(ctx, userID, req.OwnerEmail, req.OwnerPassword); err != nil {
-			return Organization{}, err
-		}
-	}
 	return org, nil
 }
 
@@ -288,92 +266,6 @@ func (s *Service) Patch(ctx context.Context, orgID, actor uuid.UUID, role auth.R
 		VALUES ($1, $2, 'user', 'org.update', 'organization', $1)
 	`, orgID, actor)
 	return org, nil
-}
-
-// ListMembers lists org members.
-func (s *Service) ListMembers(ctx context.Context, orgID uuid.UUID) ([]Member, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT m.id, m.user_id, u.email, m.role, m.status
-		FROM org_members m
-		JOIN users u ON u.id = m.user_id
-		WHERE m.org_id = $1
-		ORDER BY m.created_at
-	`, orgID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Member
-	for rows.Next() {
-		var m Member
-		if err := rows.Scan(&m.ID, &m.UserID, &m.Email, &m.Role, &m.Status); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-// InviteMember adds a member (lab-friendly: optional password creates user).
-func (s *Service) InviteMember(ctx context.Context, orgID, actor uuid.UUID, role auth.Role, email string, memberRole auth.Role, password string) (Member, error) {
-	if !auth.CanManageMembers(role) {
-		return Member{}, ErrForbidden
-	}
-	if email == "" {
-		return Member{}, ErrInvalidInput
-	}
-	if _, ok := auth.ParseInviteRole(string(memberRole)); !ok {
-		return Member{}, fmt.Errorf("%w: role must be admin, cashier, or viewer", ErrInvalidInput)
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return Member{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	var userID uuid.UUID
-	created := false
-	err = tx.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, email).Scan(&userID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if password == "" || len(password) < 10 {
-			return Member{}, fmt.Errorf("%w: password required for new user (min 10)", ErrInvalidInput)
-		}
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO users (email) VALUES ($1) RETURNING id
-		`, email).Scan(&userID); err != nil {
-			return Member{}, err
-		}
-		created = true
-	} else if err != nil {
-		return Member{}, err
-	}
-
-	var m Member
-	err = tx.QueryRow(ctx, `
-		INSERT INTO org_members (org_id, user_id, role, status, joined_at)
-		VALUES ($1, $2, $3, 'active', NOW())
-		RETURNING id, user_id, role, status
-	`, orgID, userID, memberRole).Scan(&m.ID, &m.UserID, &m.Role, &m.Status)
-	if err != nil {
-		if isUniqueViolation(err) {
-			return Member{}, ErrConflict
-		}
-		return Member{}, err
-	}
-	m.Email = email
-	_, _ = tx.Exec(ctx, `
-		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
-		VALUES ($1, $2, 'user', 'member.invite', 'org_member', $3, jsonb_build_object('email', $4::text))
-	`, orgID, actor, m.ID, email)
-	if err := tx.Commit(ctx); err != nil {
-		return Member{}, err
-	}
-	if created && s.passwords != nil {
-		if err := s.passwords.Replace(ctx, userID, email, password); err != nil {
-			return Member{}, err
-		}
-	}
-	return m, nil
 }
 
 func nullIfEmpty(s string) *string {

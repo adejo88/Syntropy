@@ -84,7 +84,7 @@ func TestTierABootstrapScriptOmitsPlatformSecret(t *testing.T) {
 	sealOrgRadius(t, pool, provider, orgID, plain)
 	siteID := uuid.New()
 	exec(`INSERT INTO sites (id, org_id, name) VALUES ($1, $2, 'Site')`, siteID, orgID)
-	exec(`INSERT INTO users (id, email) VALUES ($1, $2)`, actorID, actorID.String()+"@example.com")
+	exec(`INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')`, actorID, actorID.String()+"@example.com")
 	nasID := testNAS(routerID)
 	exec(`INSERT INTO routers (id, org_id, site_id, name, portal_slug, nas_identifier, wg_allowed_ip, status)
 		VALUES ($1, $2, $3, 'Peer', $4, $5, $6, 'pending')`,

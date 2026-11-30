@@ -451,9 +451,7 @@ func (s *Service) CompleteTokens(ctx context.Context, jobID uuid.UUID, completeT
 	if err != nil {
 		return auth.TokenPair{}, err
 	}
-	_ = email
-	_ = role
-	return auth.TokenPair{}, nil
+	return s.auth.IssueForMember(ctx, *j.OwnerUserID, j.OrgID, role, email)
 }
 
 func newCompleteToken() (raw string, hash []byte, err error) {

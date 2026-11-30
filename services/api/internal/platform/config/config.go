@@ -37,17 +37,6 @@ type Config struct {
 	JWTIssuer        string
 	JWTAudience      string
 
-	// IdentityProvider is authula. Any other value refuses to boot. Authula is
-	// constructed only when the database URL passes the search-path guard.
-	IdentityProvider   string
-	AuthulaDatabaseURL string
-	AuthulaBasePath    string
-	AuthulaIssuer      string
-	AuthulaAudience    string
-	// AuthulaSecret is standard base64 of 32 bytes. It is required when
-	// IdentityProvider is authula. It is never logged.
-	AuthulaSecret string
-
 	KMSMasterKey  []byte
 	KMSKeyID      string
 	KMSKeyVersion int
@@ -84,6 +73,20 @@ type Config struct {
 	// Defaults open on a lab host and closed wherever ProductionLocked applies;
 	// SYNTROPY_ALLOW_SIGNUP=1|0 overrides either direction explicitly.
 	AllowSignup bool
+
+	// AllowRegistration mounts the public "Register your company" application
+	// routes (/v1/public/registrations*). An application is reviewed by a
+	// platform superadmin before any org exists, so this is separate from
+	// AllowSignup and defaults off everywhere (SYNTROPY_ALLOW_REGISTRATION=1).
+	AllowRegistration bool
+	// Optional Cloudflare Turnstile on the registration form. Both keys must be
+	// set; the secret never leaves the API.
+	TurnstileSiteKey   string
+	TurnstileSecret    string
+	TurnstileHostnames []string
+	// Links shown next to the registration consent checkbox.
+	PrivacyURL string
+	TermsURL   string
 
 	// Lab seed (optional; both email+password required — empty = no seed)
 	SeedAdminEmail       string
@@ -167,12 +170,6 @@ func Load() (Config, error) {
 	cfg.JWTRefreshTTL = refreshTTL
 	cfg.JWTIssuer = getenv("SYNTROPY_JWT_ISSUER", "syntropy")
 	cfg.JWTAudience = getenv("SYNTROPY_JWT_AUDIENCE", "syntropy-api")
-	cfg.IdentityProvider = getenv("SYNTROPY_IDENTITY_PROVIDER", "authula")
-	cfg.AuthulaDatabaseURL = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_DATABASE_URL"))
-	cfg.AuthulaBasePath = getenv("SYNTROPY_AUTHULA_BASE_PATH", "/authula")
-	cfg.AuthulaIssuer = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_ISSUER"))
-	cfg.AuthulaAudience = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_AUDIENCE"))
-	cfg.AuthulaSecret = strings.TrimSpace(os.Getenv("SYNTROPY_AUTHULA_SECRET"))
 
 	accessSecret := os.Getenv("SYNTROPY_JWT_ACCESS_SECRET")
 	refreshSecret := os.Getenv("SYNTROPY_JWT_REFRESH_SECRET")
@@ -252,6 +249,20 @@ func Load() (Config, error) {
 	// deliberately (SYNTROPY_ALLOW_SIGNUP=1) without a code change.
 	cfg.AllowSignup = getenvBool("SYNTROPY_ALLOW_SIGNUP", !ProductionLocked(cfg.Env, cfg.PublicAPIBase, cfg.PublicPortalBase))
 
+	cfg.AllowRegistration = getenvBool("SYNTROPY_ALLOW_REGISTRATION", false)
+	cfg.TurnstileSiteKey = strings.TrimSpace(os.Getenv("TURNSTILE_SITE_KEY"))
+	cfg.TurnstileSecret = strings.TrimSpace(os.Getenv("TURNSTILE_SECRET"))
+	for _, h := range strings.Split(os.Getenv("TURNSTILE_HOSTNAMES"), ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			cfg.TurnstileHostnames = append(cfg.TurnstileHostnames, strings.ToLower(h))
+		}
+	}
+	if (cfg.TurnstileSiteKey == "") != (cfg.TurnstileSecret == "") {
+		return Config{}, fmt.Errorf("TURNSTILE_SITE_KEY and TURNSTILE_SECRET must be set together")
+	}
+	cfg.PrivacyURL = strings.TrimSpace(os.Getenv("SYNTROPY_PRIVACY_URL"))
+	cfg.TermsURL = strings.TrimSpace(os.Getenv("SYNTROPY_TERMS_URL"))
+
 	cfg.PlatformBilling = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_BILLING")) == "1"
 	cfg.PlatformPaystackSecret = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_PAYSTACK_SECRET_KEY"))
 	cfg.PlatformPlanAmountKobo = getenvKobo("SYNTROPY_PLATFORM_PLAN_AMOUNT_KOBO")
@@ -295,9 +306,6 @@ func ApplyProductionPolicy(cfg *Config) error {
 	}
 	if IsPlaceholderSecret(cfg.RadiusSecret) {
 		return fmt.Errorf("SYNTROPY_RADIUS_SECRET looks like a placeholder; generate a real secret")
-	}
-	if IsPlaceholderSecret(cfg.AuthulaSecret) {
-		return fmt.Errorf("SYNTROPY_AUTHULA_SECRET looks like a placeholder; generate a distinct 32-byte secret")
 	}
 	for _, o := range cfg.AdminOrigins {
 		if !strings.HasPrefix(o, "https://") {
@@ -379,7 +387,6 @@ func ProductionLocked(env, publicAPI, publicPortal string) bool {
 const (
 	committedKMSZero    = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 	committedKMSCompose = "5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ="
-	committedAuthulaDev = "c3ludHJvcHktZGV2LWF1dGh1bGEtc2VjcmV0LTMyYiE="
 	defaultLabHubToken  = "lab-hub-token-change-me"
 )
 
@@ -389,7 +396,7 @@ func IsPlaceholderSecret(v string) bool {
 	if s == "" {
 		return false
 	}
-	if s == strings.ToLower(committedKMSZero) || s == strings.ToLower(committedKMSCompose) || s == strings.ToLower(committedAuthulaDev) {
+	if s == strings.ToLower(committedKMSZero) || s == strings.ToLower(committedKMSCompose) {
 		return true
 	}
 	if s == defaultLabHubToken || strings.Contains(s, "lab-hub-token") {

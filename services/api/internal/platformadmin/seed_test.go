@@ -33,7 +33,7 @@ func TestSeedFR58(t *testing.T) {
 	}
 
 	id := uuid.New()
-	if _, err := adminPool.Exec(ctx, `INSERT INTO users(id, email, setup_token_hash) VALUES ($1,'first@example.test','pending')`, id); err != nil {
+	if _, err := adminPool.Exec(ctx, `INSERT INTO users(id, email, password_hash, setup_token_hash) VALUES ($1,'first@example.test','x','pending')`, id); err != nil {
 		t.Fatal(err)
 	}
 	url, err := Seed(ctx, adminPool, SeedConfig{Email: "First@Example.test"})
@@ -51,7 +51,7 @@ func TestSeedFR58(t *testing.T) {
 	}
 	// The token works once in the console setup flow.
 	raw := strings.TrimPrefix(url, "https://admin.syntropy.com.ng/platform/setup?t=")
-	if err := CompleteSetup(ctx, adminPool, raw, "a-long-enough-password", &recordingPassword{}); err != nil {
+	if err := CompleteSetup(ctx, adminPool, raw, "a-long-enough-password"); err != nil {
 		t.Fatalf("complete setup: %v", err)
 	}
 	// Set up and promoted: nothing more to do, no new link.
@@ -70,9 +70,9 @@ func TestOrgMembersList(t *testing.T) {
 	adminID, owner, member := uuid.New(), uuid.New(), uuid.New()
 	for _, q := range []string{
 		`INSERT INTO organizations(id, name) VALUES ('` + home.String() + `','Home'),('` + org.String() + `','Members Org')`,
-		`INSERT INTO users(id, email, is_platform_admin, platform_role) VALUES
-			('` + adminID.String() + `','pa@example.test',true,'support'),
-			('` + owner.String() + `','owner@example.test',false,NULL),('` + member.String() + `','member@example.test',false,NULL)`,
+		`INSERT INTO users(id, email, password_hash, is_platform_admin, platform_role) VALUES
+			('` + adminID.String() + `','pa@example.test','x',true,'support'),
+			('` + owner.String() + `','owner@example.test','x',false,NULL),('` + member.String() + `','member@example.test','x',false,NULL)`,
 		`INSERT INTO org_members(org_id, user_id, role, status, joined_at) VALUES
 			('` + home.String() + `','` + adminID.String() + `','owner','active',now()),
 			('` + org.String() + `','` + owner.String() + `','owner','active',now()),

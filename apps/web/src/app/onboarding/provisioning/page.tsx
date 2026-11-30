@@ -82,15 +82,8 @@ function ProvisioningInner() {
           setCompleting(false);
           return;
         }
-        const access = typeof body.access_token === "string" ? body.access_token.trim() : "";
-        if (!access) {
-          router.replace("/login");
-          return;
-        }
-        setAdminToken(access);
-        if (typeof body.refresh_token === "string" && body.refresh_token) {
-          setRefreshToken(body.refresh_token);
-        }
+        setAdminToken(body.access_token as string);
+        if (body.refresh_token) setRefreshToken(body.refresh_token as string);
         router.replace("/admin");
       } catch {
         setError("Network error completing onboarding");

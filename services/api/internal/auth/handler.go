@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/salanium/syntropy/services/api/internal/auditlog"
-	"github.com/salanium/syntropy/services/api/internal/identity"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
@@ -30,19 +28,11 @@ func accountKey(email string) string {
 // Handler serves /v1/auth/* routes.
 type Handler struct {
 	svc *Service
-	idp identity.Provider
 }
 
 // NewHandler constructs an auth Handler.
 func NewHandler(svc *Service) *Handler {
 	return &Handler{svc: svc}
-}
-
-// WithIdentity routes login, refresh, and logout through Authula.
-// A nil provider refuses those calls.
-func (h *Handler) WithIdentity(p identity.Provider) *Handler {
-	h.idp = p
-	return h
 }
 
 type loginRequest struct {
@@ -92,7 +82,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	// plat only when this login comes from the platform origin.
 	allowPlat := AdminOriginRequest(r)
-	pair, err := h.login(r.Context(), req.Email, req.Password, req.TOTPCode, allowPlat)
+	pair, err := h.svc.LoginCode(r.Context(), req.Email, req.Password, req.TOTPCode, allowPlat)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrMFARequired), errors.Is(err, ErrMFAInvalid):
@@ -108,14 +98,6 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 				Metadata: map[string]any{"email": req.Email},
 			})
 			httpx.WriteError(w, http.StatusUnauthorized, code, "Authenticator code required")
-		case errors.Is(err, identity.ErrProviderUnavailable):
-			h.svc.RecordAudit(r.Context(), auditlog.Event{
-				Action:   "auth.login",
-				Outcome:  auditlog.OutcomeFailure,
-				Reason:   "AUTH_PROVIDER_UNAVAILABLE",
-				Metadata: map[string]any{"email": req.Email},
-			})
-			httpx.WriteError(w, http.StatusServiceUnavailable, "AUTH_PROVIDER_UNAVAILABLE", "authentication provider unavailable")
 		case errors.Is(err, ErrInvalidCredentials), errors.Is(err, ErrUserDisabled), errors.Is(err, ErrMemberInactive), errors.Is(err, ErrOrgNotActive):
 			// Failed logins are written outside any transaction and before
 			// the response, so the evidence survives even though nothing
@@ -198,18 +180,8 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		raw = c.Value
 	}
 	allowPlat := !fromBody && AdminOriginRequest(r)
-	pair, err := h.refresh(r.Context(), raw, allowPlat)
+	pair, err := h.svc.Refresh(r.Context(), raw, allowPlat)
 	if err != nil {
-		if errors.Is(err, identity.ErrProviderUnavailable) {
-			h.svc.RecordAudit(r.Context(), auditlog.Event{
-				Action:   "auth.refresh",
-				Outcome:  auditlog.OutcomeFailure,
-				Reason:   "AUTH_PROVIDER_UNAVAILABLE",
-				Metadata: map[string]any{},
-			})
-			httpx.WriteError(w, http.StatusServiceUnavailable, "AUTH_PROVIDER_UNAVAILABLE", "authentication provider unavailable")
-			return
-		}
 		if errors.Is(err, ErrInvalidRefresh) || errors.Is(err, ErrOrgNotActive) {
 			// A rejected refresh token is replay or theft evidence; never
 			// log the token itself, only the rejection. A non-active org
@@ -252,7 +224,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.logout(r.Context(), raw); err != nil {
+	if err := h.svc.Logout(r.Context(), raw); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Logout failed")
 		return
 	}
@@ -315,80 +287,4 @@ func bearerClaims(r *http.Request, tokens *TokenService) (*Claims, bool) {
 		return nil, false
 	}
 	return claims, true
-}
-
-func (h *Handler) login(ctx context.Context, email, password, totpCode string, allowPlat bool) (TokenPair, error) {
-	if h.idp == nil {
-		return TokenPair{}, identity.ErrProviderUnavailable
-	}
-	sess, err := h.idp.Login(ctx, identity.LoginCommand{
-		Email:     email,
-		Password:  password,
-		TOTPCode:  totpCode,
-		AllowPlat: allowPlat,
-	})
-	if err != nil {
-		return TokenPair{}, authFromIdentity(err)
-	}
-	return pairFromSession(sess), nil
-}
-
-func (h *Handler) refresh(ctx context.Context, refreshToken string, allowPlat bool) (TokenPair, error) {
-	if h.idp == nil {
-		return TokenPair{}, identity.ErrProviderUnavailable
-	}
-	sess, err := h.idp.Refresh(ctx, identity.RefreshCommand{
-		RefreshToken: refreshToken,
-		AllowPlat:    allowPlat,
-	})
-	if err != nil {
-		return TokenPair{}, authFromIdentity(err)
-	}
-	return pairFromSession(sess), nil
-}
-
-func (h *Handler) logout(ctx context.Context, refreshToken string) error {
-	if strings.TrimSpace(refreshToken) == "" {
-		return nil
-	}
-	if h.idp == nil {
-		return identity.ErrProviderUnavailable
-	}
-	return h.idp.Logout(ctx, refreshToken)
-}
-
-func pairFromSession(sess identity.Session) TokenPair {
-	return TokenPair{
-		AccessToken:  sess.AccessToken,
-		RefreshToken: sess.RefreshToken,
-		ExpiresIn:    sess.ExpiresIn,
-		Member: MemberInfo{
-			UserID:          sess.Principal.UserID,
-			OrgID:           sess.Principal.OrgID,
-			Role:            Role(sess.Principal.Role),
-			Email:           sess.Principal.Email,
-			IsPlatformAdmin: sess.Principal.Plat,
-		},
-	}
-}
-
-func authFromIdentity(err error) error {
-	switch {
-	case errors.Is(err, identity.ErrInvalidCredentials):
-		return ErrInvalidCredentials
-	case errors.Is(err, identity.ErrMFARequired):
-		return ErrMFARequired
-	case errors.Is(err, identity.ErrMFAInvalid):
-		return ErrMFAInvalid
-	case errors.Is(err, identity.ErrInvalidRefresh):
-		return ErrInvalidRefresh
-	case errors.Is(err, identity.ErrOrgNotActive):
-		return ErrOrgNotActive
-	case errors.Is(err, identity.ErrMemberInactive):
-		return ErrMemberInactive
-	case errors.Is(err, identity.ErrUserDisabled):
-		return ErrUserDisabled
-	default:
-		return err
-	}
 }

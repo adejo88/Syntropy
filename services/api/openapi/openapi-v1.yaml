@@ -784,8 +784,6 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "429":
           $ref: "#/components/responses/RateLimited"
-        "503":
-          $ref: "#/components/responses/AuthProviderUnavailable"
 
   /v1/auth/refresh:
     post:
@@ -839,8 +837,6 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "503":
-          $ref: "#/components/responses/AuthProviderUnavailable"
 
   /v1/auth/logout:
     post:
@@ -4184,16 +4180,6 @@ components:
             error:
               code: RATE_LIMITED
               message: Too many requests
-    AuthProviderUnavailable:
-      description: The identity provider could not be reached for a linked login or refresh
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorEnvelope"
-          example:
-            error:
-              code: AUTH_PROVIDER_UNAVAILABLE
-              message: authentication provider unavailable
     ServiceUnavailable:
       description: Dependency unavailable
       content:

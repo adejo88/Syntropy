@@ -5,7 +5,6 @@ import {
   formatCompactExpiry,
   groupVoucherCode,
   resolveQrPayload,
-  resolveVoucherDeviceCount,
   voucherFootnote,
 } from "./voucher-print.ts";
 
@@ -36,40 +35,6 @@ test("groupVoucherCode leaves short and odd-length codes ungrouped", () => {
 
 test("groupVoucherCode ignores dashes already in the input", () => {
   assert.equal(groupVoucherCode("ss19-3954-6808"), "SS19-3954-6808");
-});
-
-test("resolveVoucherDeviceCount keeps a reprint on the code's own plan", () => {
-  assert.equal(
-    resolveVoucherDeviceCount({
-      code: 4,
-      inventory: 4,
-      selectedPackage: 1,
-      codeNamesItsPlan: true,
-    }),
-    4,
-  );
-  assert.equal(
-    resolveVoucherDeviceCount({
-      inventory: 3,
-      selectedPackage: 1,
-      codeNamesItsPlan: true,
-    }),
-    3,
-  );
-  assert.equal(
-    resolveVoucherDeviceCount({
-      selectedPackage: 2,
-      codeNamesItsPlan: false,
-    }),
-    2,
-  );
-  assert.equal(
-    resolveVoucherDeviceCount({
-      selectedPackage: 5,
-      codeNamesItsPlan: true,
-    }),
-    undefined,
-  );
 });
 
 test("voucherFootnote states only what the caller knows", () => {

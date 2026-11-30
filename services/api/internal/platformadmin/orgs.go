@@ -199,48 +199,27 @@ func (s *Service) Undelete(ctx context.Context, actor, orgID uuid.UUID, confirmN
 	return Org{}, errors.New("platformadmin: undelete: " + out)
 }
 
-// SupportGrant is a read-only Syntropy authorization for one platform actor
-// and one tenant. It is not a second login.
-type SupportGrant struct {
-	GrantID   uuid.UUID `json:"grant_id"`
-	OrgID     uuid.UUID `json:"org_id"`
-	ExpiresAt time.Time `json:"expires_at"`
-	ReadOnly  bool      `json:"read_only"`
-}
-
-// StartSupport records a 15-minute read-only grant. The caller's Authula
-// session stays the actor.
-func (s *Service) StartSupport(ctx context.Context, actor, orgID uuid.UUID) (SupportGrant, error) {
+// StartSupport audits entry and returns a 15-minute viewer token. No refresh.
+func (s *Service) StartSupport(ctx context.Context, actor, orgID uuid.UUID, email string) (string, time.Time, error) {
 	if _, err := s.Get(ctx, orgID); err != nil {
-		return SupportGrant{}, err
-	}
-	exp := time.Now().UTC().Add(15 * time.Minute)
-	var id uuid.UUID
-	if err := s.pool.QueryRow(ctx, `
-		INSERT INTO support_grants (actor_user_id, org_id, purpose, expires_at)
-		VALUES ($1, $2, 'read', $3)
-		RETURNING id
-	`, actor, orgID, exp).Scan(&id); err != nil {
-		return SupportGrant{}, mapDBErr(err)
+		return "", time.Time{}, err
 	}
 	if _, err := s.pool.Exec(ctx, `
 		SELECT syntropy_platform_audit($1, $2, 'platform.support_enter', 'organization', $1, '{"ttl_sec":900}'::jsonb)
 	`, orgID, actor); err != nil {
-		return SupportGrant{}, mapDBErr(err)
+		return "", time.Time{}, mapDBErr(err)
 	}
-	return SupportGrant{GrantID: id, OrgID: orgID, ExpiresAt: exp, ReadOnly: true}, nil
+	token, exp, err := s.tokens.IssueSupportAccess(actor, orgID, email)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return token, exp, nil
 }
 
-// EndSupport closes live grants for this actor and organization.
+// EndSupport audits exit. The caller is the original platform token.
 func (s *Service) EndSupport(ctx context.Context, actor, orgID uuid.UUID) error {
 	if _, err := s.Get(ctx, orgID); err != nil {
 		return err
-	}
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE support_grants SET ended_at = now()
-		WHERE actor_user_id = $1 AND org_id = $2 AND ended_at IS NULL
-	`, actor, orgID); err != nil {
-		return mapDBErr(err)
 	}
 	_, err := s.pool.Exec(ctx, `
 		SELECT syntropy_platform_audit($1, $2, 'platform.support_exit', 'organization', $1, '{}'::jsonb)

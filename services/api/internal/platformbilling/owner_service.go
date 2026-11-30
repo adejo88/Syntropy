@@ -52,7 +52,7 @@ type Plan struct {
 	ID         uuid.UUID `json:"id"`
 	Code       string    `json:"code"`
 	Interval   string    `json:"interval"`
-	AmountKobo int64     `json:"amount_kobo"`
+	AmountKobo *int64    `json:"amount_kobo"`
 	Currency   string    `json:"currency"`
 	MaxSites   int       `json:"max_sites"`
 	MaxRouters int       `json:"max_routers"`
@@ -154,11 +154,30 @@ func (s *OwnerService) Get(ctx context.Context, orgID uuid.UUID, role auth.Role,
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return View{}, err
 	}
-	if planID != nil && code != nil && amount != nil && maxSites != nil && maxRouters != nil {
+	if planID != nil && code != nil && maxSites != nil && maxRouters != nil {
 		view.Subscription.Plan = &Plan{
 			ID: *planID, Code: *code, Interval: deref(interval, "monthly"),
-			AmountKobo: *amount, Currency: deref(currency, "NGN"),
+			AmountKobo: amount, Currency: deref(currency, "NGN"),
 			MaxSites: *maxSites, MaxRouters: *maxRouters,
+		}
+	}
+	// Older operator rows were seeded without plan_id. Still show the
+	// matching catalog plan (unpriced is fine) so the page has a name
+	// and limits. Never invent a price.
+	if view.Subscription.Plan == nil && view.Subscription.BillingSource != "" {
+		var p Plan
+		ferr := s.pool.QueryRow(ctx, `
+			SELECT id, code, interval, amount_kobo, currency, max_sites, max_routers
+			FROM platform_plans
+			WHERE code = $1 AND active
+			LIMIT 1
+		`, view.Subscription.BillingSource).Scan(
+			&p.ID, &p.Code, &p.Interval, &p.AmountKobo, &p.Currency, &p.MaxSites, &p.MaxRouters,
+		)
+		if ferr == nil {
+			view.Subscription.Plan = &p
+		} else if !errors.Is(ferr, pgx.ErrNoRows) {
+			return View{}, ferr
 		}
 	}
 	if err := s.pool.QueryRow(ctx, `
@@ -252,6 +271,10 @@ func (s *OwnerService) Checkout(ctx context.Context, orgID uuid.UUID, role auth.
 	if err != nil {
 		return CheckoutResult{}, err
 	}
+	if plan.AmountKobo == nil || *plan.AmountKobo <= 0 {
+		return CheckoutResult{}, ErrNotFound
+	}
+	amount := *plan.AmountKobo
 	var source, status string
 	var currentPlan *uuid.UUID
 	var subCode, emailToken *string
@@ -287,7 +310,7 @@ func (s *OwnerService) Checkout(ctx context.Context, orgID uuid.UUID, role auth.
 		code = *paystackCode
 	}
 	if code == "" {
-		created, err := s.pay.CreatePlan(ctx, s.cfg.Secret, planDisplay(plan.Code), "monthly", plan.AmountKobo)
+		created, err := s.pay.CreatePlan(ctx, s.cfg.Secret, planDisplay(plan.Code), "monthly", amount)
 		if err != nil {
 			return CheckoutResult{}, fmt.Errorf("%w: %s", ErrCheckout, err.Error())
 		}
@@ -297,7 +320,7 @@ func (s *OwnerService) Checkout(ctx context.Context, orgID uuid.UUID, role auth.
 	}
 	reference := paystack.NewReference()
 	init, err := s.pay.Initialize(ctx, s.cfg.Secret, paystack.InitRequest{
-		Email: email, Amount: plan.AmountKobo, Reference: reference, Plan: code,
+		Email: email, Amount: amount, Reference: reference, Plan: code,
 		Callback:    callbackURL(s.cfg.AppBase),
 		Description: "Syntropy " + planDisplay(plan.Code),
 		Metadata: map[string]any{
@@ -325,7 +348,7 @@ func (s *OwnerService) Checkout(ctx context.Context, orgID uuid.UUID, role auth.
 			org_id, plan_id, reference, amount_kobo, status, authorization_url,
 			replaces_subscription_code, replaces_email_token
 		) VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7)
-	`, orgID, plan.ID, init.Reference, plan.AmountKobo, init.AuthorizationURL, replacesCode, replacesToken); err != nil {
+	`, orgID, plan.ID, init.Reference, amount, init.AuthorizationURL, replacesCode, replacesToken); err != nil {
 		return CheckoutResult{}, err
 	}
 	return CheckoutResult{AuthorizationURL: init.AuthorizationURL, Reference: init.Reference}, nil

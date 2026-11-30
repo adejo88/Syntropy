@@ -14,6 +14,9 @@ import {
   planTitle,
   statusSummary,
   usageWarning,
+  usageNote,
+  planPrice,
+  showCheckout,
   type BillingView,
 } from "./billing.ts";
 
@@ -54,6 +57,7 @@ describe("plan names", () => {
     assert.equal(planTitle("growth-monthly"), "Growth");
     assert.equal(planTitle("scale-monthly"), "Scale");
     assert.equal(planTitle("enterprise-monthly"), "Enterprise");
+    assert.equal(planTitle("operator"), "Operator");
   });
 });
 
@@ -126,7 +130,8 @@ describe("plan actions", () => {
     assert.equal(planAction(due, growth), "pay");
   });
   it("describes operator billing without asking for a card", () => {
-    assert.equal(statusSummary(view()).title, "Billed by Syntropy");
+    assert.equal(statusSummary(view()).title, "Managed by Syntropy");
+    assert.match(statusSummary(view()).body, /Contact Syntropy/);
   });
   it("lets a cancelled plan subscribe again without calling it a switch", () => {
     const ending = view({
@@ -175,5 +180,31 @@ describe("checkout copy", () => {
       usage: { sites: 6, routers: 1 },
     });
     assert.match(usageWarning(over) ?? "", /New sites stay blocked/);
+  });
+});
+
+describe("prices and closed billing", () => {
+  it("names the operator plan and never invents a price", () => {
+    assert.equal(planTitle("operator"), "Operator");
+    assert.equal(planPrice(null), null);
+    assert.equal(planPrice(undefined), null);
+    assert.equal(showCheckout(view()), false);
+    const over = view({
+      subscription: {
+        ...view().subscription,
+        plan: {
+          id: "op",
+          code: "operator",
+          interval: "monthly",
+          amount_kobo: null,
+          currency: "NGN",
+          max_sites: 1,
+          max_routers: 2,
+        },
+      },
+      usage: { sites: 2, routers: 1 },
+    });
+    assert.match(usageNote(over) ?? "", /listed limits/);
+    assert.equal(usageWarning(over), null);
   });
 });

@@ -89,24 +89,25 @@ describe("grace duration editing", () => {
   });
 });
 describe("settings form contracts", () => {
-  it("allows existing-account membership without a password but rejects a short supplied password", () => {
+  it("invites by email and role only, and never accepts an owner role or a password field", () => {
     const member = {
       email: "COLLEAGUE@example.test",
       role: "viewer",
-      password: "",
     };
     assert.equal(
       inviteMemberSchema.parse(member).email,
       "colleague@example.test",
     );
     assert.equal(
-      inviteMemberSchema.safeParse({ ...member, password: "short" }).success,
-      false,
-    );
-    assert.equal(
       inviteMemberSchema.safeParse({ ...member, role: "owner" }).success,
       false,
     );
+    // Extra password fields are stripped by the schema; the API rejects them.
+    const withPassword = inviteMemberSchema.parse({
+      ...member,
+      password: "should-be-ignored",
+    } as typeof member & { password: string });
+    assert.equal("password" in withPassword, false);
   });
   it("accepts nullable saved branding and uploaded paths while rejecting invalid colors and checkout modes", () => {
     assert.equal(

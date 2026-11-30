@@ -28,8 +28,8 @@ func TestPlanWritesUseDefinersAndAudit(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO organizations(id, name) VALUES ($1,'Plans Home')`, home)
-	exec(`INSERT INTO users(id, email, is_platform_admin, platform_role) VALUES
-		($1,'p-super@example.test',true,'superadmin'),($2,'p-support@example.test',true,'support')`, superID, supportID)
+	exec(`INSERT INTO users(id, email, password_hash, is_platform_admin, platform_role) VALUES
+		($1,'p-super@example.test','x',true,'superadmin'),($2,'p-support@example.test','x',true,'support')`, superID, supportID)
 	tok := func(id uuid.UUID, email string) string {
 		s, _, _ := tokens.IssueAccessFull(id, home, auth.RoleOwner, email, "member", true)
 		return s

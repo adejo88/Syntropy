@@ -34,8 +34,8 @@ test("decodeClaims reads base64url payloads", () => {
 });
 
 test("login keeps the token in memory only and sends the platform header", async () => {
-  const tok = jwt({ iss: "syntropy-authula" });
-  mockFetch(() => json(200, { access_token: tok, member: { is_platform_admin: true } }));
+  const tok = jwt({ plat: true });
+  mockFetch(() => json(200, { access_token: tok }));
   const r = await platformLogin(" Owner@Example.test ", "pw");
   assert.deepEqual(r, { ok: true });
   assert.equal(getPlatformToken(), tok);
@@ -54,32 +54,6 @@ test("login surfaces the TOTP challenge", async () => {
   assert.equal(JSON.parse(String(calls[0].init.body)).totp_code, "123456");
 });
 
-test("login accepts the member platform flag when the token has no plat claim", async () => {
-  const tok = jwt({ iss: "syntropy-authula" });
-  mockFetch(() => json(200, { access_token: tok, member: { is_platform_admin: true } }));
-  const r = await platformLogin("admin@syntropy.local", "pw");
-  assert.deepEqual(r, { ok: true });
-  assert.equal(getPlatformToken(), tok);
-});
-
-test("a member that is not a platform admin is refused even when the token says plat", async () => {
-  mockFetch((url) =>
-    url.endsWith("/login")
-      ? json(200, { access_token: jwt({ plat: true }), member: { is_platform_admin: false } })
-      : new Response(null, { status: 204 }),
-  );
-  const r = await platformLogin("a@b.c", "pw");
-  assert.equal(r.ok, false);
-  assert.equal(getPlatformToken(), null);
-});
-
-test("refresh accepts the member platform flag", async () => {
-  const fresh = jwt({ iss: "syntropy-authula" });
-  mockFetch(() => json(200, { access_token: fresh, member: { is_platform_admin: true } }));
-  assert.equal(await refreshPlatform(), fresh);
-  assert.equal(getPlatformToken(), fresh);
-});
-
 test("a token without plat is refused and logged out", async () => {
   mockFetch((url) => (url.endsWith("/login") ? json(200, { access_token: jwt({ plat: false }) }) : new Response(null, { status: 204 })));
   const r = await platformLogin("a@b.c", "pw");
@@ -89,12 +63,12 @@ test("a token without plat is refused and logged out", async () => {
 });
 
 test("concurrent refreshes share one request and a 401 retries once", async () => {
-  const fresh = jwt({ iss: "syntropy-authula", n: 2 });
+  const fresh = jwt({ plat: true, n: 2 });
   let refreshes = 0;
   mockFetch((url, init) => {
     if (url === "/v1/auth/refresh") {
       refreshes++;
-      return json(200, { access_token: fresh, member: { is_platform_admin: true } });
+      return json(200, { access_token: fresh });
     }
     const auth = new Headers(init.headers).get("Authorization");
     return auth === `Bearer ${fresh}` ? json(200, { ok: true }) : json(401, {});

@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/salanium/syntropy/services/api/internal/auth"
-	"github.com/salanium/syntropy/services/api/internal/identity"
 	"github.com/salanium/syntropy/services/api/internal/platform/httpx"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
 )
@@ -22,38 +21,18 @@ type setupFunc func(ctx context.Context, rawToken, password string) error
 
 // Handler serves platform-admin routes.
 type Handler struct {
-	setup     setupFunc
-	svc       *Service
-	passwords StaffPassword
-	sessions  StaffSessions
+	setup setupFunc
+	svc   *Service
 }
 
 // NewHandler constructs the handler against the real service.
 func NewHandler(pool *pgxpool.Pool, tokens *auth.TokenService) *Handler {
-	h := &Handler{svc: NewService(pool, tokens)}
-	h.setup = func(ctx context.Context, rawToken, password string) error {
-		return completeSetup(ctx, pool, rawToken, password, h.passwords)
+	return &Handler{
+		setup: func(ctx context.Context, rawToken, password string) error {
+			return CompleteSetup(ctx, pool, rawToken, password)
+		},
+		svc: NewService(pool, tokens),
 	}
-	return h
-}
-
-// WithStaffPassword updates the linked authenticator when a setup link sets a password.
-func (h *Handler) WithStaffPassword(p StaffPassword) *Handler {
-	if h == nil {
-		return nil
-	}
-	h.passwords = p
-	return h
-}
-
-// WithStaffSessions ends Authula sessions when a platform admin locks a user
-// or revokes that user's sessions.
-func (h *Handler) WithStaffSessions(s StaffSessions) *Handler {
-	if h == nil {
-		return nil
-	}
-	h.sessions = s
-	return h
 }
 
 // CompleteSetup handles POST /v1/platform/admin/setup (public, one-time token).
@@ -76,8 +55,6 @@ func (h *Handler) CompleteSetup(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusBadRequest, "SETUP_WEAK_PASSWORD", "Password must be at least 10 characters")
 		case errors.Is(err, ErrInvalidToken):
 			httpx.WriteError(w, http.StatusBadRequest, "SETUP_TOKEN_INVALID", "This setup link is invalid, expired, or already used. A fresh link is printed in the api logs on restart.")
-		case errors.Is(err, identity.ErrProviderUnavailable):
-			httpx.WriteError(w, http.StatusServiceUnavailable, "AUTH_PROVIDER_UNAVAILABLE", "authentication provider unavailable")
 		default:
 			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Setup failed")
 		}

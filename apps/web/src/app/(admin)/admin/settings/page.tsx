@@ -23,6 +23,7 @@ import { GracePolicyPanel } from "@/components/admin/settings/grace-policy-panel
 import { PortalBrandingPanel } from "@/components/admin/settings/portal-branding-panel";
 import { CommsPanel } from "@/components/admin/settings/comms-panel";
 import { TeamPanel } from "@/components/admin/settings/team-panel";
+import { AccountPanel } from "@/components/admin/settings/account-panel";
 import { settingsHref } from "@/lib/settings";
 import { PlatformBillingBanner } from "@/components/admin/settings/platform-billing-banner";
 
@@ -70,7 +71,7 @@ function SettingsContent({ token }: { token: string }) {
           {role === "owner" && (
             <PlatformBillingBanner token={token} role={role} />
           )}
-          {!canWrite && active !== "billing" && (
+          {!canWrite && active !== "billing" && active !== "account" && (
             <p className="mb-6 rounded-md border bg-muted/30 p-4 text-sm text-muted-foreground">
               Settings are read-only for your role. An owner or admin can make
               changes.
@@ -81,6 +82,7 @@ function SettingsContent({ token }: { token: string }) {
           )}
           {active === "billing" && <BillingPanel token={token} />}
           {active === "team" && <TeamPanel token={token} canWrite={canWrite} />}
+          {active === "account" && <AccountPanel token={token} />}
           {active === "payments" && (
             <PaymentsPanel token={token} canWrite={canWrite} />
           )}

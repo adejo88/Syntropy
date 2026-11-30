@@ -39,9 +39,6 @@ jobs:
         with:
           go-version-file: services/api/go.mod
           cache-dependency-path: services/api/go.sum
-      - name: Prepare pinned Authula source
-        working-directory: services/api
-        run: sh scripts/prepare-authula.sh internal/identity/authula/v1.51.0-session-and-outage.patch
       - name: Prepare customer and finance integration database
         env:
           PGPASSWORD: postgres
@@ -134,11 +131,6 @@ jobs:
             sed -i "s|^$k=.*|$k=$v|" deploy/compose/.env
           done
           ! grep -q '=CHANGE_ME' deploy/compose/.env
-          # Authula needs standard base64 of 32 bytes, generated per run.
-          CI_AUTHULA_SECRET="$(openssl rand -base64 32)"
-          echo "::add-mask::$CI_AUTHULA_SECRET"
-          sed -i "s|^SYNTROPY_AUTHULA_SECRET=.*|SYNTROPY_AUTHULA_SECRET=$CI_AUTHULA_SECRET|" deploy/compose/.env
-          grep -q '^SYNTROPY_AUTHULA_SECRET=.\+' deploy/compose/.env
           # Local front door: plain :80, no ACME (see deploy/compose/Caddyfile header).
           sed -i -e 's|^CADDY_SITE=.*|CADDY_SITE=:80|' -e 's|^CADDY_GLOBAL_OPTIONS=.*|CADDY_GLOBAL_OPTIONS="auto_https off"|' deploy/compose/.env
           docker compose -f deploy/compose/docker-compose.yml --env-file deploy/compose/.env up -d --build

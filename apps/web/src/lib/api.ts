@@ -2,7 +2,6 @@ import { portalFetch, storeGuestClaim } from "./customer-account";
 import {
   getRefreshToken,
   isTokenExpired,
-  setAdminMember,
   setAdminToken,
   setRefreshToken,
 } from "@/lib/auth-storage";
@@ -469,11 +468,30 @@ export type PortalPaymentMethod = {
 };
 
 export type OrgMember = {
+  id: string;
   user_id: string;
-  org_id: string;
-  role: "owner" | "admin" | "manager" | "cashier" | "viewer";
+  org_id?: string;
+  role: "owner" | "admin" | "cashier" | "viewer";
   email: string;
+  display_name?: string | null;
   status: "active" | "invited" | "disabled";
+  invited_at?: string | null;
+  joined_at?: string | null;
+  last_login_at?: string | null;
+};
+
+export type MemberList = {
+  items: OrgMember[];
+  total: number;
+  page: number;
+  limit: number;
+};
+
+export type InviteResult = {
+  member: OrgMember;
+  delivery: "email" | "console_link" | "existing_account";
+  invite_url?: string;
+  email_id?: string | null;
 };
 
 export type AuditLog = {
@@ -508,17 +526,7 @@ export type AuditLog = {
   details?: Record<string, unknown>;
 };
 
-let refreshInflight: Promise<string> | null = null;
-
-function refreshAccess(): Promise<string> {
-  if (refreshInflight) return refreshInflight;
-  refreshInflight = refreshAccessOnce().finally(() => {
-    refreshInflight = null;
-  });
-  return refreshInflight;
-}
-
-async function refreshAccessOnce(): Promise<string> {
+async function refreshAccess(): Promise<string> {
   const refresh = getRefreshToken();
   if (!refresh) return "";
   const res = await fetch(`${apiBase()}/v1/auth/refresh`, {
@@ -534,8 +542,6 @@ async function refreshAccessOnce(): Promise<string> {
   const access = String(body.access_token || "");
   if (access) setAdminToken(access);
   if (body.refresh_token) setRefreshToken(String(body.refresh_token));
-  const member = body.member as { role?: string; email?: string } | undefined;
-  if (member) setAdminMember({ role: member.role, email: member.email });
   return access;
 }
 
@@ -681,6 +687,8 @@ export async function fetchCaptiveState(
 export type SignupState = {
   signup_enabled: boolean;
   activation_enabled: boolean;
+  /** SYNTROPY_ALLOW_REGISTRATION: /register takes applications. */
+  registration_enabled: boolean;
 };
 
 export async function fetchSignupState(): Promise<SignupState> {
@@ -689,16 +697,17 @@ export async function fetchSignupState(): Promise<SignupState> {
       cache: "no-store",
     });
     if (!res.ok) {
-      return { signup_enabled: false, activation_enabled: true };
+      return { signup_enabled: false, activation_enabled: true, registration_enabled: false };
     }
     const body = (await res.json()) as Partial<SignupState>;
     return {
       signup_enabled: Boolean(body.signup_enabled),
       // Older APIs predate the field; redeem then 400s with a clear message.
       activation_enabled: body.activation_enabled !== false,
+      registration_enabled: Boolean(body.registration_enabled),
     };
   } catch {
-    return { signup_enabled: false, activation_enabled: true };
+    return { signup_enabled: false, activation_enabled: true, registration_enabled: false };
   }
 }
 

@@ -51,8 +51,8 @@ export default function PlatformActivationCodesPage() {
 
   return (
       <PlatformShell
-        title="Activation codes"
-        subtitle="Invite the next company. The full code is shown once"
+        title="Activation Codes"
+        subtitle="Mint and govern invite codes for tenant workspace onboarding"
         onLogout={logout}
       >
         <ActivationCodesContent

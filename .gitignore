@@ -29,7 +29,6 @@ npm-debug.log*
 
 # Go
 services/api/bin/
-services/api/third_party/
 *.test
 coverage.out
 vendor/

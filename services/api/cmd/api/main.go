@@ -6,6 +6,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platformhealth"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -53,6 +54,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/radiusops"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/ratelimit"
+	"github.com/salanium/syntropy/services/api/internal/registration"
 	"github.com/salanium/syntropy/services/api/internal/reports"
 	"github.com/salanium/syntropy/services/api/internal/restore"
 	"github.com/salanium/syntropy/services/api/internal/seed"
@@ -145,14 +147,10 @@ func main() {
 	tokenSvc := auth.NewTokenService(cfg.JWTAccessSecret, cfg.JWTRefreshSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL).
 		WithIssuerAudience(cfg.JWTIssuer, cfg.JWTAudience)
 	authSvc := auth.NewService(pool, tokenSvc).WithMFA(kmsProvider)
-	idProvider, closeIdentity, staffPasswords, err := buildIdentity(ctx, cfg, pool, authSvc, tokenSvc)
-	if err != nil {
-		slog.Error("identity", "error", err)
-		os.Exit(1)
-	}
-	defer closeIdentity()
-	slog.Info("identity", "provider", cfg.IdentityProvider)
-	orgSvc := orgs.NewService(pool, kmsProvider).WithStaffPassword(staffPasswords)
+	orgSvc := orgs.NewService(pool, kmsProvider).WithInvites(orgs.InviteConfig{
+		AppBase:      cfg.PublicAppBase,
+		EmailEnabled: platformmail.Enabled(os.Getenv),
+	})
 
 	onboardSvc := onboard.NewService(pool, kmsProvider, orgSvc, authSvc, onboard.EdgeConfig{
 		PublicHost:      cfg.PublicHost,
@@ -166,7 +164,7 @@ func main() {
 		HubAgentToken:   cfg.HubAgentToken,
 		RequireComplete: cfg.ProvisionStrict, // only fail signup if platform edge env incomplete
 	})
-	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup)
+	onboardH := onboard.NewHandler(onboardSvc, cfg.AllowSignup).WithRegistration(cfg.AllowRegistration)
 
 	// Platform admin seed (SYNTROPY_PLATFORM_ADMIN_EMAIL), FR-58: promotes an
 	// existing account and logs a one-time /platform/setup?t= link on the admin host. It never
@@ -187,7 +185,7 @@ func main() {
 	// api only needs to know whether mail is configured (never the key value).
 	// FR-52: the api reports its own heartbeat; the console reads rows only.
 	go platformhealth.Loop(ctx, "api", func(c context.Context) error { return platformhealth.ReportAPI(c, pool) })
-	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithStaffPassword(staffPasswords).WithStaffSessions(idProvider).WithKMS(kmsProvider).WithLifecycle(platformadmin.Lifecycle{
+	platformAdminH := platformadmin.NewHandler(pool, tokenSvc).WithKMS(kmsProvider).WithLifecycle(platformadmin.Lifecycle{
 		Provisioner:  onboardSvc,
 		AppBase:      cfg.PublicAppBase,
 		EmailEnabled: platformmail.Enabled(os.Getenv),
@@ -244,8 +242,8 @@ func main() {
 	entSvc := entitlements.NewService(pool)
 	radiusOpsSvc := radiusops.NewService(pool)
 
-	authH := auth.NewHandler(authSvc).WithIdentity(idProvider)
-	orgH := orgs.NewHandler(orgSvc).WithAuth(authSvc).WithIdentity(idProvider)
+	authH := auth.NewHandler(authSvc)
+	orgH := orgs.NewHandler(orgSvc).WithAuth(authSvc)
 	credH := credentials.NewHandler(credSvc)
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
@@ -510,6 +508,28 @@ func main() {
 		// mounts only when SYNTROPY_ALLOW_SIGNUP allows it; closed means
 		// unmounted, so a locked deployment answers 404 rather than advertising
 		// a refusing endpoint.
+		// Public "Register your company" applications. Unmounted (404) unless
+		// SYNTROPY_ALLOW_REGISTRATION=1. An application never creates an org:
+		// a platform superadmin approves it from the console.
+		if cfg.AllowRegistration {
+			regOpts := registration.Options{PrivacyURL: cfg.PrivacyURL, TermsURL: cfg.TermsURL}
+			if cfg.TurnstileSecret != "" {
+				hosts := cfg.TurnstileHostnames
+				if len(hosts) == 0 {
+					if u, err := url.Parse(cfg.PublicAppBase); err == nil && u.Hostname() != "" {
+						hosts = []string{strings.ToLower(u.Hostname())}
+					}
+				}
+				regOpts.TurnstileSiteKey = cfg.TurnstileSiteKey
+				regOpts.Human = &registration.Turnstile{Secret: cfg.TurnstileSecret, Hostnames: hosts, Action: "register"}
+			}
+			emailOn := platformmail.Enabled(os.Getenv)
+			regH := registration.NewHandler(registration.NewService(pool, cfg.PublicAppBase, emailOn), emailOn, cfg.JWTAccessSecret, regOpts)
+			r.Get("/public/registrations/config", regH.Config)
+			r.Post("/public/registrations", regH.Submit)
+			r.Post("/public/registrations/verify", regH.Verify)
+			slog.Info("company registration open", "email_verification", emailOn, "turnstile", regOpts.Human != nil)
+		}
 		r.Get("/onboarding/signup-state", onboardH.SignupState)
 		r.Get("/onboarding/plans", onboardH.ListPlans)
 		if onboardH.SignupEnabled() {
@@ -523,19 +543,15 @@ func main() {
 		r.Post("/onboarding/jobs/{jobId}/complete", onboardH.Complete)
 
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.Authenticate(idProvider))
-			r.Use(middleware.ApplySupportGrant(pool))
-			r.Use(middleware.SupportReadOnly())
+			r.Use(middleware.Authenticate(tokenSvc))
 			// Agent tokens have plat=false. A plat member token is rejected.
 			r.Use(middleware.ForbidPlat())
 			r.Post("/agents/{agentId}/vouchers/batches", agentH.IssueVouchers)
 		})
 
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.Authenticate(idProvider))
+			r.Use(middleware.Authenticate(tokenSvc))
 			r.Use(middleware.RequireTyp("member"))
-			r.Use(middleware.ApplySupportGrant(pool))
-			r.Use(middleware.SupportReadOnly())
 			// Tenant routes reject plat. Platform routes are a separate group.
 			r.Use(middleware.ForbidPlat())
 			// FR-54: a locked user's access token stops working at once.
@@ -555,6 +571,20 @@ func main() {
 			r.Get("/orgs/me/network-profile", onboardH.GetNetworkProfile)
 			r.Get("/orgs/me/members", orgH.ListMembers)
 			r.Post("/orgs/me/members", orgH.InviteMember)
+			r.Patch("/orgs/me/members/{memberId}", orgH.UpdateMember)
+			r.Delete("/orgs/me/members/{memberId}", orgH.RemoveMember)
+			r.Post("/orgs/me/members/{memberId}/resend", orgH.ResendInvite)
+			r.Post("/orgs/me/transfer-ownership", orgH.TransferOwnership)
+			r.Get("/me", authH.GetMe)
+			r.Patch("/me", authH.PatchMe)
+			r.Post("/me/password", authH.ChangePassword)
+			r.Get("/me/sessions", authH.ListSessions)
+			r.Delete("/me/sessions/{sessionId}", authH.RevokeSession)
+			r.Post("/me/sessions/revoke-others", authH.RevokeOtherSessions)
+			r.Get("/me/mfa", authH.MFAStatus)
+			r.Post("/me/mfa/enroll", authH.MFAEnroll)
+			r.Post("/me/mfa/confirm", authH.MFAConfirm)
+			r.Post("/me/mfa/disable", authH.MFADisable)
 			r.Get("/orgs/me/audit-logs", auditH.List)
 
 			r.Put("/orgs/me/paystack", credH.PutPaystack)
@@ -669,7 +699,7 @@ func main() {
 		// Platform routes still accept plat. Not mounted with ForbidPlat.
 		// The platform GUC is set only when the path is /v1/platform/*.
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.Authenticate(idProvider))
+			r.Use(middleware.Authenticate(tokenSvc))
 			r.Use(middleware.RequireTyp("member"))
 			r.Use(middleware.RequirePlatformAdmin())
 			// A revoked or disabled admin loses access now, not at token expiry.

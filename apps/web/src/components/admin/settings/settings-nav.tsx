@@ -8,6 +8,7 @@ import {
   CreditCard,
   Palette,
   Timer,
+  UserRound,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -17,6 +18,7 @@ export type SettingsTabId =
   | "general"
   | "billing"
   | "team"
+  | "account"
   | "payments"
   | "grace"
   | "portal"
@@ -50,6 +52,13 @@ export const SETTINGS_TABS: SettingsTabItem[] = [
     category: "Organization",
     description: "Members and permissions",
     icon: Users,
+  },
+  {
+    id: "account",
+    label: "Your account",
+    category: "Organization",
+    description: "Name, email, password, and sessions",
+    icon: UserRound,
   },
   {
     id: "payments",

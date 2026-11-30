@@ -22,13 +22,20 @@ var createLimit = ratelimit.New(10, time.Hour)
 // false cmd/api does not mount create/retry/get at all (404, not 403), so the
 // only thing left here is telling the web bundle which page to render.
 type Handler struct {
-	svc         *Service
-	allowSignup bool
+	svc               *Service
+	allowSignup       bool
+	allowRegistration bool
 }
 
 // NewHandler constructs onboard Handler.
 func NewHandler(svc *Service, allowSignup bool) *Handler {
 	return &Handler{svc: svc, allowSignup: allowSignup}
+}
+
+// WithRegistration records SYNTROPY_ALLOW_REGISTRATION for SignupState.
+func (h *Handler) WithRegistration(on bool) *Handler {
+	h.allowRegistration = on
+	return h
 }
 
 // SignupEnabled reports whether the public self-serve routes should be mounted.
@@ -40,8 +47,9 @@ func (h *Handler) SignupEnabled() bool { return h.allowSignup }
 // true: code redemption is the production onboarding path on locked hosts.
 func (h *Handler) SignupState(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{
-		"signup_enabled":     h.allowSignup,
-		"activation_enabled": true,
+		"signup_enabled":       h.allowSignup,
+		"activation_enabled":   true,
+		"registration_enabled": h.allowRegistration,
 	})
 }
 

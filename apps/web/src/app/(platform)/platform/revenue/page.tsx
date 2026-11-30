@@ -41,8 +41,8 @@ export default function PlatformRevenuePage() {
 
   return (
       <PlatformShell
-        title="Revenue"
-        subtitle="Platform subscription money. Guest voucher sales stay on the tenant app"
+        title="Revenue & Metrics"
+        subtitle="Global platform financial performance and subscription analytics"
         onLogout={logout}
       >
         <RevenueContent

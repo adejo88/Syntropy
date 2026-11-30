@@ -57,7 +57,6 @@ func TestIsPlaceholderSecret(t *testing.T) {
 		"change-me-hub-agent-token",
 		committedKMSZero,
 		committedKMSCompose,
-		committedAuthulaDev,
 	}
 	for _, p := range placeholders {
 		if !IsPlaceholderSecret(p) {
@@ -265,56 +264,5 @@ func TestAdminOriginsParsedAndHTTPSInProduction(t *testing.T) {
 	t.Setenv("SYNTROPY_ADMIN_ORIGINS", "https://admin.example.test/path")
 	if _, err := Load(); err == nil {
 		t.Fatal("origin with a path accepted")
-	}
-}
-
-func TestIdentityConfigDefaultsToAuthula(t *testing.T) {
-	t.Setenv("SYNTROPY_JWT_ACCESS_SECRET", "0123456789abcdef0123456789abcdef")
-	t.Setenv("SYNTROPY_JWT_REFRESH_SECRET", "abcdef0123456789abcdef0123456789")
-	t.Setenv("SYNTROPY_KMS_MASTER_KEY_B64", "5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ=")
-	t.Setenv("SYNTROPY_DATABASE_URL", "postgres://x@localhost/x")
-	t.Setenv("SYNTROPY_ENV", "")
-	t.Setenv("SYNTROPY_PUBLIC_API_BASE", "http://localhost")
-	t.Setenv("SYNTROPY_PUBLIC_PORTAL_BASE", "http://localhost")
-	t.Setenv("SYNTROPY_ADMIN_ORIGINS", "https://admin.syntropy.com.ng")
-	t.Setenv("SYNTROPY_PAYSTACK_MOCK", "0")
-	t.Setenv("SYNTROPY_COMMS_MOCK", "0")
-	t.Setenv("SYNTROPY_SEED_ADMIN_EMAIL", "")
-	t.Setenv("SYNTROPY_SEED_ADMIN_PASSWORD", "")
-	t.Setenv("SYNTROPY_IDENTITY_PROVIDER", "")
-	t.Setenv("SYNTROPY_AUTHULA_DATABASE_URL", "")
-	t.Setenv("SYNTROPY_AUTHULA_BASE_PATH", "")
-	t.Setenv("SYNTROPY_AUTHULA_ISSUER", "")
-	t.Setenv("SYNTROPY_AUTHULA_AUDIENCE", "")
-	t.Setenv("SYNTROPY_AUTHULA_SECRET", "")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.IdentityProvider != "authula" || cfg.AuthulaDatabaseURL != "" || cfg.AuthulaBasePath != "/authula" {
-		t.Fatalf("provider %q url %q path %q", cfg.IdentityProvider, cfg.AuthulaDatabaseURL, cfg.AuthulaBasePath)
-	}
-	if cfg.AuthulaIssuer != "" || cfg.AuthulaAudience != "" || cfg.AuthulaSecret != "" {
-		t.Fatal("authula defaults were not empty")
-	}
-
-	t.Setenv("SYNTROPY_IDENTITY_PROVIDER", "authula")
-	t.Setenv("SYNTROPY_AUTHULA_DATABASE_URL", " postgres://authula@127.0.0.1:54329/phase_d_proof ")
-	t.Setenv("SYNTROPY_AUTHULA_BASE_PATH", "/authula")
-	t.Setenv("SYNTROPY_AUTHULA_ISSUER", "http://127.0.0.1:8080/authula")
-	t.Setenv("SYNTROPY_AUTHULA_AUDIENCE", "authula")
-	t.Setenv("SYNTROPY_AUTHULA_SECRET", "5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ=")
-	cfg, err = Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.IdentityProvider != "authula" || cfg.AuthulaDatabaseURL != "postgres://authula@127.0.0.1:54329/phase_d_proof" {
-		t.Fatal("authula provider or database url was not loaded")
-	}
-	if cfg.AuthulaBasePath != "/authula" || cfg.AuthulaIssuer != "http://127.0.0.1:8080/authula" || cfg.AuthulaAudience != "authula" {
-		t.Fatal("authula issuer or audience was not loaded")
-	}
-	if cfg.AuthulaSecret != "5DHEjDU6SWkZgr/0kfRuxzBTKgfdrPASZKy9dZ0pdFQ=" {
-		t.Fatal("authula secret was not loaded")
 	}
 }

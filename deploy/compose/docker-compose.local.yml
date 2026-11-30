@@ -45,12 +45,6 @@ x-api-env: &api-env
   SYNTROPY_DOCS_PUBLIC: "1"
   SYNTROPY_JWT_ISSUER: syntropy
   SYNTROPY_JWT_AUDIENCE: syntropy-api
-  # Dedicated database. Schema authula is created there on API start.
-  SYNTROPY_IDENTITY_PROVIDER: authula
-  SYNTROPY_AUTHULA_DATABASE_URL: "postgres://syntropy_authula:${POSTGRES_AUTHULA_PASSWORD:-syntropy_authula_dev_secret}@postgres:5432/syntropy_authula?sslmode=disable&options=-csearch_path%3Dauthula"
-  SYNTROPY_AUTHULA_ISSUER: syntropy-authula
-  SYNTROPY_AUTHULA_AUDIENCE: syntropy-authula-api
-  SYNTROPY_AUTHULA_SECRET: c3ludHJvcHktZGV2LWF1dGh1bGEtc2VjcmV0LTMyYiE=
   SYNTROPY_WORKER_HEALTH_ADDR: 0.0.0.0:8081
   # Must equal the Mac en8 address (direct cable to router ether4) — DHCP moves
   # it; when the router can't fetch or reach AAA, re-check `ifconfig en8` first.
@@ -82,7 +76,6 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-syntropy}
       POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-syntropy_super_dev_secret}
-      POSTGRES_AUTHULA_PASSWORD: ${POSTGRES_AUTHULA_PASSWORD:-syntropy_authula_dev_secret}
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./initdb:/docker-entrypoint-initdb.d:ro
@@ -120,24 +113,6 @@ services:
         condition: service_healthy
     networks: [syntropy]
 
-  authula-db:
-    image: postgres:16-alpine
-    restart: "no"
-    environment:
-      PGHOST: postgres
-      PGUSER: ${POSTGRES_SUPERUSER:-postgres}
-      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-syntropy_super_dev_secret}
-      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
-      POSTGRES_DB: ${POSTGRES_DB:-syntropy}
-      POSTGRES_AUTHULA_PASSWORD: ${POSTGRES_AUTHULA_PASSWORD:-syntropy_authula_dev_secret}
-    volumes:
-      - ./initdb/02-authula-db.sh:/authula-db.sh:ro
-    entrypoint: ["/bin/sh", "/authula-db.sh"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks: [syntropy]
-
   api:
     build:
       context: ../../services/api
@@ -153,8 +128,6 @@ services:
       postgres:
         condition: service_healthy
       postgres-roles:
-        condition: service_completed_successfully
-      authula-db:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]

@@ -21,7 +21,7 @@ func TestPlatformHealthFromHeartbeats(t *testing.T) {
 	if _, err := adminPool.Exec(ctx, `INSERT INTO organizations(id, name) VALUES ($1,'Health Home')`, home); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adminPool.Exec(ctx, `INSERT INTO users(id, email, is_platform_admin, platform_role) VALUES ($1,'health@example.test',true,'support')`, uid); err != nil {
+	if _, err := adminPool.Exec(ctx, `INSERT INTO users(id, email, password_hash, is_platform_admin, platform_role) VALUES ($1,'health@example.test','x',true,'support')`, uid); err != nil {
 		t.Fatal(err)
 	}
 	tok, _, _ := tokens.IssueAccessFull(uid, home, auth.RoleOwner, "health@example.test", "member", true)

@@ -39,9 +39,9 @@ func TestPlatformConsoleReadsAndRoles(t *testing.T) {
 	}
 	exec(`INSERT INTO organizations(id, name) VALUES ($1,'Console Home'),($2,'Console Fixture')`, home, org)
 	// First flagged admin defaults to superadmin, the next to support.
-	exec(`INSERT INTO users(id, email, is_platform_admin) VALUES ($1,'super@example.test',true)`, superID)
-	exec(`INSERT INTO users(id, email, is_platform_admin) VALUES ($1,'support@example.test',true)`, supportID)
-	exec(`INSERT INTO users(id, email) VALUES ($1,'tenant.owner@example.test')`, member)
+	exec(`INSERT INTO users(id, email, password_hash, is_platform_admin) VALUES ($1,'super@example.test','x',true)`, superID)
+	exec(`INSERT INTO users(id, email, password_hash, is_platform_admin) VALUES ($1,'support@example.test','x',true)`, supportID)
+	exec(`INSERT INTO users(id, email, password_hash) VALUES ($1,'tenant.owner@example.test','x')`, member)
 	exec(`INSERT INTO org_members(org_id, user_id, role, status, joined_at) VALUES
 		($1,$2,'owner','active',now()),($1,$3,'owner','active',now()),($4,$5,'owner','active',now())`,
 		home, superID, supportID, org, member)
