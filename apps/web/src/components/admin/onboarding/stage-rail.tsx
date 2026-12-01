@@ -52,7 +52,7 @@ export function StageRail({
       (failed
         ? "Stage 2 failed — regenerate the paste after fixing the cause, or retry from Admin."
         : provisionStatus === "pending_paste"
-          ? "Paste the one-line command in New Terminal. Factory LAN stays reachable."
+          ? "Paste the one-line command in New Terminal (Winbox MAC works on a wiped board). Factory LAN stays reachable when present. On no-defaults, rollback restores the empty config."
           : provisionStatus === "connected"
             ? "Tunnel is up. Cancelling rollback and starting stage 2 over the tunnel."
             : provisionStatus === "configuring"

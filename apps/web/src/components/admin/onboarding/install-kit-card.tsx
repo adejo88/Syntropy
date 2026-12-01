@@ -60,7 +60,7 @@ export function InstallKitCard({
         <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <Info className="size-3.5 shrink-0 text-primary" />
           {seed
-            ? "One line: the router fetches a single-use 30-minute script and imports it in the background. Factory LAN is left alone until the tunnel is up."
+            ? "One line: brings up WAN DHCP on ether1 if needed (no-op when it already exists), fetches a single-use 30-minute script, and imports it in the background. Factory LAN is left alone until the tunnel is up. On a wiped (no-defaults) board, the rollback backup is the empty config — reconnect via Winbox MAC if it fires."
             : "This file contains credentials. Treat it as a password; store offline."}
         </p>
         {rsc ? (

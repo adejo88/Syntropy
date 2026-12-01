@@ -92,6 +92,9 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString("# It does not move LAN ports, change the factory LAN address, disable admin, or\n")
 	b.WriteString("# restrict MAC-Winbox / discovery. Guest/hotspot/hardening arrive in stage 2\n")
 	b.WriteString("# over the tunnel after the hub sees a handshake.\n")
+	b.WriteString("# A missing factory bridge/LAN (reset-configuration no-defaults=yes) is fine;\n")
+	b.WriteString("# those steps are guarded. On a wiped board the pre-change backup is the empty\n")
+	b.WriteString("# config — a rollback returns to no IP/DNS; reconnect with Winbox MAC.\n")
 	fmt.Fprintf(&b, "# Enrollment token expires %s (single-use).\n", p.Issue.ExpiresAt.UTC().Format(time.RFC3339))
 	b.WriteString("# =============================================================================\n\n")
 
@@ -111,7 +114,7 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString("  :set synIfI ($synIfI + 1)\n")
 	b.WriteString("}\n\n")
 
-	writeStep(&b, "Saving a binary backup (rollback unit)")
+	writeStep(&b, "Saving a binary backup (rollback unit; empty config on a wiped board)")
 	b.WriteString(":do { /system backup save name=pre-syntropy-stage1 } on-error={ :log warning \"SYNTROPY: binary backup failed - continuing; rollback may be unavailable\" }\n")
 	b.WriteString(":do { /export compact file=pre-syntropy-stage1 } on-error={}\n\n")
 
@@ -134,7 +137,8 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString(":do { /interface list add name=WAN comment=syntropy-wan } on-error={}\n")
 	b.WriteString(":do { /interface list add name=LAN comment=syntropy-lan } on-error={}\n")
 	fmt.Fprintf(&b, ":do { /interface set [find name=%s] disabled=no } on-error={}\n", wan)
-	fmt.Fprintf(&b, ":do { /interface bridge port remove [find interface=%s] } on-error={}\n", wan)
+	// Safe when the defconf bridge does not exist (no-defaults wipe).
+	fmt.Fprintf(&b, ":do { :if ([:len [/interface bridge port find where interface=%s]] > 0) do={ /interface bridge port remove [find where interface=%s] } } on-error={}\n", wan, wan)
 	fmt.Fprintf(&b, ":do { /interface list member add list=WAN interface=%s comment=syntropy-wan } on-error={}\n", wan)
 	fmt.Fprintf(&b, ":if ([:len [/ip dhcp-client find where interface=%s]] = 0) do={\n", wan)
 	fmt.Fprintf(&b, "  :do { /ip dhcp-client add interface=%s disabled=no use-peer-dns=no use-peer-ntp=yes add-default-route=yes comment=syntropy-wan } on-error={}\n", wan)

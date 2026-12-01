@@ -29,10 +29,19 @@ func mintBootstrapToken() (raw string, hash []byte, err error) {
 	return raw, hashBootstrapToken(raw), nil
 }
 
-// StagedPasteCommand is the one-line portal paste: fetch the stage-1 script
-// and import it in a detached :execute job so a dropped Winbox/SSH session
-// does not abort the import (C1). WAN/DHCP lives in the script, not the paste
-// — a factory AP-router defconf already has WAN DHCP on ether1.
+const (
+	pasteWANIface        = "ether1"
+	pasteDHCPWaitSeconds = 30
+	pasteFallbackDNS     = "1.1.1.1,8.8.8.8"
+)
+
+// StagedPasteCommand is the one-line portal paste. It first brings up WAN
+// DHCP on ether1 when needed (no-defaults / wiped boards have no IP, DHCP
+// client, or DNS), then fetches the stage-1 script and imports it in a
+// detached :execute job so a dropped Winbox/SSH session does not abort the
+// import (C1). On a factory-default AP-router the existing ether1 dhcp-client
+// is left alone (idempotent no-op). It does not touch the factory LAN
+// address, admin, or MAC-Winbox/MNDP.
 func StagedPasteCommand(downloadURL, dstFile string, https bool) string {
 	if dstFile == "" {
 		dstFile = "syntropy-stage1.rsc"
@@ -45,10 +54,36 @@ func StagedPasteCommand(downloadURL, dstFile string, https bool) string {
 			extra = " check-certificate=no"
 		}
 	}
-	return fmt.Sprintf(
-		`:do { /file remove [find where name~"%s"] } on-error={}; :do { /tool fetch url="%s" mode=%s dst-path=%s%s } on-error={ :put "SYNTROPY: download failed — check WAN (factory ether1 DHCP is usually enough), DNS, and the certificate" }; :if ([:len [/file find where name~"%s"]] > 0) do={ :execute script={ /import file-name=%s } file=syntropy-import-out.txt; :put "SYNTROPY: import started in the background — watch : /log print where message~\"SYNTROPY\"" } else={ :put "SYNTROPY: no file downloaded — import skipped" }`,
+	prelude := stagedPasteWANPrelude(pasteWANIface, hostOnlyNoPort(downloadURL), pasteDHCPWaitSeconds)
+	fetch := fmt.Sprintf(
+		`:do { /file remove [find where name~"%s"] } on-error={}; :do { /tool fetch url="%s" mode=%s dst-path=%s%s } on-error={ :put "SYNTROPY: download failed — check WAN, DNS, and the certificate" }; :if ([:len [/file find where name~"%s"]] > 0) do={ :execute script={ /import file-name=%s } file=syntropy-import-out.txt; :put "SYNTROPY: import started in the background — watch : /log print where message~\"SYNTROPY\"" } else={ :put "SYNTROPY: no file downloaded — import skipped" }`,
 		dstFile, downloadURL, mode, dstFile, extra, dstFile, dstFile,
 	)
+	return prelude + "; " + fetch
+}
+
+// stagedPasteWANPrelude is the guarded, idempotent WAN bring-up that runs
+// before /tool fetch. Every step is a no-op when the board already has the
+// resource (factory defconf dhcp-client on ether1, existing DNS servers).
+func stagedPasteWANPrelude(wan, apiHost string, waitSec int) string {
+	wan = sanitizeWANIface(wan)
+	if wan == "" {
+		wan = pasteWANIface
+	}
+	if waitSec <= 0 {
+		waitSec = pasteDHCPWaitSeconds
+	}
+	parts := []string{
+		fmt.Sprintf(`:do { :if ([:len [/interface bridge port find where interface=%s]] > 0) do={ /interface bridge port remove [find where interface=%s] } } on-error={}`, wan, wan),
+		fmt.Sprintf(`:do { /interface set [find name=%s] disabled=no } on-error={}`, wan),
+		fmt.Sprintf(`:if ([:len [/ip dhcp-client find where interface=%s]] = 0) do={ :do { /ip dhcp-client add interface=%s disabled=no add-default-route=yes use-peer-dns=yes comment=syntropy-paste-wan } on-error={ :put "SYNTROPY: could not add dhcp-client on %s" } } else={ :do { /ip dhcp-client enable [find where interface=%s disabled=yes] } on-error={} }`, wan, wan, wan, wan),
+		fmt.Sprintf(`:do { :if ([:len [/ip dns get servers]] = 0 && [:len [/ip dns get dynamic-servers]] = 0) do={ /ip dns set servers=%s } } on-error={}`, pasteFallbackDNS),
+		fmt.Sprintf(`:global synPasteBound; :set synPasteBound false; :global synPasteI; :set synPasteI 0; :while ($synPasteI < %d) do={ :if ([:len [/ip dhcp-client find where interface=%s status=bound]] > 0) do={ :set synPasteBound true; :set synPasteI %d } else={ :delay 1s; :set synPasteI ($synPasteI + 1) } }; :if ($synPasteBound = true) do={ :put "SYNTROPY: WAN DHCP bound on %s" } else={ :put "SYNTROPY: WAN DHCP did not bind on %s in %ds — plug a cable into %s, check upstream DHCP, and paste again" }`, waitSec, wan, waitSec, wan, wan, waitSec, wan),
+	}
+	if h := strings.TrimSpace(apiHost); h != "" && h != "localhost" && !netIsIP(h) {
+		parts = append(parts, fmt.Sprintf(`:do { :resolve "%s" } on-error={ :put "SYNTROPY: DNS lookup of the API host failed — check WAN DHCP and DNS" }`, escapeRSC(h)))
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (s *Service) storeStagedBootstrapArtifact(

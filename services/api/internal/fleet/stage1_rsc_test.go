@@ -39,7 +39,8 @@ func TestRenderStage1RSCContract(t *testing.T) {
 		":execute script={",
 		":delay 720s",
 		":global synStage1OK",
-		"/interface bridge port remove [find interface=ether1]",
+		":if ([:len [/interface bridge port find where interface=ether1]] > 0) do={ /interface bridge port remove [find where interface=ether1] }",
+		"empty config",
 		"/ip dhcp-client add interface=ether1",
 		"/interface wireguard add listen-port=13231",
 		`/v1/edge/enroll`,
@@ -84,10 +85,22 @@ func TestStagedPasteCommandIsOneDetachedLine(t *testing.T) {
 	if strings.Contains(cmd, "\n") {
 		t.Fatal("paste must be a single line")
 	}
+	if len(cmd) > 4096 {
+		t.Fatalf("paste is %d bytes; keep it within Winbox terminal limits", len(cmd))
+	}
 	for _, want := range []string{
 		`/tool fetch url="https://api.example.com/v1/bootstrap/tok/rsc"`,
 		"mode=https",
 		":execute script={ /import file-name=syntropy-stage1.rsc }",
+		// Guarded, idempotent WAN bring-up for wiped (no-defaults) boards.
+		":if ([:len [/interface bridge port find where interface=ether1]] > 0) do={ /interface bridge port remove [find where interface=ether1] }",
+		":if ([:len [/ip dhcp-client find where interface=ether1]] = 0) do={",
+		"/ip dhcp-client add interface=ether1 disabled=no add-default-route=yes use-peer-dns=yes",
+		"/ip dhcp-client enable [find where interface=ether1 disabled=yes]",
+		":if ([:len [/ip dns get servers]] = 0 && [:len [/ip dns get dynamic-servers]] = 0) do={ /ip dns set servers=1.1.1.1,8.8.8.8 }",
+		"/ip dhcp-client find where interface=ether1 status=bound",
+		":while ($synPasteI < 30) do={",
+		`:resolve "api.example.com"`,
 	} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("paste missing %q\n%s", want, cmd)
@@ -96,8 +109,17 @@ func TestStagedPasteCommandIsOneDetachedLine(t *testing.T) {
 	if strings.Contains(cmd, "check-certificate=no") {
 		t.Fatal("public FQDN must validate TLS")
 	}
-	if strings.Contains(cmd, "/ip dhcp-client") || strings.Contains(cmd, "allow-remote-requests") {
-		t.Fatal("paste must not configure WAN — that belongs in the fetched script")
+	for _, forbid := range []string{
+		"allow-remote-requests",
+		"/ip dhcp-client remove",
+		"192.168.88.1",
+		"mac-winbox",
+		"mac-server",
+		"/user set [find name=admin]",
+	} {
+		if strings.Contains(cmd, forbid) {
+			t.Errorf("paste must not contain %q", forbid)
+		}
 	}
 	lab := StagedPasteCommand("https://127.0.0.1/v1/bootstrap/tok/rsc", "", true)
 	if !strings.Contains(lab, "check-certificate=no") {
@@ -105,6 +127,12 @@ func TestStagedPasteCommandIsOneDetachedLine(t *testing.T) {
 	}
 	if !strings.Contains(lab, "dst-path=syntropy-stage1.rsc") {
 		t.Fatal("empty dstFile must default to syntropy-stage1.rsc")
+	}
+	if strings.Contains(lab, ":resolve") {
+		t.Fatal("raw-IP lab host must not :resolve the API address")
+	}
+	if strings.Contains(lab, "\n") || len(lab) > 4096 {
+		t.Fatalf("lab paste must stay one line within terminal limits (%d bytes)", len(lab))
 	}
 }
 
