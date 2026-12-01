@@ -60,7 +60,7 @@ export function InstallKitCard({
         <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <Info className="size-3.5 shrink-0 text-primary" />
           {seed
-            ? "No secrets in this file — the router fetches its own config when it enrolls."
+            ? "One line: the router fetches a single-use 30-minute script and imports it in the background. Factory LAN is left alone until the tunnel is up."
             : "This file contains credentials. Treat it as a password; store offline."}
         </p>
         {rsc ? (

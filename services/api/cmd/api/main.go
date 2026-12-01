@@ -472,6 +472,8 @@ func main() {
 
 		// Zero-touch bootstrap: router fetches .rsc by unguessable path token (no JWT)
 		r.Get("/bootstrap/{token}/rsc", fleetH.FetchBootstrapRSC)
+		// Stage-1 confirm-or-wait poll (flat text; HTTP 200 so /tool fetch keeps the body)
+		r.Get("/bootstrap/{token}/confirm", fleetH.ConfirmStage1)
 		// Router trust anchor for fetch validation (EN-01; TOFU on first import)
 		r.Get("/pki/syntropy-root.crt", fleetH.EdgeCACert)
 		// Phase-B network config script download (public path token)

@@ -520,6 +520,28 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 		processErr = r.pushes.Deliver(ctx, orgID, payload, r.fcm)
+	case "router_stage2":
+		if r.fleet == nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'fleet_unconfigured' WHERE id = $1`, id)
+			return true, nil
+		}
+		var sp struct {
+			RouterID string `json:"router_id"`
+		}
+		if err := json.Unmarshal(payload, &sp); err != nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'dead', last_error = $2 WHERE id = $1`, id, "bad router_stage2 payload")
+			return true, nil
+		}
+		sid, err := uuid.Parse(sp.RouterID)
+		if err != nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'dead', last_error = $2 WHERE id = $1`, id, "bad router_id")
+			return true, nil
+		}
+		processErr = r.fleet.ApplyStage2(ctx, orgID, sid)
+		if processErr != nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = $2 WHERE id = $1`, id, "stage2 deferred: "+processErr.Error())
+			return true, nil
+		}
 	case "router_hardening":
 		if r.fleet == nil {
 			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'fleet_unconfigured' WHERE id = $1`, id)

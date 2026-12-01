@@ -15,18 +15,92 @@ const STAGES: { key: string; label: string }[] = [
   { key: "managed", label: "Managed" },
 ];
 
+const STATUS_STAGES: { key: string; label: string }[] = [
+  { key: "pending_paste", label: "Paste" },
+  { key: "connected", label: "Connected" },
+  { key: "configuring", label: "Configuring" },
+  { key: "ready", label: "Ready" },
+];
+
 export function StageRail({
   stage,
+  provisionStatus,
   online,
   detail,
   lastUpdate,
 }: {
   stage?: string | null;
+  /** Staged bootstrap rail (pending_paste → ready). When set, this wins over provision_stage. */
+  provisionStatus?: string | null;
   /** Tunnel live flag — drives the Online node independently of the stage. */
   online?: boolean;
   detail?: string | null;
   lastUpdate?: string | null;
 }) {
+  if (provisionStatus) {
+    const failed = provisionStatus === "failed";
+    const rank: Record<string, number> = {
+      pending_paste: 1,
+      connected: 2,
+      configuring: 3,
+      ready: 4,
+      failed: 3,
+    };
+    const current = rank[provisionStatus] ?? 1;
+    const line =
+      detail ||
+      (failed
+        ? "Stage 2 failed — regenerate the paste after fixing the cause, or retry from Admin."
+        : provisionStatus === "pending_paste"
+          ? "Paste the one-line command in New Terminal. Factory LAN stays reachable."
+          : provisionStatus === "connected"
+            ? "Tunnel is up. Cancelling rollback and starting stage 2 over the tunnel."
+            : provisionStatus === "configuring"
+              ? "Applying guest network, RADIUS, hotspot, and hardening in small verified steps."
+              : "Router is ready.");
+    return (
+      <div className="rounded-none border border-border bg-card/40 p-4">
+        <ol className="flex items-start" aria-label="Provisioning progress">
+          {STATUS_STAGES.map((s, i) => {
+            const done = !failed && current >= i + 1 && i + 1 < current;
+            const isActive = (failed && i === 2) || (!failed && current === i + 1);
+            const readyDone = !failed && provisionStatus === "ready" && i === 3;
+            return (
+              <li key={s.key} className={"flex items-start" + (i < STATUS_STAGES.length - 1 ? " flex-1" : "")}>
+                <div className="flex flex-col items-center gap-1.5">
+                  <span
+                    className={cn(
+                      "flex size-7 items-center justify-center rounded-none border text-[11px] font-bold",
+                      readyDone || done
+                        ? "border-emerald-500 bg-emerald-500 text-white"
+                        : failed && isActive
+                          ? "border-destructive bg-destructive/10 text-destructive"
+                          : isActive
+                            ? "animate-pulse border-primary bg-primary/10 text-primary"
+                            : "border-border bg-muted text-muted-foreground",
+                    )}
+                  >
+                    {readyDone || done ? <Check className="size-3.5" /> : isActive ? <Loader2 className="size-3.5 animate-spin" /> : i + 1}
+                  </span>
+                  <span className={cn("text-[10px] font-bold uppercase tracking-wider", done || isActive || readyDone ? "text-foreground" : "text-muted-foreground")}>
+                    {s.label}
+                  </span>
+                </div>
+                {i < STATUS_STAGES.length - 1 ? (
+                  <span aria-hidden className={cn("mx-1 mt-3.5 h-0.5 flex-1", current > i + 1 && !failed ? "bg-emerald-500" : "bg-border")} />
+                ) : null}
+              </li>
+            );
+          })}
+        </ol>
+        <p aria-live="polite" className="mt-3 text-[11px] text-muted-foreground">
+          {line}
+          {lastUpdate ? <span className="ml-1 font-mono">· updated {new Date(lastUpdate).toLocaleTimeString()}</span> : null}
+        </p>
+      </div>
+    );
+  }
+
   const rank: Record<string, number> = {
     "": 0,
     seeding: 1,

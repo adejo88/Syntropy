@@ -56,9 +56,10 @@ export function InstallStepBody({
     <div className="space-y-4">
       <StageRail
         stage={status?.provision_stage}
+        provisionStatus={status?.provision_status}
         online={online}
         detail={status?.stage_detail}
-        lastUpdate={status?.telemetry_at}
+        lastUpdate={status?.stage_updated_at ?? status?.telemetry_at}
       />
       <RecoveryCard
         diagnosis={diagnosis}

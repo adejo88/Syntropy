@@ -119,6 +119,8 @@ export type RouterStatus = {
   wg_allowed_ip?: string | null;
   online: boolean;
   provision_stage?: ProvisionStage;
+  provision_status?: "pending_paste" | "connected" | "configuring" | "ready" | "failed" | string;
+  stage2_cursor?: number;
   stage_detail?: string;
   stage_updated_at?: string | null;
   cpu_load_pct?: number | null;
