@@ -201,14 +201,17 @@ func TestSecondOrgEnrollKeepsCatchAllSecret(t *testing.T) {
 	respB := enrollFixture(t, pool, s, tokenB, nasB, orgB)
 	encodedA := base64.RawURLEncoding.EncodeToString(plainA)
 	encodedB := base64.RawURLEncoding.EncodeToString(plainB)
-	if !strings.Contains(respA, "radius_secret="+encodedA) || !strings.Contains(respB, "radius_secret="+encodedB) {
-		t.Fatal("enroll response secret selection changed")
+	if strings.Contains(respA, "radius_secret=") || strings.Contains(respB, "radius_secret=") {
+		t.Fatal("enroll response must not carry radius_secret; stage 2 pushes it over the tunnel")
 	}
-	if !strings.Contains(respA, "radius_host=10.0.0.1") || !strings.Contains(respB, "radius_host=10.0.0.1") {
-		t.Fatal("enroll radius host must be the hub tunnel address")
+	if strings.Contains(respA, "radius_host=") || strings.Contains(respB, "radius_host=") {
+		t.Fatal("enroll response must not carry radius_host in the stage-1 lifeline")
 	}
-	if strings.Contains(respA, platformSecret) || strings.Contains(respB, platformSecret) {
-		t.Fatal("platform secret must not appear in the enroll response")
+	if strings.Contains(respA, encodedA) || strings.Contains(respB, encodedB) || strings.Contains(respA, platformSecret) || strings.Contains(respB, platformSecret) {
+		t.Fatal("org or platform RADIUS secret must not appear in the enroll response")
+	}
+	if !strings.Contains(respA, "edge_user=") || !strings.Contains(respA, "tunnel_ip=") {
+		t.Fatal("enroll response must still carry lifeline tunnel and edge-user fields")
 	}
 	if !nasSecretIs(t, pool, peerA, encodedA) || !nasSecretIs(t, pool, peerB, encodedB) {
 		t.Fatal("tier A nas row is not the org secret")

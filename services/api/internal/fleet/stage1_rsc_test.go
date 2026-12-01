@@ -45,7 +45,14 @@ func TestRenderStage1RSCContract(t *testing.T) {
 		"/interface wireguard add listen-port=13231",
 		`/v1/edge/enroll`,
 		"/v1/bootstrap/confirm-test-token/confirm",
-		"status=ok",
+		"/v1/edge/enroll",
+		`[:typeof [:find $` + seedVarBody + ` "error=ENROLL_REJECTED"]] != "nil"`,
+		`[:typeof [:find $synConfirmBody "status=ok"]] != "nil"`,
+		":if ([:len [/ip dns get servers]] = 0 && [:len [/ip dns get dynamic-servers]] = 0) do={ /ip dns set servers=",
+		"/ip service set api disabled=no address=$" + seedVarSubnet,
+		"you can close this terminal; watch the portal",
+		"$synIfaces",
+		"$synWifi",
 		"syntropy-wg-listen",
 		"dst-port=13231",
 		"list=LAN interface=wg-syntropy",
@@ -73,6 +80,12 @@ func TestRenderStage1RSCContract(t *testing.T) {
 		"bridge-syntropy-hs",
 		"/ip hotspot",
 		"/radius incoming",
+		"radius_secret",
+		"admin_password",
+		"mac_auth_password",
+		"leave this session open",
+		"[:find $" + seedVarBody + " \"error=ENROLL_REJECTED\"] >= 0",
+		`[:find $synConfirmBody "status=ok"] >= 0`,
 	} {
 		if strings.Contains(rsc, forbid) {
 			t.Errorf("stage-1 script must not contain %q", forbid)

@@ -141,9 +141,9 @@ func RenderStage1RSC(p Stage1Params) string {
 	fmt.Fprintf(&b, ":do { :if ([:len [/interface bridge port find where interface=%s]] > 0) do={ /interface bridge port remove [find where interface=%s] } } on-error={}\n", wan, wan)
 	fmt.Fprintf(&b, ":do { /interface list member add list=WAN interface=%s comment=syntropy-wan } on-error={}\n", wan)
 	fmt.Fprintf(&b, ":if ([:len [/ip dhcp-client find where interface=%s]] = 0) do={\n", wan)
-	fmt.Fprintf(&b, "  :do { /ip dhcp-client add interface=%s disabled=no use-peer-dns=no use-peer-ntp=yes add-default-route=yes comment=syntropy-wan } on-error={}\n", wan)
+	fmt.Fprintf(&b, "  :do { /ip dhcp-client add interface=%s disabled=no use-peer-dns=yes use-peer-ntp=yes add-default-route=yes comment=syntropy-wan } on-error={}\n", wan)
 	b.WriteString("}\n")
-	fmt.Fprintf(&b, ":do { /ip dns set servers=%s,%s } on-error={}\n", dns1, dns2)
+	fmt.Fprintf(&b, ":do { :if ([:len [/ip dns get servers]] = 0 && [:len [/ip dns get dynamic-servers]] = 0) do={ /ip dns set servers=%s,%s } } on-error={}\n", dns1, dns2)
 	b.WriteString(":global synWanBound; :set synWanBound false\n")
 	b.WriteString(":global synWanI; :set synWanI 0\n")
 	fmt.Fprintf(&b, ":while ($synWanI < %d) do={\n", wanDHCPWaitSeconds)
@@ -180,32 +180,31 @@ func RenderStage1RSC(p Stage1Params) string {
 	fmt.Fprintf(&b, ":global %s \"%s\"\n", seedVarUUID, nasEsc)
 	b.WriteString(":global " + seedVarBody + "\n")
 	b.WriteString(":set " + seedVarBody + " \"\"\n")
+	// Inventory for the stage-2 wizard: interface names/types, board, ROS, wifi.
+	b.WriteString(":global synROSVer [/system resource get version]\n")
+	b.WriteString(":do { :local synSp [:find $synROSVer \" \"]; :if ([:typeof $synSp] != \"nil\") do={ :set synROSVer [:pick $synROSVer 0 $synSp] } } on-error={}\n")
+	b.WriteString(":global synIfaces; :set synIfaces \"\"\n")
+	b.WriteString(":do { :foreach i in=[/interface find] do={ :local n [/interface get $i name]; :local typ \"\"; :do { :set typ [/interface get $i type] } on-error={}; :if ([:len $synIfaces] > 0) do={ :set synIfaces ($synIfaces . \",\") }; :if ([:len $typ] > 0) do={ :set synIfaces ($synIfaces . $n . \":\" . $typ) } else={ :set synIfaces ($synIfaces . $n) } } } on-error={}\n")
+	b.WriteString(":global synWifi; :set synWifi \"no\"\n")
+	b.WriteString(":do { :if ([:len [/interface wifi find]] > 0) do={ :set synWifi \"yes\" } } on-error={}\n")
+	b.WriteString(":do { :if ([:len [/interface wireless find]] > 0) do={ :set synWifi \"yes\" } } on-error={}\n")
 	fmt.Fprintf(&b, ":do { /tool fetch url=\"%s\" mode=%s%s http-method=post http-data=%s http-header-field=\"Content-Type: application/json\" dst-path=\"syn-enroll.res\" } on-error={ :log error \"SYNTROPY: enroll request failed - check WAN/DNS and re-run the install command\" }\n",
-		enrollURL, enrollMode, certCheck, seedEnrollJSONExpr())
+		enrollURL, enrollMode, certCheck, stage1EnrollJSONExpr())
 	b.WriteString(":if ([:len [/file find where name=\"syn-enroll.res\"]] > 0) do={\n")
 	fmt.Fprintf(&b, "  :set %s [/file get syn-enroll.res contents]\n", seedVarBody)
 	b.WriteString("  :do { /file remove [find where name=\"syn-enroll.res\"] } on-error={}\n")
 	b.WriteString("}\n")
 	fmt.Fprintf(&b, ":global %s do={ :local body $1; :local key $2; :local pos [:find $body ($key . \"=\")]; :if ([:typeof $pos] = \"nil\") do={ :return \"\" }; :local rest [:pick $body ($pos + [:len $key] + 1) [:len $body]]; :local eol [:find $rest \"\\n\"]; :if ([:typeof $eol] = \"nil\") do={ :set eol [:len $rest] }; :if ($eol > 0) do={ :if ([:pick $rest ($eol - 1) $eol] = \"\\r\") do={ :set eol ($eol - 1) } }; :return [:pick $rest 0 $eol] }\n", seedFnField)
 	b.WriteString(":if ([:len $" + seedVarBody + "] = 0) do={ :log error \"SYNTROPY: enrollment got no response\"; :error \"SYNTROPY: enrollment failed\" }\n")
-	b.WriteString(":if ([:find $" + seedVarBody + " \"error=ENROLL_REJECTED\"] >= 0) do={ :log error \"SYNTROPY: enrollment rejected - reissue the paste in Admin\"; :error \"SYNTROPY: enrollment rejected\" }\n")
+	b.WriteString(":if ([:typeof [:find $" + seedVarBody + " \"error=ENROLL_REJECTED\"]] != \"nil\") do={ :log error \"SYNTROPY: enrollment rejected - reissue the paste in Admin\"; :error \"SYNTROPY: enrollment rejected\" }\n")
 	for _, kv := range []struct{ varName, key string }{
 		{seedVarTunnelIP, "tunnel_ip"},
 		{seedVarSubnet, "tunnel_subnet"},
 		{seedVarHubHost, "hub_endpoint_host"},
 		{seedVarHubPort, "hub_endpoint_port"},
 		{seedVarHubKey, "hub_pubkey"},
-		{seedVarHubCoa, "hub_coa_ip"},
-		{seedVarRadHost, "radius_host"},
-		{seedVarRadAuth, "radius_auth_port"},
-		{seedVarRadAcct, "radius_acct_port"},
-		{seedVarRadSecret, "radius_secret"},
 		{seedVarEdgeUser, "edge_user"},
 		{seedVarEdgePass, "edge_password"},
-		{seedVarMacAuth, "mac_auth_password"},
-		{seedVarAdminUser, "admin_user"},
-		{seedVarAdminPass, "admin_password"},
-		{seedVarSyslog, "syslog_host"},
 		{seedVarHubErr, "hub_peer_error"},
 	} {
 		fmt.Fprintf(&b, ":global %s\n:set %s [$%s $%s \"%s\"]\n", kv.varName, kv.varName, seedFnField, seedVarBody, kv.key)
@@ -218,7 +217,9 @@ func RenderStage1RSC(p Stage1Params) string {
 	fmt.Fprintf(&b, "  :do { /user add name=$%s password=$%s group=syntropy-edge comment=syntropy-metrics } on-error={\n", seedVarEdgeUser, seedVarEdgePass)
 	fmt.Fprintf(&b, "    :do { /user set [find name=$%s] password=$%s } on-error={ :log error \"SYNTROPY: edge API user was not created\" }\n", seedVarEdgeUser, seedVarEdgePass)
 	b.WriteString("  }\n")
-	b.WriteString("  :do { /ip service set api disabled=no } on-error={}\n")
+	fmt.Fprintf(&b, "  :if ([:len $%s] > 0) do={\n", seedVarSubnet)
+	fmt.Fprintf(&b, "    :do { /ip service set api disabled=no address=$%s } on-error={ :log warning \"SYNTROPY: could not scope the API service to the tunnel subnet\" }\n", seedVarSubnet)
+	b.WriteString("  }\n")
 	b.WriteString("  :put \"SYNTROPY: edge API user ready\"\n")
 	b.WriteString("}\n\n")
 
@@ -243,7 +244,7 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString("  :if ([:len [/file find where name=\"syn-confirm.res\"]] > 0) do={\n")
 	b.WriteString("    :global synConfirmBody; :set synConfirmBody [/file get syn-confirm.res contents]\n")
 	b.WriteString("    :do { /file remove [find where name=\"syn-confirm.res\"] } on-error={}\n")
-	b.WriteString("    :if ([:find $synConfirmBody \"status=ok\"] >= 0) do={\n")
+	b.WriteString("    :if ([:typeof [:find $synConfirmBody \"status=ok\"]] != \"nil\") do={\n")
 	b.WriteString("      :set synStage1OK true\n")
 	fmt.Fprintf(&b, "      :set synConfirmI %d\n", stage1ConfirmTries)
 	b.WriteString("      :put \"SYNTROPY: hub confirmed the tunnel — rollback cancelled\"\n")
@@ -255,8 +256,25 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString(":if ($synStage1OK != true) do={ :log warning \"SYNTROPY: confirm not received before poll ended — the delay watchdog may still restore the backup\" }\n\n")
 
 	fmt.Fprintf(&b, "/system identity set name=\"%s\"\n", nasEsc)
-	writeMilestone(&b, "stage 1 complete — leave this session open; Admin should show Connected, then Configuring")
+	writeMilestone(&b, "stage 1 complete — you can close this terminal; watch the portal for Connected, then Configuring")
 	b.WriteString("# Factory LAN addressing and admin/MAC-Winbox are unchanged.\n")
 	b.WriteString("# Stage 2 is applied over the tunnel by Syntropy; do not paste another script.\n")
 	return b.String()
+}
+
+// stage1EnrollJSONExpr is the enroll POST body for the staged script. It
+// extends seedEnrollJSONExpr with a nil-safe ROS version and the interface
+// inventory / wireless flag the stage-2 wizard needs.
+func stage1EnrollJSONExpr() string {
+	bs := string(rune(92)) // backslash
+	q := bs + `"`          // RouterOS escaped quote
+	j := func(s string) string { return `"` + s + `"` }
+	return "(" + j(`{`+q+`token`+q+`:`+q) + ` . $` + seedVarToken + ` . ` +
+		j(q+`,`+q+`uuid`+q+`:`+q) + ` . $` + seedVarUUID + ` . ` +
+		j(q+`,`+q+`pubkey`+q+`:`+q) + ` . $` + seedVarPubKey + ` . ` +
+		j(q+`,`+q+`board`+q+`:`+q) + ` . [/system resource get board-name] . ` +
+		j(q+`,`+q+`ros`+q+`:`+q) + ` . $synROSVer . ` +
+		j(q+`,`+q+`interfaces`+q+`:`+q) + ` . $synIfaces . ` +
+		j(q+`,`+q+`wireless`+q+`:`+q) + ` . $synWifi . ` +
+		j(q+`}`) + ")"
 }

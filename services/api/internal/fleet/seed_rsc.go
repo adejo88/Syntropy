@@ -215,7 +215,7 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 	// one-command-per-line execution. Values never contain their own key.
 	fmt.Fprintf(&b, ":global %s do={ :local body $1; :local key $2; :local pos [:find $body ($key . \"=\")]; :if ([:typeof $pos] = \"nil\") do={ :return \"\" }; :local rest [:pick $body ($pos + [:len $key] + 1) [:len $body]]; :local eol [:find $rest \"\\n\"]; :if ([:typeof $eol] = \"nil\") do={ :set eol [:len $rest] }; :if ($eol > 0) do={ :if ([:pick $rest ($eol - 1) $eol] = \"\\r\") do={ :set eol ($eol - 1) } }; :return [:pick $rest 0 $eol] }\n", seedFnField)
 	b.WriteString(":if ([:len $" + seedVarBody + "] = 0) do={ :log error \"SYNTROPY: enrollment got no response - fix connectivity and re-run the install command\"; :error \"SYNTROPY: enrollment failed\" }\n")
-	b.WriteString(":if ([:find $" + seedVarBody + " \"error=ENROLL_REJECTED\"] >= 0) do={ :log error (\"SYNTROPY: enrollment rejected by server - check the token is fresh and reissue if needed\"); :error \"SYNTROPY: enrollment rejected - reissue the seed script\" }\n")
+	b.WriteString(":if ([:typeof [:find $" + seedVarBody + " \"error=ENROLL_REJECTED\"]] != \"nil\") do={ :log error (\"SYNTROPY: enrollment rejected by server - check the token is fresh and reissue if needed\"); :error \"SYNTROPY: enrollment rejected - reissue the seed script\" }\n")
 	for _, kv := range []struct{ varName, key string }{
 		{seedVarTunnelIP, "tunnel_ip"},
 		{seedVarSubnet, "tunnel_subnet"},

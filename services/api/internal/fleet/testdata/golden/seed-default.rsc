@@ -97,7 +97,7 @@
 }
 :global synField do={ :local body $1; :local key $2; :local pos [:find $body ($key . "=")]; :if ([:typeof $pos] = "nil") do={ :return "" }; :local rest [:pick $body ($pos + [:len $key] + 1) [:len $body]]; :local eol [:find $rest "\n"]; :if ([:typeof $eol] = "nil") do={ :set eol [:len $rest] }; :if ($eol > 0) do={ :if ([:pick $rest ($eol - 1) $eol] = "\r") do={ :set eol ($eol - 1) } }; :return [:pick $rest 0 $eol] }
 :if ([:len $synEnrollBody] = 0) do={ :log error "SYNTROPY: enrollment got no response - fix connectivity and re-run the install command"; :error "SYNTROPY: enrollment failed" }
-:if ([:find $synEnrollBody "error=ENROLL_REJECTED"] >= 0) do={ :log error ("SYNTROPY: enrollment rejected by server - check the token is fresh and reissue if needed"); :error "SYNTROPY: enrollment rejected - reissue the seed script" }
+:if ([:typeof [:find $synEnrollBody "error=ENROLL_REJECTED"]] != "nil") do={ :log error ("SYNTROPY: enrollment rejected by server - check the token is fresh and reissue if needed"); :error "SYNTROPY: enrollment rejected - reissue the seed script" }
 :global synTunnelIP
 :set synTunnelIP [$synField $synEnrollBody "tunnel_ip"]
 :global synTunnelSubnet

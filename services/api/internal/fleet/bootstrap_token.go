@@ -56,7 +56,7 @@ func StagedPasteCommand(downloadURL, dstFile string, https bool) string {
 	}
 	prelude := stagedPasteWANPrelude(pasteWANIface, hostOnlyNoPort(downloadURL), pasteDHCPWaitSeconds)
 	fetch := fmt.Sprintf(
-		`:do { /file remove [find where name~"%s"] } on-error={}; :do { /tool fetch url="%s" mode=%s dst-path=%s%s } on-error={ :put "SYNTROPY: download failed — check WAN, DNS, and the certificate" }; :if ([:len [/file find where name~"%s"]] > 0) do={ :execute script={ /import file-name=%s } file=syntropy-import-out.txt; :put "SYNTROPY: import started in the background — watch : /log print where message~\"SYNTROPY\"" } else={ :put "SYNTROPY: no file downloaded — import skipped" }`,
+		`:do { /file remove [find where name~"%s"] } on-error={}; :do { /tool fetch url="%s" mode=%s dst-path=%s%s } on-error={ :put "SYNTROPY: download failed — check WAN, DNS, and the certificate" }; :if ([:len [/file find where name~"%s"]] > 0) do={ :execute script={ /import file-name=%s } file=syntropy-import-out.txt; :put "SYNTROPY: import started in the background — you can close this terminal; watch the portal for Connected, then Configuring (device log: /log print where message~\"SYNTROPY\")" } else={ :put "SYNTROPY: no file downloaded — import skipped" }`,
 		dstFile, downloadURL, mode, dstFile, extra, dstFile, dstFile,
 	)
 	return prelude + "; " + fetch

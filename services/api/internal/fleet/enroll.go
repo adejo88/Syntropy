@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -64,6 +65,10 @@ type EnrollRequest struct {
 	PubKey string `json:"pubkey"`
 	Board  string `json:"board"`
 	ROMS   string `json:"ros"`
+	// Interfaces is a comma-separated "name" or "name:type" list collected
+	// by stage 1 for the operator's stage-2 wizard. Wireless is "yes"/"no".
+	Interfaces string `json:"interfaces"`
+	Wireless   string `json:"wireless"`
 }
 
 // EnrollIssue is what token issuance returns to the operator/UI: the raw
@@ -482,6 +487,7 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
+	s.storeEnrollInventory(ctx, routerID, req)
 
 	hubPeerErr := ""
 	if s.hub == nil || !s.hub.Enabled() {
@@ -564,24 +570,85 @@ func buildEnrollResponse(d enrollResponseData) string {
 		write("hub_endpoint_port", fmt.Sprintf("%d", d.HubEndpointPort))
 	}
 	write("hub_pubkey", d.HubPubKey)
-	write("hub_coa_ip", d.HubCoaIP)
-	write("radius_host", d.RadiusHost)
-	if d.RadiusAuthPort > 0 {
-		write("radius_auth_port", fmt.Sprintf("%d", d.RadiusAuthPort))
-	}
-	if d.RadiusAcctPort > 0 {
-		write("radius_acct_port", fmt.Sprintf("%d", d.RadiusAcctPort))
-	}
-	write("radius_secret", d.RadiusSecret)
+	// Stage 1 is a lifeline only: RADIUS, MAC-auth, admin, CoA, and syslog
+	// secrets stay server-side and are pushed in stage 2 over the tunnel.
 	write("edge_user", d.EdgeUser)
 	write("edge_password", d.EdgePassword)
-	write("mac_auth_password", d.MacAuthPassword)
-	write("admin_user", d.AdminUser)
-	write("admin_password", d.AdminPassword)
-	write("syslog_host", d.SyslogHost)
 	write("hub_peer_error", d.HubPeerError)
-	write("config_version", "1")
+	write("config_version", "2")
 	return b.String()
+}
+
+// storeEnrollInventory records the board/ROS/interface list the stage-1
+// script reported so the stage-2 wizard can offer real ports, not a template.
+func (s *Service) storeEnrollInventory(ctx context.Context, routerID uuid.UUID, req EnrollRequest) {
+	if s.pool == nil {
+		return
+	}
+	items := parseEnrollInterfaces(req.Interfaces)
+	if strings.EqualFold(strings.TrimSpace(req.Wireless), "yes") {
+		hasWifi := false
+		for _, it := range items {
+			t := strings.ToLower(it.Type)
+			n := strings.ToLower(it.Name)
+			if strings.Contains(t, "wlan") || strings.Contains(t, "wifi") || strings.HasPrefix(n, "wlan") || strings.HasPrefix(n, "wifi") {
+				hasWifi = true
+				break
+			}
+		}
+		if !hasWifi {
+			items = append(items, RouterInterface{Name: "wireless", Type: "wifi", Source: "enroll", Running: true})
+		}
+	}
+	var raw []byte
+	if len(items) > 0 {
+		raw, _ = json.Marshal(items)
+	}
+	board := telemetryStr(req.Board)
+	ros := telemetryStr(req.ROMS)
+	if len(raw) == 0 && board == "" && ros == "" {
+		return
+	}
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE routers SET
+			last_interfaces = CASE WHEN $2::jsonb IS NULL THEN last_interfaces ELSE $2::jsonb END,
+			last_interfaces_at = CASE WHEN $2::jsonb IS NULL THEN last_interfaces_at ELSE NOW() END,
+			board_name = COALESCE(NULLIF($3, ''), board_name),
+			os_version = COALESCE(NULLIF($4, ''), os_version),
+			updated_at = NOW()
+		WHERE id = $1
+	`, routerID, raw, board, ros)
+}
+
+// parseEnrollInterfaces splits a comma-separated "name" or "name:type" list.
+func parseEnrollInterfaces(raw string) []RouterInterface {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var items []RouterInterface
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, typ := part, ""
+		if i := strings.IndexByte(part, ':'); i > 0 {
+			name, typ = part[:i], part[i+1:]
+		}
+		name, typ = strings.TrimSpace(name), strings.TrimSpace(typ)
+		if !ifaceRe.MatchString(name) {
+			continue
+		}
+		if typ != "" && !ifaceRe.MatchString(typ) {
+			typ = ""
+		}
+		items = append(items, RouterInterface{
+			Name: name, Type: typ, Source: "enroll", Running: true,
+			IsWANCandidate: strings.EqualFold(name, "ether1"),
+		})
+	}
+	return items
 }
 
 // reject collapses every internal failure to ErrEnrollRejected (the device
