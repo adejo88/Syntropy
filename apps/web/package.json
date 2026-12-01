@@ -9,7 +9,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "seed": "bash ../../scripts/seed-data.sh",
-    "test": "node --experimental-strip-types --test src/lib/hotspot-login.test.ts src/lib/handoff.test.ts src/lib/amenities.test.ts src/lib/session-restore.test.ts src/lib/captive.test.ts src/lib/api-base.test.ts src/lib/session-stats.test.ts src/lib/voucher-code.test.ts src/lib/voucher-print.test.ts src/lib/install-diagnostics.test.ts src/lib/provisioning.test.ts src/lib/router-actions.test.ts src/lib/qr-svg.test.ts src/lib/audit-volume.test.ts src/lib/audit-details.test.ts src/lib/settings.test.ts src/lib/money.test.ts src/lib/customer-account.test.ts src/lib/platform-api.test.ts src/lib/admin-host.test.ts src/lib/platform-session.test.ts src/lib/platform-phase1.test.ts src/lib/billing.test.ts src/lib/registration.test.ts"
+    "test": "node --experimental-strip-types --test src/lib/hotspot-login.test.ts src/lib/handoff.test.ts src/lib/amenities.test.ts src/lib/session-restore.test.ts src/lib/captive.test.ts src/lib/api-base.test.ts src/lib/session-stats.test.ts src/lib/voucher-code.test.ts src/lib/voucher-print.test.ts src/lib/install-diagnostics.test.ts src/lib/provisioning.test.ts src/lib/router-actions.test.ts src/lib/stage2.test.ts src/lib/qr-svg.test.ts src/lib/audit-volume.test.ts src/lib/audit-details.test.ts src/lib/settings.test.ts src/lib/money.test.ts src/lib/customer-account.test.ts src/lib/platform-api.test.ts src/lib/admin-host.test.ts src/lib/platform-session.test.ts src/lib/platform-phase1.test.ts src/lib/billing.test.ts src/lib/registration.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

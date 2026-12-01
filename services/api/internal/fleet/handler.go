@@ -1153,6 +1153,9 @@ func writeFleetErr(w http.ResponseWriter, err error) {
 	if platformbilling.WriteHTTP(w, err) {
 		return
 	}
+	if writeStage2Validation(w, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, ErrBootstrapFrozen):
 		httpx.WriteError(w, http.StatusConflict, "BOOTSTRAP_FROZEN", "Bootstrap is frozen for this router")
