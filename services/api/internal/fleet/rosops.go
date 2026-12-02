@@ -235,7 +235,8 @@ func singleDeviceOps(bridge string) []ConfigOp {
 		rmWhere("/ip/hotspot/user/profile", map[string]string{"name": "syntropy-1dev"}),
 		addOp("/ip/hotspot/user/profile", map[string]string{
 			"name": "syntropy-1dev", "shared-users": "1", "transparent-proxy": "no",
-			"keepalive-timeout": "none", "status-autorefresh": "none",
+			"keepalive-timeout": "none", "idle-timeout": "none", "status-autorefresh": "none",
+			"add-mac-cookie": "yes", "mac-cookie-timeout": MacCookieTimeout,
 		}),
 		setOp("/ip/hotspot/user/profile", map[string]string{"name": "default"}, map[string]string{"shared-users": "unlimited"}),
 		setOp("/ip/hotspot", map[string]string{"name": "hs-syntropy"}, map[string]string{"addresses-per-mac": "1"}),

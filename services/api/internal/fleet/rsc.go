@@ -549,12 +549,12 @@ func RenderRSC(p BootstrapParams) string {
 	// (4-minute ghost sweep) and the FreeRADIUS simul_count_query (90-second
 	// live window) both depend on it. Profile matches the RADIUS attribute so
 	// the two can never disagree.
-	fmt.Fprintf(&b, "    radius-accounting=yes radius-interim-update=1m \\\n")
+	fmt.Fprintf(&b, "    radius-accounting=yes radius-interim-update=received \\\n")
 	fmt.Fprintf(&b, "    login-by=%s \\\n", loginBy)
 	fmt.Fprintf(&b, "    http-cookie-lifetime=1d html-directory=hotspot%s \\\n", macAuth)
 	fmt.Fprintf(&b, "    hotspot-address=%s dns-name=%s\n", hsGWIP, escapeRSC(dnsName))
 	b.WriteString(":do { /ip hotspot remove [find name=hs-syntropy] } on-error={}\n")
-	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m\n", GuestVLANName)
+	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m keepalive-timeout=none\n", GuestVLANName)
 	WriteSingleDeviceEnforcement(&b, GuestVLANName, p.AntiSharing)
 
 	// HP-15: per-tier hotspot user profiles so the Mikrotik-Group reply always
@@ -565,7 +565,10 @@ func RenderRSC(p BootstrapParams) string {
 	// 1, 7 and 9 - MT-04) names profiles that do not exist. 1dev is created or
 	// tuned by the single-device block above; re-adding it here is harmless.
 	for n := 1; n <= 10; n++ {
-		fmt.Fprintf(&b, ":do { /ip hotspot user profile add name=syntropy-%ddev shared-users=%d transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}\n", n, n)
+		// add creates a missing tier; set tunes one an older bootstrap made.
+		tier := fmt.Sprintf("shared-users=%d transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=%s", n, MacCookieTimeout)
+		fmt.Fprintf(&b, ":do { /ip hotspot user profile add name=syntropy-%ddev %s } on-error={}\n", n, tier)
+		fmt.Fprintf(&b, ":do { /ip hotspot user profile set [find name=syntropy-%ddev] %s } on-error={}\n", n, tier)
 	}
 
 	// --- 5. Fetch Captive Portal HTML Templates ---

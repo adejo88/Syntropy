@@ -169,6 +169,12 @@ func ValidateStage2Spec(spec Stage2Spec, in Stage2ValidateInput) []Stage2Issue {
 			if dns == "" {
 				add(prefix+".dns_name", "dns_required", "error", "Hotspot DNS name is required")
 			}
+			for _, host := range svc.WalledGarden {
+				if probe, ok := captiveProbeHost(host); ok {
+					add(prefix+".walled_garden", "walled_garden_probe", "error",
+						host+" covers "+probe+", the address phones check to detect a login page. Allowing it stops the login page from opening.")
+				}
+			}
 			if svc.HTTPS && strings.TrimSpace(svc.Certificate) == "" {
 				add(prefix+".https", "https_needs_cert", "error",
 					"HTTPS login requires a certificate already on the board (do not use a self-signed default — it breaks captive-portal detection)")
@@ -288,4 +294,38 @@ func ApplyCompleteSiteKit(spec *Stage2Spec, inventory []RouterInterface) {
 		spec.Services[i].Interfaces = leftover()
 	}
 	spec.Normalize()
+}
+
+// captiveProbeHosts are the OS captive-portal probes. Opening any of them in
+// the walled garden makes the phone think it is online, so the login page
+// never pops up.
+var captiveProbeHosts = []string{
+	"captive.apple.com", "www.apple.com", "www.appleiphonecell.com", "www.itools.info",
+	"www.ibook.info", "www.airport.us", "www.thinkdifferent.us",
+	"connectivitycheck.gstatic.com", "connectivitycheck.android.com", "clients3.google.com",
+	"www.google.com", "www.gstatic.com",
+	"www.msftconnecttest.com", "www.msftncsi.com", "ipv6.msftconnecttest.com",
+	"detectportal.firefox.com", "nmcheck.gnome.org", "network-test.debian.org",
+}
+
+// captiveProbeHost reports the probe a walled-garden dst-host would allow.
+// A plain host matches exactly; "*.example.com" or "*example.com" matches
+// its subdomains, as RouterOS dst-host wildcards do.
+func captiveProbeHost(entry string) (string, bool) {
+	h := strings.ToLower(strings.TrimSpace(entry))
+	h = strings.TrimSuffix(h, ".")
+	if h == "" {
+		return "", false
+	}
+	wild := strings.HasPrefix(h, "*")
+	suffix := strings.TrimPrefix(strings.TrimPrefix(h, "*"), ".")
+	for _, p := range captiveProbeHosts {
+		if p == h {
+			return p, true
+		}
+		if wild && suffix != "" && (p == suffix || strings.HasSuffix(p, "."+suffix)) {
+			return p, true
+		}
+	}
+	return "", false
 }

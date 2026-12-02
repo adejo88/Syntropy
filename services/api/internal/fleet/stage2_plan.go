@@ -348,14 +348,19 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost string) Stage2Step
 		dnsName = DefaultHotspotDNSName
 	}
 	iface := serviceIface(svc)
-	loginBy := "http-pap,cookie"
+	// mac-cookie re-logs a returning phone in without the portal; the cookie
+	// is dropped on logout, Disconnect and Session-Timeout, not on idle.
+	loginBy := "http-pap,cookie,mac-cookie"
+	if macAuth != "" {
+		loginBy = "http-pap,mac,cookie,mac-cookie"
+	}
 	if svc.HTTPS && strings.TrimSpace(svc.Certificate) != "" {
-		loginBy = "https,http-pap,cookie"
+		loginBy = "https," + loginBy
 	}
 	profile := map[string]string{
 		"name": "syntropy-profile", "use-radius": "yes", "nas-port-type": "wireless-802.11",
 		"radius-accounting": "yes", "radius-interim-update": RadiusInterim,
-		"login-by": loginBy, "html-directory": "hotspot",
+		"login-by": loginBy, "http-cookie-lifetime": "1d", "html-directory": "hotspot",
 		"hotspot-address": hsGWIP, "dns-name": dnsName,
 	}
 	if svc.HTTPS && strings.TrimSpace(svc.Certificate) != "" {
@@ -368,11 +373,13 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost string) Stage2Step
 		rmWhere("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}),
 		addOp("/ip/hotspot/profile", profile),
 		rmWhere("/ip/hotspot", map[string]string{"name": "hs-syntropy"}),
-		addOp("/ip/hotspot", map[string]string{"name": "hs-syntropy", "interface": iface, "address-pool": "syntropy-hs-pool", "profile": "syntropy-profile"}),
+		// idle-timeout only reaps hosts that never logged in; keepalive none
+		// keeps a locked phone (no ping replies) from being logged out.
+		addOp("/ip/hotspot", map[string]string{"name": "hs-syntropy", "interface": iface, "address-pool": "syntropy-hs-pool", "profile": "syntropy-profile", "idle-timeout": "5m", "keepalive-timeout": "none"}),
 	}
+	hsOps = append(hsOps, deviceTierProfileOps()...)
 	if macAuth != "" {
-		macLogin := loginBy + ",mac,mac-cookie"
-		hsOps = append(hsOps, setOp("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}, map[string]string{"mac-auth-password": macAuth, "login-by": macLogin}))
+		hsOps = append(hsOps, setOp("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}, map[string]string{"mac-auth-password": macAuth}))
 	}
 	if dnsName != "" {
 		hsOps = append(hsOps,
@@ -537,4 +544,26 @@ func splitComma(s string) []string {
 		}
 	}
 	return out
+}
+
+// deviceTierProfileOps creates syntropy-1dev..10dev, the profiles the RADIUS
+// Mikrotik-Group reply names (radiuswriter/attrs.go). A missing group fails
+// the login, so every tier exists; RADIUS Port-Limit and timeouts stay
+// authoritative.
+func deviceTierProfileOps() []ConfigOp {
+	ops := make([]ConfigOp, 0, 20)
+	for n := 1; n <= 10; n++ {
+		name := fmt.Sprintf("syntropy-%ddev", n)
+		params := map[string]string{
+			"shared-users":      fmt.Sprintf("%d", n),
+			"keepalive-timeout": "none", "idle-timeout": "none", "status-autorefresh": "none",
+			"transparent-proxy": "no", "add-mac-cookie": "yes", "mac-cookie-timeout": MacCookieTimeout,
+		}
+		// Add when missing, then set: removing a profile would log out the
+		// sessions that use it on a re-apply.
+		add := addOp("/ip/hotspot/user/profile", map[string]string{"name": name})
+		add.Optional = true
+		ops = append(ops, add, setOp("/ip/hotspot/user/profile", map[string]string{"name": name}, params))
+	}
+	return ops
 }

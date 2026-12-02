@@ -49,30 +49,47 @@ test("allows only the router dns-name, not *.wifi", () => {
   );
 });
 
-test("auto-POST prefers the DNS-free hotspot gateway IP", () => {
+test("auto-POST prefers this router's own DNS-free gateway IP", () => {
   const hosts = ["shop.wifi"];
-  const fallback = hotspotLoginFallback("shop.wifi", "http://10.10.0.1/login");
-  assert.equal(fallback, "http://10.10.0.1/login");
-  // The IP-form fallback wins over the dns-name link-login: the auto-POST
-  // must not depend on the client resolving the NAS name (2026-10-05 bench).
-  assert.equal(
-    resolveHotspotLogin("http://shop.wifi/login", hosts, fallback),
-    "http://10.10.0.1/login",
-  );
-  assert.equal(
-    resolveHotspotLogin("https://evil.example/steal", hosts, fallback),
-    fallback,
-  );
-  assert.equal(resolveHotspotLogin("", hosts, fallback), fallback);
+  for (const [gw, want] of [
+    ["10.20.3.1", "http://10.20.3.1/login"],
+    ["10.54.0.1", "http://10.54.0.1/login"],
+    ["10.10.0.1", "http://10.10.0.1/login"],
+  ] as const) {
+    const fallback = hotspotLoginFallback({ hotspot_gateway_ip: gw });
+    assert.equal(fallback, want, gw);
+    // The IP-form target wins over the dns-name link-login: the auto-POST
+    // must not depend on the client resolving the NAS name (2026-10-05 bench).
+    assert.equal(resolveHotspotLogin("http://shop.wifi/login", hosts, fallback), want);
+    assert.equal(resolveHotspotLogin("https://evil.example/steal", hosts, fallback), want);
+    assert.equal(resolveHotspotLogin("", hosts, fallback), want);
+  }
 });
 
-test("falls back to the built-in NAS login URL when router config is empty", () => {
-  const fallback = hotspotLoginFallback(null, null);
-  assert.equal(fallback, "http://10.10.0.1/login");
+test("never guesses another router's subnet", () => {
+  // A 10.20.x router must not be sent to 10.10.0.1 just because the API did
+  // not know its gateway: the router's own link-login is the right target.
+  for (const info of [
+    null,
+    undefined,
+    {},
+    { hotspot_gateway_ip: "" },
+    { hotspot_gateway_ip: "8.8.8.8" },
+    { hotspot_gateway_ip: "not-an-ip" },
+    { hotspot_login_base_url: "http://10.10.0.1/login" },
+  ]) {
+    assert.equal(hotspotLoginFallback(info), null, JSON.stringify(info));
+  }
   assert.equal(
-    resolveHotspotLogin("", [], fallback),
-    "http://10.10.0.1/login",
+    resolveHotspotLogin("http://10.20.3.1/login", [], null),
+    "http://10.20.3.1/login",
   );
+  assert.equal(
+    resolveHotspotLogin("http://shop.wifi/login", ["shop.wifi"], null),
+    "http://shop.wifi/login",
+  );
+  assert.equal(resolveHotspotLogin("https://evil.example/login", [], null), null);
+  assert.equal(resolveHotspotLogin("", [], null), null);
 });
 
 test("safeDestination keeps http(s) URLs and drops everything else", () => {

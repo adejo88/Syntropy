@@ -387,7 +387,9 @@ func (p *Provisioner) RevealCredentials(ctx context.Context, entitlementID uuid.
 	return out, nil
 }
 
-// VoucherProofOK is true when the submitted code hashes to the voucher bound to this entitlement.
+// VoucherProofOK is true when the submitted code hashes to the voucher that
+// bought this entitlement. Every redemption of a shared code is its own grant,
+// so match on source_id, not on the voucher's last redeemed_entitlement_id.
 //
 // codes is the per-org keyed hasher (AAA-04 / D4). Both digest forms are
 // matched because rows issued before the migration still hold a bare sha256.
@@ -411,8 +413,9 @@ func VoucherProofOK(ctx context.Context, pool *pgxpool.Pool, codes *voucherhash.
 	var n int
 	err := pool.QueryRow(ctx, `
 		SELECT 1 FROM vouchers v
-		JOIN entitlements e ON e.id = v.redeemed_entitlement_id
-		WHERE v.redeemed_entitlement_id = $1 AND v.org_id = $2
+		JOIN entitlements e ON e.org_id = v.org_id
+		     AND ((e.source = 'voucher' AND e.source_id = v.id) OR e.id = v.redeemed_entitlement_id)
+		WHERE e.id = $1 AND v.org_id = $2
 		  AND v.code_hash IN ($3, $4)
 		  AND e.status IN ('active','grace') AND e.expires_at > NOW()
 		LIMIT 1

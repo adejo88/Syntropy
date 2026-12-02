@@ -22,7 +22,13 @@ const (
 
 	DefaultTimezone  = "Africa/Lagos"
 	DefaultNTPServer = "time.cloudflare.com"
-	RadiusInterim    = "5m"
+	// RadiusInterim "received" makes the router use the Acct-Interim-Interval
+	// RADIUS returns (60 s, radiuswriter/attrs.go). A fixed 5m outran the 150 s
+	// simultaneous-use window and acctsync CloseStale.
+	RadiusInterim = "received"
+	// MacCookieTimeout lets a returning phone log in by MAC cookie for the
+	// longest voucher we sell. RADIUS Session-Timeout still ends the session.
+	MacCookieTimeout = "31d"
 	// HotspotProfileSharedUsers is set high so RADIUS Simultaneous-Use /
 	// Mikrotik-Rate-Limit from the voucher/plan are authoritative. The
 	// factory default of 1 would cap every voucher at one device.

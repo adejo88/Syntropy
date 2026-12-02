@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -246,3 +247,129 @@ func flattenPlan(steps []Stage2Step) (ids, all string) {
 	}
 	return strings.Join(idList, ","), blob.String()
 }
+
+// Voucher sessions must survive a sleeping phone and a dropped Wi-Fi link:
+// mac-cookie re-logs the same phone in, keepalive never kicks a dozing
+// phone, and the router takes the RADIUS Acct-Interim-Interval so the 150 s
+// simultaneous-use window and acctsync CloseStale agree with the router.
+func TestStage2PlanHotspotSessionProfiles(t *testing.T) {
+	base := Stage2Service{
+		Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"},
+		GatewayCIDR: "10.20.0.1/24", PoolRanges: "10.20.0.10-10.20.0.250", DNSName: "login.hotspot",
+	}
+	cases := []struct {
+		name    string
+		svc     func(Stage2Service) Stage2Service
+		macAuth string
+		loginBy string
+	}{
+		{"default", func(s Stage2Service) Stage2Service { return s }, "", "http-pap,cookie,mac-cookie"},
+		{"mac auth", func(s Stage2Service) Stage2Service { return s }, "mac-secret", "http-pap,mac,cookie,mac-cookie"},
+		{"https", func(s Stage2Service) Stage2Service { s.HTTPS, s.Certificate = true, "portal-cert"; return s }, "", "https,http-pap,cookie,mac-cookie"},
+	}
+	for _, c := range cases {
+		step := planHotspotServer(c.svc(base), c.macAuth, "portal.example.com")
+		profile := lastProfileParams(step.Ops, "syntropy-profile")
+		if profile["login-by"] != c.loginBy {
+			t.Errorf("%s: login-by %q, want %q", c.name, profile["login-by"], c.loginBy)
+		}
+		if got := hotspotProfileParam(step.Ops, "radius-interim-update"); got != "received" {
+			t.Errorf("%s: radius-interim-update %q, want received", c.name, got)
+		}
+		if got := hotspotProfileParam(step.Ops, "http-cookie-lifetime"); got != "1d" {
+			t.Errorf("%s: http-cookie-lifetime %q, want 1d", c.name, got)
+		}
+		server := opParams(step.Ops, "/ip/hotspot", "add", "hs-syntropy")
+		if server["idle-timeout"] != "5m" || server["keepalive-timeout"] != "none" {
+			t.Errorf("%s: hotspot server idle=%q keepalive=%q", c.name, server["idle-timeout"], server["keepalive-timeout"])
+		}
+		for n := 1; n <= 10; n++ {
+			name := "syntropy-" + itoaTest(n) + "dev"
+			if opParams(step.Ops, "/ip/hotspot/user/profile", "add", name) == nil {
+				t.Errorf("%s: %s is never created", c.name, name)
+			}
+			p := opParams(step.Ops, "/ip/hotspot/user/profile", "set", name)
+			want := map[string]string{
+				"shared-users": itoaTest(n), "keepalive-timeout": "none", "idle-timeout": "none",
+				"status-autorefresh": "none", "transparent-proxy": "no",
+				"add-mac-cookie": "yes", "mac-cookie-timeout": MacCookieTimeout,
+			}
+			for k, v := range want {
+				if p[k] != v {
+					t.Errorf("%s: %s %s=%q, want %q", c.name, name, k, p[k], v)
+				}
+			}
+		}
+		if got := opParams(step.Ops, "/ip/hotspot/user/profile", "set", "default")["shared-users"]; got != HotspotProfileSharedUsers {
+			t.Errorf("%s: default shared-users %q", c.name, got)
+		}
+	}
+	if MacCookieTimeout != "31d" {
+		t.Fatalf("MacCookieTimeout %q", MacCookieTimeout)
+	}
+}
+
+func TestValidateRejectsCaptiveProbeHostsInWalledGarden(t *testing.T) {
+	for _, host := range []string{
+		"captive.apple.com", "*.apple.com", "www.apple.com", "connectivitycheck.gstatic.com",
+		"*.gstatic.com", "clients3.google.com", "www.msftconnecttest.com", "detectportal.firefox.com",
+		"connectivitycheck.android.com", "CAPTIVE.APPLE.COM",
+	} {
+		spec := DefaultStage2Spec(Stage2DefaultsInput{NasIdentifier: "syn-x", Inventory: sampleInventory()})
+		hs := spec.FirstService(ServiceModeHotspot)
+		hs.Interfaces = []string{"ether3"}
+		hs.WalledGarden = []string{"pay.example.com", host}
+		issues := ValidateStage2Spec(spec, Stage2ValidateInput{Inventory: sampleInventory()})
+		found := false
+		for _, is := range issues {
+			if is.Code == "walled_garden_probe" && is.Severity == "error" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: walled garden must refuse an OS captive probe host, got %+v", host, issues)
+		}
+	}
+	spec := DefaultStage2Spec(Stage2DefaultsInput{NasIdentifier: "syn-x", Inventory: sampleInventory()})
+	hs := spec.FirstService(ServiceModeHotspot)
+	hs.Interfaces = []string{"ether3"}
+	hs.WalledGarden = []string{"pay.example.com", "*.paystack.co", "apple.com.ng"}
+	for _, is := range ValidateStage2Spec(spec, Stage2ValidateInput{Inventory: sampleInventory()}) {
+		if is.Code == "walled_garden_probe" {
+			t.Fatalf("payment hosts are fine: %+v", is)
+		}
+	}
+}
+
+func opParams(ops []ConfigOp, menu, action, name string) map[string]string {
+	var out map[string]string
+	for _, op := range ops {
+		if op.Menu != menu || op.Action != action {
+			continue
+		}
+		if op.Params["name"] == name || op.Match["name"] == name {
+			out = op.Params
+		}
+	}
+	return out
+}
+
+// lastProfileParams merges the add and later sets of one hotspot server profile.
+func lastProfileParams(ops []ConfigOp, name string) map[string]string {
+	out := map[string]string{}
+	for _, op := range ops {
+		if op.Menu != "/ip/hotspot/profile" || (op.Params["name"] != name && op.Match["name"] != name) {
+			continue
+		}
+		for k, v := range op.Params {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func hotspotProfileParam(ops []ConfigOp, key string) string {
+	return lastProfileParams(ops, "syntropy-profile")[key]
+}
+
+func itoaTest(n int) string { return fmt.Sprintf("%d", n) }

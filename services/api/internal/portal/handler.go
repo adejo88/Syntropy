@@ -204,7 +204,10 @@ func (h *Handler) ListPackages(w http.ResponseWriter, r *http.Request) {
 		"hotspot_dns_name":       dnsName,
 		"hotspot_login_base_url": rt.HotspotLoginBaseURL,
 		"hotspot_login_hosts":    hosts,
-		"items":                  out,
+		// This router's own bridge address: the DNS-free login target. Empty
+		// when unknown, and the portal then uses the router's link-login.
+		"hotspot_gateway_ip": h.fleet.RouterHotspotGatewayIP(r.Context(), rt.ID),
+		"items":              out,
 	})
 }
 

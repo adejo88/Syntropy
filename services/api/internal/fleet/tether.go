@@ -69,7 +69,7 @@ func WriteSingleDeviceEnforcement(b *strings.Builder, hotspotBridge string, enab
 	// MikroTik-Group, the fallback is fail-closed (one device), and the
 	// syntropy-Ndev profiles are the explicit widening path.
 	b.WriteString(":do { /ip hotspot user profile add name=syntropy-1dev shared-users=1 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}\n")
-	b.WriteString(":do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=1 keepalive-timeout=none status-autorefresh=none } on-error={}\n")
+	b.WriteString(":do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=1 keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=" + MacCookieTimeout + " } on-error={}\n")
 	b.WriteString(":do { /ip hotspot user profile set [find name=default] shared-users=1 } on-error={}\n")
 	b.WriteString(":do { /ip hotspot set [find name=hs-syntropy] addresses-per-mac=1 } on-error={}\n")
 }

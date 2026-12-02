@@ -35,10 +35,11 @@ awk '
 mv "${tmp}.clean" "$tmp"
 
 # HP-06: count only live sessions — a session stops counting once interim
-# updates cease (RouterOS sends Acct-Interim-Interval=60s), so a device that
+# updates cease (RouterOS sends Acct-Interim-Interval=60s; 150s allows two
+# missed interims plus slack, inside CloseStale's 4m), so a device that
 # roamed between APs (new Calling-Station-Id) is not locked out for the
 # CloseStale window. COALESCE keeps old rows without acctupdatetime working.
-printf '\nsimul_count_query = "SELECT COUNT(DISTINCT callingstationid) FROM ${acct_table1} WHERE username = '"'"'%%{SQL-User-Name}'"'"' AND acctstoptime IS NULL AND callingstationid <> '"'"'%%{Calling-Station-Id}'"'"' AND COALESCE(acctupdatetime, acctstarttime) > NOW() - INTERVAL '"'"'90 seconds'"'"'"\n' >> "$tmp"
+printf '\nsimul_count_query = "SELECT COUNT(DISTINCT callingstationid) FROM ${acct_table1} WHERE username = '"'"'%%{SQL-User-Name}'"'"' AND acctstoptime IS NULL AND callingstationid <> '"'"'%%{Calling-Station-Id}'"'"' AND COALESCE(acctupdatetime, acctstarttime) > NOW() - INTERVAL '"'"'150 seconds'"'"'"\n' >> "$tmp"
 
 # Point only authorize_reply_query at radreply_auth. Other statements keep radreply.
 awk '
