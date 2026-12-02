@@ -507,6 +507,11 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 			}
 		}
 	case "revoke", "coa_disconnect":
+		if eventType == "coa_disconnect" && isTakeoverPayload(payload) {
+			// Keeps credentials: only the old phone's session ends.
+			processErr = r.TakeoverKicker().Kick(ctx, orgID, payload)
+			break
+		}
 		processErr = r.handleCoA(ctx, id, orgID, payload, "disconnect")
 	case "send_sms":
 		processErr = r.handleSMS(ctx, id, orgID, payload)

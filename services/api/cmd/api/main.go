@@ -39,6 +39,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/onboard"
 	"github.com/salanium/syntropy/services/api/internal/opay"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
+	"github.com/salanium/syntropy/services/api/internal/outbox"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
@@ -232,6 +233,10 @@ func main() {
 	restoreSvc := restore.NewService(pool)
 	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
 	agentSvc := agents.NewService(pool, tokenSvc).WithKMS(kmsProvider).WithCodeHasher(codeHasher).WithProvisioner(prov).WithRestore(restoreSvc)
+	// Voucher takeover kicks the old phone through the worker's CoA path
+	// (router-API fallback), synchronously with a short timeout.
+	takeoverKicker := outbox.NewRunner(pool, nil, hubClient, nil, nil).WithFleet(fleetSvc).WithRadiusSecret(cfg.RadiusSecret).TakeoverKicker()
+	agentSvc = agentSvc.WithTakeover(cfg.VoucherTakeover, takeoverKicker)
 	if cfg.PlatformBilling {
 		agentSvc = agentSvc.WithPlatformBilling(true)
 	}

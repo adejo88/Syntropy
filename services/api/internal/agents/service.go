@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -58,6 +59,8 @@ type Service struct {
 	provision       *radiuswriter.Provisioner
 	restore         restoreIssuer
 	platformBilling bool
+	takeover        bool
+	kicker          takeoverKicker
 }
 
 // NewService constructs agents Service.
@@ -995,6 +998,10 @@ func (s *Service) bindSessionMAC(ctx context.Context, entitlementID uuid.UUID, r
 		UPDATE session_bindings SET mac_address = $2::macaddr, updated_at = NOW()
 		WHERE entitlement_id = $1
 	`, entitlementID, mac)
+	// Best effort, like the binding: entitlement_devices is the device history.
+	if err := claimDevice(ctx, s.pool, entitlementID, mac, nil, "restore", ""); err != nil {
+		slog.Warn("entitlement device record", "entitlement_id", entitlementID, "error", err, "component", "agents")
+	}
 }
 
 func (s *Service) issueRestore(ctx context.Context, entitlementID uuid.UUID) string {
@@ -1085,8 +1092,9 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		bound = *boundMAC
 	}
 	if !MACBindingAllowsResume(bound, mac) {
-		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_MAC_NOT_BOUND", grouped, routerSlug, mac, &voucherID)
-		return out, ErrDeviceLocked
+		// Another phone holds this grant: move it when the org allows
+		// takeover, otherwise ErrDeviceLocked.
+		return s.takeoverGrant(ctx, tx, voucherID, orgID, routerID, grouped, routerSlug, mac)
 	}
 
 	out.EntitlementID = entID

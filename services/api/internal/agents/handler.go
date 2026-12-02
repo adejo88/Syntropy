@@ -484,6 +484,9 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		e := redeemErrorFor(err)
+		if e.code == "VOUCHER_TAKEOVER_LIMIT" {
+			w.Header().Set("Retry-After", "60")
+		}
 		if e.countsAsFailure {
 			redeemFailed(r, codeKey)
 		}
@@ -517,6 +520,10 @@ func redeemErrorFor(err error) redeemError {
 		return redeemError{http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.", false}
 	case errors.Is(err, ErrDeviceLocked):
 		return redeemError{http.StatusForbidden, "VOUCHER_DEVICE_LOCKED", "This code is already in use on another phone.", false}
+	case errors.Is(err, ErrTakeoverLimit):
+		return redeemError{http.StatusTooManyRequests, "VOUCHER_TAKEOVER_LIMIT", "This code moved to a new phone a moment ago. Wait a minute and try again.", false}
+	case errors.Is(err, ErrAllDevicesBusy):
+		return redeemError{http.StatusConflict, "VOUCHER_ALL_DEVICES_ONLINE", "Every phone allowed on this code is online. Disconnect one and try again.", false}
 	case errors.Is(err, ErrWrongSite):
 		return redeemError{http.StatusForbidden, "VOUCHER_WRONG_SITE", "This code was bought for another location.", false}
 	case errors.Is(err, ErrForbidden):
