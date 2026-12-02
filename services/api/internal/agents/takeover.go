@@ -296,3 +296,95 @@ func claimDevice(ctx context.Context, q execQuerier, entID uuid.UUID, mac string
 	}
 	return nil
 }
+
+// DeviceRestored records that a restore token brought this grant to mac and,
+// when takeover is on, kicks the session a different MAC still holds (same
+// path as a takeover; the token is the proof of ownership, so no limits).
+// Best effort: restore already answered the phone.
+func (s *Service) DeviceRestored(ctx context.Context, entID uuid.UUID, mac string) {
+	newMAC := radiuswriter.NormalizeMAC(mac)
+	if newMAC == "" || s.pool == nil {
+		return
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback(ctx)
+	var orgID uuid.UUID
+	var username, bound string
+	if err := tx.QueryRow(ctx, `
+		SELECT e.org_id, COALESCE(NULLIF(sb.radius_username, ''), e.radius_username, ''), COALESCE(sb.mac_address::text, '')
+		FROM entitlements e LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+		WHERE e.id = $1 FOR UPDATE OF e
+	`, entID).Scan(&orgID, &username, &bound); err != nil {
+		return
+	}
+	var oldSess, oldCalling string
+	if username != "" {
+		rows, err := tx.Query(ctx, `
+			SELECT acctsessionid, COALESCE(callingstationid, '') FROM radacct
+			WHERE username = $1 AND acctstoptime IS NULL ORDER BY acctstarttime DESC
+		`, username)
+		if err != nil {
+			return
+		}
+		for rows.Next() {
+			var sess, calling string
+			if rows.Scan(&sess, &calling) == nil && oldSess == "" &&
+				radiuswriter.NormalizeMAC(calling) != "" && radiuswriter.NormalizeMAC(calling) != newMAC {
+				oldSess, oldCalling = sess, radiuswriter.NormalizeMAC(calling)
+			}
+		}
+		rows.Close()
+	}
+	prev := oldCalling
+	if prev == "" {
+		prev = bound
+	}
+	if err := claimDevice(ctx, tx, entID, newMAC, nil, "restore", prev); err != nil {
+		slog.Warn("restore device record", "entitlement_id", entID, "error", err, "component", "agents")
+		return
+	}
+	var outboxID uuid.UUID
+	var payload json.RawMessage
+	if s.takeover && oldSess != "" {
+		// One kick per old session: a phone retrying restore must not queue more.
+		var queued bool
+		_ = tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM outbox WHERE aggregate_id = $1 AND event_type = 'coa_disconnect'
+			  AND payload->>'reason' = 'takeover' AND payload->>'old_acct_session_id' = $2)
+		`, entID, oldSess).Scan(&queued)
+		if queued {
+			oldSess = ""
+		}
+	}
+	if s.takeover && oldSess != "" {
+		payload, _ = json.Marshal(map[string]string{
+			"entitlement_id": entID.String(), "reason": "takeover", "username": username,
+			"old_acct_session_id": oldSess, "old_mac": oldCalling, "new_mac": newMAC,
+		})
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload, next_attempt_at)
+			VALUES ($1, 'entitlement', $2, 'coa_disconnect', $3, NOW() + interval '15 seconds')
+			RETURNING id
+		`, orgID, entID, payload).Scan(&outboxID); err != nil {
+			return
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return
+	}
+	if outboxID == uuid.Nil || s.kicker == nil {
+		return
+	}
+	slog.Info("restore moved device", "entitlement_id", entID, "kick", true, "component", "agents")
+	kctx, cancel := context.WithTimeout(ctx, takeoverKickTimeout)
+	defer cancel()
+	if err := s.kicker.KickTakeover(kctx, orgID, payload); err == nil {
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'kicked by api'
+			WHERE id = $1 AND status = 'pending'
+		`, outboxID)
+	}
+}

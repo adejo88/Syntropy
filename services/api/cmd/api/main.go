@@ -252,7 +252,7 @@ func main() {
 	credH := credentials.NewHandler(credSvc)
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
-	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc).WithPool(pool)
+	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc).WithPool(pool).WithDeviceRestorer(agentSvc)
 	captiveH := portal.NewCaptiveHandler(fleetSvc, pkgSvc, portal.NewPGSessions(pool, codeHasher), cfg.PublicPortalBase)
 	whH := webhooks.NewHandler(pool, paySvc, credSvc).WithGateways(gwReg)
 	payAdminH := payments.NewAdminHandler(paySvc)
