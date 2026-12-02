@@ -22,6 +22,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/grace"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/monnify"
+	"github.com/salanium/syntropy/services/api/internal/nomba"
 	"github.com/salanium/syntropy/services/api/internal/opay"
 	"github.com/salanium/syntropy/services/api/internal/outbox"
 	"github.com/salanium/syntropy/services/api/internal/packages"
@@ -94,6 +95,7 @@ func main() {
 		gateway.Paystack: paystack.NewAdapter(psClient),
 		gateway.Monnify:  monnify.NewClient(cfg.PaystackMock),
 		gateway.Opay:     opay.NewClient(cfg.PaystackMock),
+		gateway.Nomba:    nomba.NewClient(cfg.PaystackMock),
 	}
 	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase).WithGateways(gwReg)
 	runner := outbox.NewRunner(pool, prov, hub, cm, gr).WithFleet(fleetSvc).WithPayments(paySvc).WithRadiusSecret(cfg.RadiusSecret).

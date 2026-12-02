@@ -333,9 +333,9 @@ func (s *Service) ListProviders(ctx context.Context, orgID uuid.UUID) ([]Provide
 		p.WebhookURL = fmt.Sprintf("%s/v1/webhooks/%s/%s", trimSlash(s.publicAPIBase), p.Provider, tok)
 		byProv[p.Provider] = p
 	}
-	// Ensure all three appear
-	out := make([]ProviderPublic, 0, 3)
-	for _, id := range []string{gateway.Paystack, gateway.Monnify, gateway.Opay} {
+	// Ensure all providers appear
+	out := make([]ProviderPublic, 0, 4)
+	for _, id := range []string{gateway.Paystack, gateway.Monnify, gateway.Opay, gateway.Nomba} {
 		if p, ok := byProv[id]; ok {
 			out = append(out, p)
 			continue
@@ -368,6 +368,7 @@ func (s *Service) listProvidersLegacy(ctx context.Context, orgID uuid.UUID) ([]P
 		{Provider: gateway.Paystack, Environment: "test", PublicConfig: map[string]any{}},
 		{Provider: gateway.Monnify, Environment: "test", PublicConfig: map[string]any{}},
 		{Provider: gateway.Opay, Environment: "test", PublicConfig: map[string]any{}},
+		{Provider: gateway.Nomba, Environment: "test", PublicConfig: map[string]any{}},
 	}
 	if lp, err := s.GetPaystack(ctx, orgID); err == nil {
 		out[0] = ProviderPublic{
@@ -394,6 +395,10 @@ type PutProviderRequest struct {
 	MerchantID string
 	PublicKeyO string
 	SecretKeyO string
+	// Nomba
+	ClientID     string
+	AccountID    string
+	SignatureKey string
 }
 
 // PutProvider stores encrypted secrets for a provider.
@@ -401,7 +406,7 @@ func (s *Service) PutProvider(ctx context.Context, orgID, actor uuid.UUID, role 
 	if !auth.CanManageCredentials(role) {
 		return ProviderPublic{}, ErrForbidden
 	}
-	if provider != gateway.Paystack && provider != gateway.Monnify && provider != gateway.Opay {
+	if provider != gateway.Paystack && provider != gateway.Monnify && provider != gateway.Opay && provider != gateway.Nomba {
 		return ProviderPublic{}, ErrInvalidInput
 	}
 	env := req.Environment
@@ -450,6 +455,14 @@ func (s *Service) PutProvider(ctx context.Context, orgID, actor uuid.UUID, role 
 		publicCfg["merchant_id"] = req.MerchantID
 		publicCfg["public_key"] = req.PublicKeyO
 		secrets["secret_key"] = req.SecretKeyO
+	case gateway.Nomba:
+		if req.ClientID == "" || req.SecretKey == "" || req.AccountID == "" || req.SignatureKey == "" {
+			return ProviderPublic{}, fmt.Errorf("%w: nomba client_id, client_secret, account_id and signature_key are required", ErrInvalidInput)
+		}
+		publicCfg["account_id"] = req.AccountID
+		secrets["client_id"] = req.ClientID
+		secrets["secret_key"] = req.SecretKey
+		secrets["signature_key"] = req.SignatureKey
 	}
 
 	secJSON, _ := json.Marshal(secrets)
@@ -607,6 +620,11 @@ func (s *Service) decryptProvider(ctx context.Context, orgID uuid.UUID, provider
 	if v, ok := public["merchant_id"].(string); ok {
 		c.MerchantID = v
 	}
+	if v, ok := public["account_id"].(string); ok {
+		c.NombaAccountID = v
+	}
+	c.ClientID = secrets["client_id"]
+	c.SignatureKey = secrets["signature_key"]
 	return c, nil
 }
 

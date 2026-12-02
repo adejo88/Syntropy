@@ -232,7 +232,7 @@ func (s *Service) CreateIntent(ctx context.Context, req CreateIntentRequest) (In
 			provider = gateway.Paystack
 		}
 	}
-	if provider != gateway.Paystack && provider != gateway.Monnify && provider != gateway.Opay {
+	if provider != gateway.Paystack && provider != gateway.Monnify && provider != gateway.Opay && provider != gateway.Nomba {
 		return IntentView{}, ErrInvalidInput
 	}
 

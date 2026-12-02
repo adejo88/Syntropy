@@ -140,6 +140,9 @@ func (h *Handler) PutPaymentProvider(w http.ResponseWriter, r *http.Request) {
 		SecretKey    string `json:"secret_key"`
 		ContractCode string `json:"contract_code"`
 		MerchantID   string `json:"merchant_id"`
+		ClientID     string `json:"client_id"`
+		AccountID    string `json:"account_id"`
+		SignatureKey string `json:"signature_key"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "CRED_INVALID_REQUEST", "Invalid JSON body")
@@ -155,6 +158,7 @@ func (h *Handler) PutPaymentProvider(w http.ResponseWriter, r *http.Request) {
 		PublicKey: req.PublicKey, Secret: secret,
 		APIKey: req.APIKey, SecretKey: secret, ContractCode: req.ContractCode,
 		MerchantID: req.MerchantID, PublicKeyO: req.PublicKey, SecretKeyO: secret,
+		ClientID: req.ClientID, AccountID: req.AccountID, SignatureKey: req.SignatureKey,
 	})
 	if err != nil {
 		switch {

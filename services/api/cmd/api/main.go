@@ -36,6 +36,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/metrics"
 	"github.com/salanium/syntropy/services/api/internal/monnify"
+	"github.com/salanium/syntropy/services/api/internal/nomba"
 	"github.com/salanium/syntropy/services/api/internal/onboard"
 	"github.com/salanium/syntropy/services/api/internal/opay"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
@@ -218,11 +219,12 @@ func main() {
 		AppBase:     cfg.PublicAppBase,
 		PastDueDays: cfg.PlatformPastDueDays,
 	}))
-	// Multi-gateway registry (BYOK Paystack / Monnify / OPay)
+	// Multi-gateway registry (BYOK Paystack / Monnify / OPay / Nomba)
 	gwReg := gateway.Registry{
 		gateway.Paystack: paystack.NewAdapter(psClient),
 		gateway.Monnify:  monnify.NewClient(cfg.PaystackMock), // reuse mock flag for lab
 		gateway.Opay:     opay.NewClient(cfg.PaystackMock),
+		gateway.Nomba:    nomba.NewClient(cfg.PaystackMock),
 	}
 	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase).WithGateways(gwReg)
 	if cfg.PlatformBilling {

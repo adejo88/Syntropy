@@ -12,6 +12,7 @@ const (
 	Paystack = "paystack"
 	Monnify  = "monnify"
 	Opay     = "opay"
+	Nomba    = "nomba"
 )
 
 // InitRequest starts a hosted checkout.
@@ -82,6 +83,10 @@ type Credentials struct {
 	// OPay
 	MerchantID string
 	PublicKeyO string
+	// Nomba
+	ClientID       string
+	NombaAccountID string
+	SignatureKey   string
 }
 
 // Gateway is a payment service provider adapter.

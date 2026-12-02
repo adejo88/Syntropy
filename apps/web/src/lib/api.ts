@@ -1,10 +1,5 @@
 import { portalFetch, storeGuestClaim } from "./customer-account";
-import {
-  getRefreshToken,
-  isTokenExpired,
-  setAdminToken,
-  setRefreshToken,
-} from "@/lib/auth-storage";
+import { authFetch } from "@/lib/admin-session";
 import { loadHandoff, storeHandoff } from "@/lib/handoff";
 import { getCaptiveState, captiveStateUrl } from "@/lib/validation/captive";
 import type { CaptiveState } from "@/lib/validation/captive";
@@ -449,7 +444,7 @@ export type PaystackPublic = {
   updated_at?: string;
 };
 
-export type PaymentProviderId = "paystack" | "monnify" | "opay";
+export type PaymentProviderId = "paystack" | "monnify" | "opay" | "nomba";
 
 export type PaymentProviderPublic = {
   provider: PaymentProviderId | string;
@@ -526,77 +521,7 @@ export type AuditLog = {
   details?: Record<string, unknown>;
 };
 
-async function refreshAccess(): Promise<string> {
-  const refresh = getRefreshToken();
-  if (!refresh) return "";
-  const res = await fetch(`${apiBase()}/v1/auth/refresh`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: refresh }),
-  });
-  if (!res.ok) {
-    setRefreshToken("");
-    return "";
-  }
-  const body = await res.json().catch(() => ({}));
-  const access = String(body.access_token || "");
-  if (access) setAdminToken(access);
-  if (body.refresh_token) setRefreshToken(String(body.refresh_token));
-  return access;
-}
-
-function authHeaders(access: string, init?: RequestInit): HeadersInit {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${access}`,
-  };
-  if (!(init?.body instanceof FormData)) {
-    headers["Content-Type"] = "application/json";
-  }
-  const extra = init?.headers;
-  if (extra && typeof extra === "object" && !Array.isArray(extra) && !(extra instanceof Headers)) {
-    Object.assign(headers, extra as Record<string, string>);
-  }
-  return headers;
-}
-
-export async function authFetch(
-  path: string,
-  token: string,
-  init?: RequestInit,
-) {
-  let access = token;
-  if (isTokenExpired(access)) {
-    access = await refreshAccess();
-    if (!access) {
-      setAdminToken("");
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new Event("syntropy_auth_expired"));
-      }
-      throw new Error("Session expired. Please log in again.");
-    }
-  }
-
-  const res = await fetch(`${apiBase()}${path}`, {
-    ...init,
-    headers: authHeaders(access, init),
-  });
-
-  if (res.status === 401) {
-    const retried = await refreshAccess();
-    if (retried) {
-      return fetch(`${apiBase()}${path}`, {
-        ...init,
-        headers: authHeaders(retried, init),
-      });
-    }
-    setAdminToken("");
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("syntropy_auth_expired"));
-    }
-  }
-
-  return res;
-}
+export { authFetch };
 
 export async function fetchPackages(slug: string): Promise<{
   router_slug: string;

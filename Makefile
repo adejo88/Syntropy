@@ -186,22 +186,37 @@ compose-smoke:
 COMPOSE_SAAS_LOCAL_ENV := $(HOME)/.syntropy-audit/local2/.env
 COMPOSE_SAAS_LOCAL := docker compose -p syntropy-local2 -f deploy/compose/docker-compose.saas-local.yml --env-file $(COMPOSE_SAAS_LOCAL_ENV)
 
+# `make` exports native-lab defaults (including a placeholder hub token) for
+# `make api` / `make hub`. Those leak into `docker compose` interpolation and
+# override --env-file. Unset them so ~/.syntropy-audit/local2/.env wins.
+SAAS_LOCAL_UNSET = unset \
+	SYNTROPY_DATABASE_URL SYNTROPY_DATABASE_MIGRATE_URL SYNTROPY_HTTP_ADDR \
+	SYNTROPY_PUBLIC_API_BASE SYNTROPY_PUBLIC_PORTAL_BASE SYNTROPY_PUBLIC_APP_BASE \
+	SYNTROPY_CORS_ORIGINS SYNTROPY_JWT_ACCESS_SECRET SYNTROPY_JWT_REFRESH_SECRET \
+	SYNTROPY_JWT_ACCESS_TTL SYNTROPY_JWT_REFRESH_TTL SYNTROPY_KMS_MASTER_KEY_B64 \
+	SYNTROPY_KMS_KEY_ID SYNTROPY_KMS_KEY_VERSION SYNTROPY_LOG_LEVEL \
+	SYNTROPY_PAYSTACK_MOCK SYNTROPY_COMMS_MOCK SYNTROPY_RADIUS_HOST \
+	SYNTROPY_WG_HUB_ENDPOINT SYNTROPY_WG_HUB_PUBLIC_KEY SYNTROPY_HUB_AGENT_BASE_URL \
+	SYNTROPY_HUB_AGENT_TOKEN SYNTROPY_HUB_AGENT_ADDR SYNTROPY_HUB_AGENT_INSECURE_LAB \
+	NEXT_PUBLIC_SYNTROPY_API_BASE SYNTROPY_SEED_ADMIN_EMAIL SYNTROPY_SEED_ADMIN_PASSWORD \
+	SYNTROPY_SEED_ADMIN_ORG SYNTROPY_SEED_ADMIN_NAME
+
 compose-saas-local-up:
 	@test -f $(COMPOSE_SAAS_LOCAL_ENV) || (echo "Missing $(COMPOSE_SAAS_LOCAL_ENV) (mode 600). Generate it before starting."; exit 1)
-	$(COMPOSE_SAAS_LOCAL) up -d --build
+	@$(SAAS_LOCAL_UNSET); $(COMPOSE_SAAS_LOCAL) up -d --build
 	@echo "Tenant  http://app.localhost"
 	@echo "Admin   http://admin.localhost"
 	@echo "Health  http://app.localhost/healthz"
-	@$(COMPOSE_SAAS_LOCAL) ps
+	@$(SAAS_LOCAL_UNSET); $(COMPOSE_SAAS_LOCAL) ps
 
 compose-saas-local-down:
-	$(COMPOSE_SAAS_LOCAL) down --remove-orphans
+	@$(SAAS_LOCAL_UNSET); $(COMPOSE_SAAS_LOCAL) down --remove-orphans
 
 compose-saas-local-ps:
-	$(COMPOSE_SAAS_LOCAL) ps
+	@$(SAAS_LOCAL_UNSET); $(COMPOSE_SAAS_LOCAL) ps
 
 compose-saas-local-logs:
-	$(COMPOSE_SAAS_LOCAL) logs -f --tail=100
+	@$(SAAS_LOCAL_UNSET); $(COMPOSE_SAAS_LOCAL) logs -f --tail=100
 
 # Ship committed HEAD to a single-host VPS (deploy/single-host/README.md).
 #   make deploy-single-host HOST=deploy@173.212.201.114 [ARGS=--install-units]

@@ -50,7 +50,7 @@ func (h *Handler) Provider(w http.ResponseWriter, r *http.Request) {
 	provider := strings.ToLower(chi.URLParam(r, "provider"))
 	pathToken := chi.URLParam(r, "pathToken")
 	switch provider {
-	case gateway.Paystack, gateway.Monnify, gateway.Opay:
+	case gateway.Paystack, gateway.Monnify, gateway.Opay, gateway.Nomba:
 		h.handleProvider(w, r, provider, pathToken)
 	default:
 		httpx.WriteError(w, http.StatusNotFound, "WEBHOOK_NOT_FOUND", "unknown provider")

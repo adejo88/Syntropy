@@ -142,6 +142,39 @@ const PROVIDERS: ProviderMetadata[] = [
       },
     ],
   },
+  {
+    id: "nomba",
+    name: "Nomba",
+    tagline: "Cards, Bank Transfer, USSD, QR & MoMo",
+    description:
+      "Nigerian fintech checkout with multi-currency support and hosted payment pages.",
+    rails: ["Card", "Bank Transfer", "USSD", "Nomba QR", "MoMo"],
+    docs: "https://developer.nomba.com/",
+    fields: [
+      {
+        key: "client_id",
+        label: "Client ID",
+        placeholder: "UUID from Nomba dashboard → API Keys",
+      },
+      {
+        key: "secret_key",
+        label: "Client Secret",
+        placeholder: "Secret from Nomba dashboard → API Keys",
+        secret: true,
+      },
+      {
+        key: "account_id",
+        label: "Account ID",
+        placeholder: "Parent account UUID from Nomba dashboard",
+      },
+      {
+        key: "signature_key",
+        label: "Webhook Signature Key",
+        placeholder: "From Nomba dashboard → Webhook Setup",
+        secret: true,
+      },
+    ],
+  },
 ];
 
 export function PaymentsPanel({
@@ -409,6 +442,12 @@ function ProviderEditor({
       invalid.api_key = "Use an API key starting with MK_TEST_ or MK_PROD_.";
     if (meta.id === "opay" && !/^OPAYPUB/.test(values.public_key))
       invalid.public_key = "Use an OPay public key starting with OPAYPUB.";
+    if (meta.id === "nomba") {
+      if (!/^[0-9a-fA-F-]{36}$/.test(values.client_id))
+        invalid.client_id = "Enter a valid UUID Client ID.";
+      if (!/^[0-9a-fA-F-]{36}$/.test(values.account_id))
+        invalid.account_id = "Enter a valid UUID Account ID.";
+    }
     setErrors(invalid);
     if (Object.keys(invalid).length) {
       document.getElementById(`provider-${Object.keys(invalid)[0]}`)?.focus();
