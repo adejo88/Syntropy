@@ -40,9 +40,9 @@ type Stage1Params struct {
 }
 
 // RenderStage1RSC renders the small first-stage script: unbridge WAN if
-// needed, DHCP, binary backup, a delay-based rollback, WireGuard + enroll,
+// needed, DHCP, binary backup, a delay-based undo timer, WireGuard + enroll,
 // additive management accepts, and a poll of the confirm endpoint that
-// cancels the rollback once the hub has seen a handshake.
+// cancels the undo once the hub has seen a handshake.
 //
 // It does not touch 192.168.88.1, factory LAN bridge ports, the admin
 // user, or MAC-Winbox / neighbor discovery (C2–C4, H1).
@@ -98,8 +98,9 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString("# admin, or restrict MAC-Winbox / discovery. Guest, hotspot, and hardening are\n")
 	b.WriteString("# applied later over the tunnel, after the hub sees a handshake.\n")
 	b.WriteString("# A missing factory bridge/LAN (reset-configuration no-defaults=yes) is fine;\n")
-	b.WriteString("# those steps are guarded. On a wiped board the pre-change backup is the empty\n")
-	b.WriteString("# config — a rollback returns to no IP/DNS; reconnect with Winbox MAC.\n")
+	b.WriteString("# those steps are guarded. The backup/export are manual recovery files only\n")
+	b.WriteString("# (an empty config on a wiped board). A missed confirm undoes only the\n")
+	b.WriteString("# Syntropy tunnel objects by comment; WAN DHCP stays so a retry can run.\n")
 	fmt.Fprintf(&b, "# Enrollment token expires %s (single-use).\n", p.Issue.ExpiresAt.UTC().Format(time.RFC3339))
 	b.WriteString("# =============================================================================\n\n")
 
@@ -119,24 +120,48 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString("  :set synIfI ($synIfI + 1)\n")
 	b.WriteString("}\n\n")
 
-	writeStep(&b, "Saving a binary backup (rollback unit; empty config on a wiped board)")
-	b.WriteString(":do { /system backup save name=syntropy-before-connect } on-error={ :log warning \"SYNTROPY: binary backup failed - continuing; rollback may be unavailable\" }\n")
+	writeStep(&b, "Saving a binary backup (manual recovery file; empty config on a wiped board)")
+	b.WriteString(":do { /system backup save name=syntropy-before-connect } on-error={ :log warning \"SYNTROPY: binary backup failed - continuing\" }\n")
 	b.WriteString(":do { /export compact file=syntropy-before-connect } on-error={}\n\n")
 
-	// In-boot watchdog: :execute + :delay, not start-time=startup+interval (H3).
-	// Confirmation sets $synStage1OK true so this job becomes a no-op.
-	writeStep(&b, fmt.Sprintf("Arming in-boot rollback (%ds delay job)", watch))
+	// In-boot undo timer: :execute + :delay, not start-time=startup+interval (H3).
+	// Confirmation sets $synStage1OK true so this job becomes a no-op. A missed
+	// confirm removes only the comment-keyed tunnel objects this script adds:
+	// "/system backup load" needs an interactive reboot prompt and fails when
+	// run from a script, so it is never used. A newer paste bumps
+	// $synConnectRun and an older timer stands down instead of tearing down the
+	// newer run's tunnel.
+	writeStep(&b, fmt.Sprintf("Arming the connect undo timer (%ds delay job)", watch))
 	b.WriteString(":global synStage1OK\n")
 	b.WriteString(":set synStage1OK false\n")
+	b.WriteString(":global synConnectRun\n")
+	b.WriteString(":if ([:typeof $synConnectRun] != \"num\") do={ :set synConnectRun 0 }\n")
+	b.WriteString(":set synConnectRun ($synConnectRun + 1)\n")
+	b.WriteString(":global synApiWasDisabled\n")
+	b.WriteString(":set synApiWasDisabled false\n")
+	b.WriteString(":do { :set synApiWasDisabled [/ip service get api disabled] } on-error={}\n")
 	fmt.Fprintf(&b, ":do { :execute script={\n")
 	b.WriteString("  :global synStage1OK\n")
+	b.WriteString("  :global synConnectRun\n")
+	b.WriteString("  :global synApiWasDisabled\n")
+	b.WriteString("  :local synMyRun $synConnectRun\n")
 	fmt.Fprintf(&b, "  :delay %ds\n", watch)
+	b.WriteString("  :if ($synMyRun != $synConnectRun) do={ :log info \"SYNTROPY: a newer connect run owns the tunnel - this undo timer stands down\" } else={\n")
 	b.WriteString("  :if ([:typeof $synStage1OK] != \"boolean\" || $synStage1OK != true) do={\n")
-	b.WriteString("    :log error \"SYNTROPY: connect confirm missed - loading syntropy-before-connect backup\"\n")
-	b.WriteString("    :put \"SYNTROPY: connect confirm missed - restoring pre-change backup\"\n")
-	b.WriteString("    :do { /system backup load name=syntropy-before-connect } on-error={ :log error \"SYNTROPY: backup load failed\" }\n")
-	b.WriteString("  } else={ :log info \"SYNTROPY: connect confirm received - rollback skipped\" }\n")
-	b.WriteString("} file=syntropy-connect-watchdog.txt } on-error={ :log warning \"SYNTROPY: could not arm delay watchdog\" }\n\n")
+	b.WriteString("    :log error \"SYNTROPY: connect confirm missed - undoing connect changes\"\n")
+	b.WriteString("    :do { /interface wireguard peers remove [find interface=wg-syntropy comment=syntropy-hub] } on-error={}\n")
+	b.WriteString("    :do { /ip address remove [find interface=wg-syntropy comment=syntropy-mgmt] } on-error={}\n")
+	b.WriteString("    :do { /ip route remove [find comment=syntropy-mgmt-route] } on-error={}\n")
+	b.WriteString("    :do { /interface list member remove [find comment=syntropy-wg-lan] } on-error={}\n")
+	b.WriteString("    :do { /ip firewall filter remove [find comment=syntropy-wg-listen] } on-error={}\n")
+	b.WriteString("    :do { /user remove [find comment=syntropy-metrics] } on-error={}\n")
+	b.WriteString("    :do { /user group remove [find name=syntropy-edge] } on-error={}\n")
+	b.WriteString("    :do { /interface wireguard remove [find name=wg-syntropy] } on-error={}\n")
+	b.WriteString("    :if ($synApiWasDisabled = true) do={ :do { /ip service disable api } on-error={} }\n")
+	b.WriteString("    :log warning \"SYNTROPY: connect undone - WAN DHCP kept; fix the cause and paste a new Connect command\"\n")
+	b.WriteString("  } else={ :log info \"SYNTROPY: connect confirm received - undo skipped\" }\n")
+	b.WriteString("  }\n")
+	b.WriteString("} file=syntropy-connect-watchdog.txt } on-error={ :log warning \"SYNTROPY: could not arm the undo timer\" }\n\n")
 
 	writeStep(&b, "WAN on "+wan+" (unbridge from factory bridge if needed, then DHCP)")
 	b.WriteString(":do { /interface list add name=WAN comment=syntropy-wan } on-error={}\n")
@@ -205,7 +230,10 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString("}\n")
 	fmt.Fprintf(&b, ":global %s do={ :local body $1; :local key $2; :local pos [:find $body ($key . \"=\")]; :if ([:typeof $pos] = \"nil\") do={ :return \"\" }; :local rest [:pick $body ($pos + [:len $key] + 1) [:len $body]]; :local eol [:find $rest \"\\n\"]; :if ([:typeof $eol] = \"nil\") do={ :set eol [:len $rest] }; :if ($eol > 0) do={ :if ([:pick $rest ($eol - 1) $eol] = \"\\r\") do={ :set eol ($eol - 1) } }; :return [:pick $rest 0 $eol] }\n", seedFnField)
 	b.WriteString(":if ([:len $" + seedVarBody + "] = 0) do={ :log error \"SYNTROPY: enrollment got no response\"; :error \"SYNTROPY: enrollment failed\" }\n")
-	b.WriteString(":if ([:typeof [:find $" + seedVarBody + " \"error=ENROLL_REJECTED\"]] != \"nil\") do={ :log error \"SYNTROPY: enrollment rejected - reissue the paste in Admin\"; :error \"SYNTROPY: enrollment rejected\" }\n")
+	// Any error=CODE body is fatal (TOKEN_CONSUMED, HUB_PEER_FAILED, ...). The
+	// script stops before it adds a peer or API user; the undo timer removes
+	// the interface it already made. hub_peer_error= also matches "error=".
+	fmt.Fprintf(&b, ":if ([:typeof [:find $%s \"error=\"]] != \"nil\") do={ :log error (\"SYNTROPY: enrollment refused - \" . $%s . \" - nothing else was changed; fix the cause in Admin and paste a new Connect command\"); :put (\"SYNTROPY: enrollment refused - \" . $%s); :error \"SYNTROPY: enrollment refused\" }\n", seedVarBody, seedVarBody, seedVarBody)
 	for _, kv := range []struct{ varName, key string }{
 		{seedVarTunnelIP, "tunnel_ip"},
 		{seedVarSubnet, "tunnel_subnet"},
@@ -219,13 +247,14 @@ func RenderStage1RSC(p Stage1Params) string {
 		fmt.Fprintf(&b, ":global %s\n:set %s [$%s $%s \"%s\"]\n", kv.varName, kv.varName, seedFnField, seedVarBody, kv.key)
 	}
 	fmt.Fprintf(&b, ":if ([:len $%s] = 0) do={ :log error (\"SYNTROPY: enrollment rejected - \" . $%s); :error \"SYNTROPY: enrollment rejected\" }\n", seedVarTunnelIP, seedVarBody)
-	fmt.Fprintf(&b, ":if ([:len $%s] > 0) do={ :log warning (\"SYNTROPY: hub peer registration failed: \" . $%s) }\n\n", seedVarHubErr, seedVarHubErr)
+	fmt.Fprintf(&b, ":if ([:len $%s] > 0) do={ :log error (\"SYNTROPY: hub peer registration failed: \" . $%s); :error \"SYNTROPY: hub peer registration failed\" }\n", seedVarHubErr, seedVarHubErr)
+	fmt.Fprintf(&b, ":if ([:len $%s] = 0 || [:len $%s] = 0 || [:len $%s] = 0 || [:len $%s] = 0) do={ :log error \"SYNTROPY: enrollment response is missing the hub endpoint, key, or subnet\"; :error \"SYNTROPY: enrollment response incomplete\" }\n\n", seedVarSubnet, seedVarHubHost, seedVarHubPort, seedVarHubKey)
 
 	writeStep(&b, "Adding the hub peer, tunnel address, and management route")
 	b.WriteString(":do { /ip address remove [find interface=wg-syntropy comment=syntropy-mgmt] } on-error={}\n")
-	fmt.Fprintf(&b, ":do { /ip address add address=$%s interface=wg-syntropy comment=syntropy-mgmt } on-error={}\n", seedVarTunnelIP)
+	fmt.Fprintf(&b, ":do { /ip address add address=$%s interface=wg-syntropy comment=syntropy-mgmt } on-error={ :log error \"SYNTROPY: tunnel address add failed\"; :error \"SYNTROPY: tunnel address add failed\" }\n", seedVarTunnelIP)
 	b.WriteString(":do { /interface wireguard peers remove [find interface=wg-syntropy comment=syntropy-hub] } on-error={}\n")
-	fmt.Fprintf(&b, ":do { /interface wireguard peers add allowed-address=$%s endpoint-address=$%s endpoint-port=$%s interface=wg-syntropy public-key=$%s persistent-keepalive=%ds comment=syntropy-hub } on-error={ :log error \"SYNTROPY: hub peer add failed\" }\n",
+	fmt.Fprintf(&b, ":do { /interface wireguard peers add allowed-address=$%s endpoint-address=$%s endpoint-port=$%s interface=wg-syntropy public-key=$%s persistent-keepalive=%ds comment=syntropy-hub } on-error={ :log error \"SYNTROPY: hub peer add failed\"; :error \"SYNTROPY: hub peer add failed\" }\n",
 		seedVarSubnet, seedVarHubHost, seedVarHubPort, seedVarHubKey, ka)
 	b.WriteString(":do { /ip route remove [find comment=syntropy-mgmt-route] } on-error={}\n")
 	fmt.Fprintf(&b, ":do { /ip route add dst-address=$%s gateway=wg-syntropy distance=1 comment=syntropy-mgmt-route } on-error={}\n", seedVarSubnet)
@@ -234,17 +263,27 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString(":do { /interface list member add list=LAN interface=wg-syntropy comment=syntropy-wg-lan } on-error={}\n\n")
 
 	fmt.Fprintf(&b, ":if ([:len $%s] > 0) do={\n", seedVarEdgePass)
-	b.WriteString("  :do { /user group add name=syntropy-edge policy=read,write,api,test,reboot,!local,!telnet,!ssh,!ftp,!password,!web } on-error={}\n")
+	// password+sensitive: the Configuration push writes the RADIUS secret
+	// through this login; without them RouterOS answers "not enough
+	// permissions (9)". Matches hub-agent edgeGroupPolicy.
+	b.WriteString("  :do { /user group add name=syntropy-edge policy=" + stage1EdgeGroupPolicy + " } on-error={}\n")
+	b.WriteString("  :do { /user group set [find name=syntropy-edge] policy=" + stage1EdgeGroupPolicy + " } on-error={}\n")
 	fmt.Fprintf(&b, "  :do { /user add name=$%s password=$%s group=syntropy-edge comment=syntropy-metrics } on-error={\n", seedVarEdgeUser, seedVarEdgePass)
 	fmt.Fprintf(&b, "    :do { /user set [find name=$%s] password=$%s } on-error={ :log error \"SYNTROPY: edge API user was not created\" }\n", seedVarEdgeUser, seedVarEdgePass)
 	b.WriteString("  }\n")
 	fmt.Fprintf(&b, "  :if ([:len $%s] > 0) do={\n", seedVarSubnet)
-	fmt.Fprintf(&b, "    :do { /ip service set api disabled=no address=$%s } on-error={ :log warning \"SYNTROPY: could not scope the API service to the tunnel subnet\" }\n", seedVarSubnet)
+	// "api" is the static item name (documented form). From 7.24 /ip service
+	// also lists dynamic and connection rows, so [find name=api] could pick
+	// rows that cannot be set. address= stays a deprecated alias in 7.24.
+	// Enable first, scope second: ROS 7.24 renamed address= to available-from=
+	// and a single combined set left the API disabled when the name failed.
+	b.WriteString("    :do { /ip service set api disabled=no } on-error={ :log error \"SYNTROPY: could not enable the API service - Configuration cannot be delivered\" }\n")
+	fmt.Fprintf(&b, "    :do { /ip service set api address=$%s } on-error={ :do { /ip service set api available-from=$%s } on-error={ :log warning \"SYNTROPY: could not scope the API service to the tunnel subnet\" } }\n", seedVarSubnet, seedVarSubnet)
 	b.WriteString("  }\n")
 	b.WriteString("  :put \"SYNTROPY: edge API user ready\"\n")
 	b.WriteString("}\n\n")
 
-	writeStep(&b, "Waiting for hub handshake confirm (cancels rollback)")
+	writeStep(&b, "Waiting for hub handshake confirm (cancels the undo timer)")
 	b.WriteString(":global synConfirmI; :set synConfirmI 0\n")
 	fmt.Fprintf(&b, ":while ($synConfirmI < %d) do={\n", stage1ConfirmTries)
 	b.WriteString("  :global synStage1OK\n")
@@ -256,14 +295,14 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString("    :if ([:typeof [:find $synConfirmBody \"status=ok\"]] != \"nil\") do={\n")
 	b.WriteString("      :set synStage1OK true\n")
 	fmt.Fprintf(&b, "      :set synConfirmI %d\n", stage1ConfirmTries)
-	b.WriteString("      :put \"SYNTROPY: hub confirmed the tunnel — rollback cancelled\"\n")
-	b.WriteString("      :log info \"SYNTROPY: connect confirmed — rollback cancelled\"\n")
+	b.WriteString("      :put \"SYNTROPY: hub confirmed the tunnel — undo cancelled\"\n")
+	b.WriteString("      :log info \"SYNTROPY: connect confirmed — undo cancelled\"\n")
 	b.WriteString("    }\n")
 	b.WriteString("  }\n")
 	// Up to stage1ConfirmFastTries polls 2s apart, then the slow tail at 15s.
 	fmt.Fprintf(&b, "  :if ($synStage1OK != true) do={ :if ($synConfirmI < %d) do={ :delay %s } else={ :delay %s }; :set synConfirmI ($synConfirmI + 1) }\n", stage1ConfirmFastTries, stage1ConfirmFastDelay, stage1ConfirmDelay)
 	b.WriteString("}\n")
-	b.WriteString(":if ($synStage1OK != true) do={ :log warning \"SYNTROPY: confirm not received before poll ended — the delay watchdog may still restore the backup\" }\n\n")
+	b.WriteString(":if ($synStage1OK != true) do={ :log warning \"SYNTROPY: confirm not received before poll ended — the undo timer will remove the tunnel objects\" }\n\n")
 
 	fmt.Fprintf(&b, "/system identity set name=\"%s\"\n", nasEsc)
 	writeMilestone(&b, "Connect complete — you can close this terminal; watch the portal for Connected, then Configuring")
@@ -275,6 +314,10 @@ func RenderStage1RSC(p Stage1Params) string {
 // stage1EnrollJSONExpr is the enroll POST body for the staged script. It
 // extends seedEnrollJSONExpr with a nil-safe ROS version and the interface
 // inventory / wireless flag the stage-2 wizard needs.
+// stage1EdgeGroupPolicy is the syntropy-edge API group. Keep in sync with
+// hub-agent ros.edgeGroupPolicy.
+const stage1EdgeGroupPolicy = "read,write,api,test,reboot,password,sensitive,!local,!telnet,!ssh,!ftp,!web"
+
 func stage1EnrollJSONExpr() string {
 	bs := string(rune(92)) // backslash
 	q := bs + `"`          // RouterOS escaped quote

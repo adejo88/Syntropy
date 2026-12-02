@@ -472,6 +472,22 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 	if err := s.upsertTierANAS(ctx, tx, orgID, routerID, ipOnly, nasID, nc.orgSecret); err != nil {
 		return "", err
 	}
+	// Register the hub peer BEFORE the commit. A hub failure rolls the TX
+	// back, so the token stays unconsumed and the same paste can be re-run
+	// once the hub is healthy. Before this, the token was consumed, the
+	// router got a tunnel config, and the failure was only a warning line —
+	// the router then polled confirm for ten minutes against a hub that
+	// never knew its key.
+	if s.hub == nil || !s.hub.Enabled() {
+		return "", s.reject(ctx, "hub-agent not configured", routerID, orgID)
+	}
+	if live, kerr := s.hub.HubPublicKey(ctx); kerr == nil && strings.TrimSpace(live) != "" && strings.TrimSpace(live) != strings.TrimSpace(nc.hubPubKey) {
+		return "", s.reject(ctx, "hub key mismatch: configured hub public key differs from the live hub", routerID, orgID)
+	}
+	if err := s.hub.UpsertPeer(ctx, strings.TrimSpace(req.PubKey), allowedIP, routerID.String(), orgID.String()); err != nil {
+		slog.Error("enroll hub peer registration failed", "router_id", routerID, "error", err, "component", "fleet")
+		return "", s.reject(ctx, "hub peer registration failed: "+err.Error(), routerID, orgID)
+	}
 	auditlog.RecordBestEffort(ctx, tx, auditlog.Event{
 		OrgID:         &orgID,
 		ActorType:     auditlog.ActorDevice,
@@ -485,17 +501,12 @@ func (s *Service) EnrollEdge(ctx context.Context, req EnrollRequest) (string, er
 		},
 	})
 	if err := tx.Commit(ctx); err != nil {
+		// The hub peer was added for a router the DB never recorded; drop it.
+		_ = s.hub.RemovePeer(ctx, strings.TrimSpace(req.PubKey))
 		return "", err
 	}
 	s.storeEnrollInventory(ctx, routerID, req)
-
 	hubPeerErr := ""
-	if s.hub == nil || !s.hub.Enabled() {
-		hubPeerErr = "hub-agent not configured"
-	} else if err := s.hub.UpsertPeer(ctx, strings.TrimSpace(req.PubKey), allowedIP, routerID.String(), orgID.String()); err != nil {
-		hubPeerErr = err.Error()
-		slog.Error("enroll hub peer registration failed", "router_id", routerID, "error", err, "component", "fleet")
-	}
 
 	radiusHost, authPort, acctPort := enrollRadiusTarget(s.hubWGAddress(), nc.radiusHost, nc.radiusAuthPort, nc.radiusAcctPort)
 	resp := enrollResponseData{
@@ -657,6 +668,13 @@ func (s *Service) reject(ctx context.Context, reason string, routerID, orgID uui
 	slog.Warn("enrollment rejected", "reason", reason, "router_id", routerID, "component", "fleet")
 	code := "ENROLL_REJECTED"
 	switch {
+	// Hub cases first: their reasons can carry upstream text.
+	case strings.Contains(reason, "hub-agent not configured"):
+		code = "HUB_UNAVAILABLE"
+	case strings.Contains(reason, "hub peer registration failed"):
+		code = "HUB_PEER_FAILED"
+	case strings.Contains(reason, "hub key mismatch"), strings.Contains(reason, "hub public key unavailable"):
+		code = "HUB_KEY_INVALID"
 	case strings.Contains(reason, "token expired"):
 		code = "TOKEN_EXPIRED"
 	case strings.Contains(reason, "already consumed"):

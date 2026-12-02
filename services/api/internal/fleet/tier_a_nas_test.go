@@ -188,7 +188,9 @@ func TestSecondOrgEnrollKeepsCatchAllSecret(t *testing.T) {
 	exec(`INSERT INTO enrollment_tokens (router_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '10 minutes')`, routerB, hashEnrollToken(tokenB))
 
 	hubKey := base64.StdEncoding.EncodeToString(bytesRepeat(0x11, 32))
-	s := NewService(pool, provider, nil, "127.0.0.1", "127.0.0.1:51820", hubKey, "portal.test", "http://127.0.0.1").
+	// Enroll now registers the hub peer before the commit, so a hub is required.
+	hub := newFakeHub(t, hubKey)
+	s := NewService(pool, provider, hub.client(), "127.0.0.1", "127.0.0.1:51820", hubKey, "portal.test", "http://127.0.0.1").
 		WithRadiusSecret(platformSecret)
 	if err := s.EnsurePlatformNAS(ctx); err != nil {
 		t.Fatal(err)

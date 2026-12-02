@@ -1450,6 +1450,13 @@ func (s *Service) PushRouterOps(ctx context.Context, orgID, routerID uuid.UUID, 
 			return out, nil
 		}
 	}
+	// hub-agent answers one result per op it ran and stops at the first
+	// failure. Fewer results than ops with no failure means ops were never
+	// delivered; do not report that as applied.
+	if len(res) < len(ops) {
+		out.Reason = fmt.Sprintf("hub reported %d of %d ops; the rest were not delivered", len(res), len(ops))
+		return out, nil
+	}
 	out.Applied = true
 	return out, nil
 }
