@@ -138,6 +138,8 @@ func Stage2Plan(spec Stage2Spec, tunnelIP, hubAddr, radiusHost string, radiusAut
 	// interface. Factory admin is NOT disabled here (C4 / H1).
 	steps = append(steps, Stage2Step{ID: "mgmt_scope", Name: "Scope MAC-Winbox and discovery to MGMT (tunnel proven)", Ops: []ConfigOp{
 		addOp("/interface/list", map[string]string{"name": "MGMT", "comment": "syntropy-mgmt-list"}),
+		// Remove-then-add: a re-apply otherwise traps on the duplicate member.
+		rmWhere("/interface/list/member", map[string]string{"comment": "syntropy-mgmt-wg"}),
 		addOp("/interface/list/member", map[string]string{"list": "MGMT", "interface": "wg-syntropy", "comment": "syntropy-mgmt-wg"}),
 		setOp("/tool/mac-server", nil, map[string]string{"allowed-interface-list": "MGMT"}),
 		setOp("/tool/mac-server/mac-winbox", nil, map[string]string{"allowed-interface-list": "MGMT"}),
@@ -370,9 +372,11 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost string) Stage2Step
 		// shared-users is set high so RADIUS Simultaneous-Use from the
 		// voucher is authoritative (factory default is 1).
 		setOp("/ip/hotspot/user/profile", map[string]string{"name": "default"}, map[string]string{"shared-users": HotspotProfileSharedUsers}),
+		// Server first: RouterOS refuses to remove a profile still in use,
+		// so a re-apply stopped at the profile remove.
+		rmWhere("/ip/hotspot", map[string]string{"name": "hs-syntropy"}),
 		rmWhere("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}),
 		addOp("/ip/hotspot/profile", profile),
-		rmWhere("/ip/hotspot", map[string]string{"name": "hs-syntropy"}),
 		// idle-timeout only reaps hosts that never logged in; keepalive none
 		// keeps a locked phone (no ping replies) from being logged out.
 		addOp("/ip/hotspot", map[string]string{"name": "hs-syntropy", "interface": iface, "address-pool": "syntropy-hs-pool", "profile": "syntropy-profile", "idle-timeout": "5m", "keepalive-timeout": "none"}),

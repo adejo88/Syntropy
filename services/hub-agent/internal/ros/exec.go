@@ -112,6 +112,37 @@ var allowedMenus = map[string]struct{}{
 	"/tool/bandwidth-server":          {},
 	"/ip/cloud":                       {},
 	"/radius/incoming":                {},
+	// Configuration plan menus (Timezone/NTP and the static or PPPoE WAN
+	// steps). Without them every apply stopped at its second step with
+	// "menu forbidden".
+	"/system/clock":              {},
+	"/system/ntp/client/servers": {},
+	"/ip/dhcp-client":            {},
+	"/ip/route":                  {},
+	"/interface/pppoe-client":    {},
+}
+
+// radiusOwnedComments are the only /radius rows a plain add/remove_where may
+// touch: the hotspot client and the CoA source the Configuration plan owns.
+// Any other /radius op still needs a guarded action (ensure_coa_source).
+var radiusOwnedComments = map[string]struct{}{
+	"syntropy-radius":     {},
+	"syntropy-coa-source": {},
+}
+
+func radiusOpOwned(op Op) bool {
+	switch op.Action {
+	case OpRemoveWhere:
+		if len(op.Match) != 1 {
+			return false
+		}
+		_, ok := radiusOwnedComments[op.Match["comment"]]
+		return ok
+	case OpAdd:
+		_, ok := radiusOwnedComments[op.Params["comment"]]
+		return ok
+	}
+	return false
 }
 
 // OpResult is the honest per-op outcome.
@@ -156,7 +187,11 @@ func ValidateOps(ops []Op) error {
 			}
 			continue
 		}
-		if _, ok := allowedMenus[op.Menu]; !ok {
+		if op.Menu == "/radius" {
+			if !radiusOpOwned(op) {
+				return fmt.Errorf("op %d: menu %q forbidden outside syntropy-owned rows", i, op.Menu)
+			}
+		} else if _, ok := allowedMenus[op.Menu]; !ok {
 			return fmt.Errorf("op %d: menu %q forbidden", i, op.Menu)
 		}
 		switch op.Action {
@@ -833,6 +868,8 @@ func benignAddTrap(msg string) bool {
 	// RouterOS <=7.20 says "with such name"; 7.21 names it ("with name X").
 	return strings.Contains(m, "already have interface with such name") ||
 		strings.Contains(m, "already have interface with name") ||
+		strings.Contains(m, "already have interface list with such name") ||
+		strings.Contains(m, "already have interface list with name") ||
 		strings.Contains(m, "device already added as bridge port") ||
 		strings.Contains(m, "already exists")
 }
