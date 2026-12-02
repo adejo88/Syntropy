@@ -963,6 +963,9 @@ func (s *Service) resumeMatchingGrant(ctx context.Context, tx pgx.Tx, voucherID,
 	}
 	if out.Ready {
 		s.bindSessionMAC(ctx, out.EntitlementID, mac)
+		// The captive mini-browser keeps no storage, so a phone that came
+		// back by code needs a fresh token for its next drop.
+		out.RestoreToken = s.issueRestore(ctx, out.EntitlementID)
 	}
 	return out, true, nil
 }
@@ -1104,6 +1107,7 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 	}
 	if out.Ready {
 		s.bindSessionMAC(ctx, out.EntitlementID, mac)
+		out.RestoreToken = s.issueRestore(ctx, out.EntitlementID)
 	}
 	return out, nil
 }
