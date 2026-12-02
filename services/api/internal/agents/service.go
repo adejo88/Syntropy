@@ -889,15 +889,16 @@ func maskMAC(mac string) string {
 	return mac[:8] + ":xx:xx:xx"
 }
 
-// resumeMatchingGrant returns an existing grant for this voucher on this router
-// when the same device is reconnecting, without consuming another redemption.
+// resumeMatchingGrant returns an existing grant for this voucher on any router
+// of this router's site (site-scoped roaming) when the same device is reconnecting, without consuming another redemption.
 func (s *Service) resumeMatchingGrant(ctx context.Context, tx pgx.Tx, voucherID, orgID, routerID uuid.UUID, grouped, mac, routerSlug string) (RedeemResult, bool, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT e.id, e.status, e.expires_at, e.bytes_used, e.bytes_limit,
 		       COALESCE(sb.mac_address::text, ''), COALESCE(sb.radius_username, '')
 		FROM entitlements e
 		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
-		WHERE e.source = 'voucher' AND e.source_id = $1 AND e.router_id = $2 AND e.org_id = $3
+		WHERE e.source = 'voucher' AND e.source_id = $1 AND e.org_id = $3
+		  AND e.router_id IN (`+siteRoutersSQL("$2", "$3")+`)
 		  AND e.status IN ('active', 'grace', 'pending_fulfillment')
 	`, voucherID, routerID, orgID)
 	if err != nil {
@@ -1027,6 +1028,7 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		used      int64
 		limit     *int64
 		entRouter *uuid.UUID
+		entSite   *uuid.UUID
 		username  *string
 		boundMAC  *string
 	)
@@ -1034,12 +1036,13 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 	if err == nil {
 		err = tx.QueryRow(ctx, `
 			SELECT e.id, e.status, e.source, e.expires_at, e.bytes_used, e.bytes_limit, e.router_id,
-			       sb.radius_username, sb.mac_address::text
+			       er.site_id, sb.radius_username, sb.mac_address::text
 			FROM entitlements e
 			LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+			LEFT JOIN routers er ON er.id = e.router_id AND er.org_id = e.org_id
 			WHERE e.id = $1 AND e.org_id = $2
 			FOR UPDATE OF e
-		`, pick, orgID).Scan(&entID, &status, &source, &expires, &used, &limit, &entRouter, &username, &boundMAC)
+		`, pick, orgID).Scan(&entID, &status, &source, &expires, &used, &limit, &entRouter, &entSite, &username, &boundMAC)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeFailure, "VOUCHER_ALREADY_USED", grouped, routerSlug, mac, &voucherID)
@@ -1052,10 +1055,10 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 	if err := customeraccess.Check(ctx, tx, "entitlement", entID); err != nil {
 		return out, err
 	}
-	var routerID, rOrg uuid.UUID
+	var routerID, rOrg, rSite uuid.UUID
 	err = tx.QueryRow(ctx, `
-		SELECT id, org_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
-	`, routerSlug).Scan(&routerID, &rOrg)
+		SELECT id, org_id, site_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
+	`, routerSlug).Scan(&routerID, &rOrg, &rSite)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeFailure, "ROUTER_NOT_FOUND", grouped, routerSlug, mac, &voucherID)
 		return out, ErrNotFound
@@ -1067,8 +1070,9 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_WRONG_ROUTER", grouped, routerSlug, mac, &voucherID)
 		return out, ErrForbidden
 	}
-	if entRouter == nil || *entRouter != routerID {
-		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_WRONG_ROUTER", grouped, routerSlug, mac, &voucherID)
+	// Site-scoped roaming: any router of the grant's site may resume it.
+	if entRouter == nil || entSite == nil || *entSite != rSite {
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_WRONG_SITE", grouped, routerSlug, mac, &voucherID)
 		return out, ErrWrongSite
 	}
 

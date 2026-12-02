@@ -52,7 +52,7 @@ type takeoverCandidate struct {
 	oldMAC   string
 }
 
-// takeoverGrant moves one of this voucher's live grants at routerID to mac.
+// takeoverGrant moves one of this voucher's live grants in routerID's site to mac.
 // Called inside the redeem transaction (the voucher row is locked) after the
 // MAC binding refused a plain resume.
 func (s *Service) takeoverGrant(ctx context.Context, tx pgx.Tx, voucherID, orgID, routerID uuid.UUID, grouped, routerSlug, mac string) (RedeemResult, error) {
@@ -172,7 +172,7 @@ func (s *Service) takeoverGrant(ctx context.Context, tx pgx.Tx, voucherID, orgID
 	return out, nil
 }
 
-// takeoverCandidates are this voucher's live grants at routerID, each with
+// takeoverCandidates are this voucher's live grants in routerID's site, each with
 // whether a phone is online on it now (an open session updated inside the
 // simultaneous-use window).
 func takeoverCandidates(ctx context.Context, tx pgx.Tx, voucherID, orgID, routerID uuid.UUID) ([]takeoverCandidate, error) {
@@ -182,7 +182,8 @@ func takeoverCandidates(ctx context.Context, tx pgx.Tx, voucherID, orgID, router
 		       COALESCE(sb.mac_address::text, '')
 		FROM entitlements e
 		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
-		WHERE e.source = 'voucher' AND e.source_id = $1 AND e.org_id = $2 AND e.router_id = $3
+		WHERE e.source = 'voucher' AND e.source_id = $1 AND e.org_id = $2
+		  AND e.router_id IN (`+siteRoutersSQL("$3", "$2")+`)
 		ORDER BY e.starts_at ASC
 		FOR UPDATE OF e
 	`, voucherID, orgID, routerID)
@@ -387,4 +388,13 @@ func (s *Service) DeviceRestored(ctx context.Context, entID uuid.UUID, mac strin
 			WHERE id = $1 AND status = 'pending'
 		`, outboxID)
 	}
+}
+
+// siteRoutersSQL selects the ids of every router in the same org and site as
+// the router bound to routerParam (site-scoped voucher roaming). Disabled
+// routers stay in the set so a grant sold on one is still found; the portal
+// itself refuses a disabled router before any of this runs.
+func siteRoutersSQL(routerParam, orgParam string) string {
+	return `SELECT sr.id FROM routers sr JOIN routers cur ON cur.site_id = sr.site_id AND cur.org_id = sr.org_id
+		WHERE cur.id = ` + routerParam + ` AND sr.org_id = ` + orgParam
 }

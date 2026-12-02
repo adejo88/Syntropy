@@ -572,6 +572,12 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = $2 WHERE id = $1`, id, "hardening push deferred: "+processErr.Error())
 			return true, nil
 		}
+	case EventSiteNASRefresh:
+		processErr = r.handleSiteNASRefresh(ctx, orgID, payload)
+		if isBadPayload(processErr) {
+			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'dead', last_error = $2 WHERE id = $1`, id, "bad radius_site_nas_refresh payload")
+			return true, nil
+		}
 	case "verify_and_fulfill":
 		if r.pay == nil {
 			processErr = errors.New("payments fulfiller not configured")
@@ -648,18 +654,15 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 	// every re-auth (80000015 → 80000016 on the bench) and RouterOS CoA with a
 	// stale id is silently dropped. Prefer the LIVE open-session id from
 	// radacct; fall back to the binding snapshot.
-	if username != "" {
-		var live *string
-		if err := r.pool.QueryRow(ctx, `
-			SELECT acctsessionid FROM radacct
-			WHERE username = $1 AND acctstoptime IS NULL
-			ORDER BY acctstarttime DESC LIMIT 1
-		`, username).Scan(&live); err == nil && live != nil && *live != "" {
-			acct = live
-		}
+	liveSess, liveTarget := r.liveSession(ctx, orgID, username)
+	if liveSess != "" {
+		acct = &liveSess
 	}
 	target := ""
-	if wgIP != nil && *wgIP != "" {
+	if liveTarget != "" {
+		// Site roaming: the phone may now be on a sibling router of the site.
+		target = liveTarget
+	} else if wgIP != nil && *wgIP != "" {
 		target = strings.Split(*wgIP, "/")[0]
 	} else if routerWG != nil && *routerWG != "" {
 		target = strings.Split(*routerWG, "/")[0]
@@ -767,6 +770,36 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 
 // upgradeNAKDone is true when the router answered but has no session left.
 // The extended Expiration is already in SQL; retrying cannot recreate the session.
+// liveSession is the newest open accounting session for username and, when
+// its NAS address belongs to one of orgID's routers, that router's tunnel IP.
+// A NAS no router of this org owns yields no target (never a foreign CoA).
+func (r *Runner) liveSession(ctx context.Context, orgID uuid.UUID, username string) (sess, target string) {
+	if username == "" {
+		return "", ""
+	}
+	var s, t *string
+	if err := r.pool.QueryRow(ctx, `
+		SELECT ra.acctsessionid, host(rt.wg_allowed_ip)
+		FROM radacct ra
+		LEFT JOIN LATERAL (
+			SELECT wg_allowed_ip FROM routers
+			WHERE org_id = $2 AND wg_allowed_ip IS NOT NULL AND host(wg_allowed_ip) = host(ra.nasipaddress)
+			LIMIT 1
+		) rt ON true
+		WHERE ra.username = $1 AND ra.acctstoptime IS NULL
+		ORDER BY ra.acctstarttime DESC LIMIT 1
+	`, username, orgID).Scan(&s, &t); err != nil {
+		return "", ""
+	}
+	if s != nil {
+		sess = *s
+	}
+	if t != nil {
+		target = *t
+	}
+	return sess, target
+}
+
 func upgradeNAKDone(code string) bool {
 	return code == "CoA-NAK"
 }

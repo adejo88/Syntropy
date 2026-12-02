@@ -48,8 +48,13 @@ func TestRedeemedVoucherResumesEveryGrant(t *testing.T) {
 	if _, err = f.svc.RedeemVoucher(ctx, f.code, f.slug, macC); !errors.Is(err, ErrDeviceLocked) {
 		t.Fatalf("third phone on a full code: %v, want ErrDeviceLocked", err)
 	}
-	if _, err = f.svc.RedeemVoucher(ctx, f.code, f.otherSlug, macA); !errors.Is(err, ErrWrongSite) {
-		t.Fatalf("same phone at another router: %v, want ErrWrongSite", err)
+	// Site-scoped roaming: another router of the same site resumes the same
+	// grant; a router of another site is a different location.
+	if got, err = f.svc.RedeemVoucher(ctx, f.code, f.otherSlug, macA); err != nil || got.EntitlementID != first.EntitlementID {
+		t.Fatalf("same phone at a sibling router resumed %s err=%v, want %s", got.EntitlementID, err, first.EntitlementID)
+	}
+	if _, err = f.svc.RedeemVoucher(ctx, f.code, f.farSlug, macA); !errors.Is(err, ErrWrongSite) {
+		t.Fatalf("same phone at another site: %v, want ErrWrongSite", err)
 	}
 	if !radiuswriter.VoucherProofOK(ctx, pool, f.hasher, first.EntitlementID, f.code) {
 		t.Fatal("the code must prove ownership of every grant it bought, not only the last")
@@ -94,14 +99,15 @@ type multiGrantFixture struct {
 	hasher    *voucherhash.Hasher
 	code      string
 	slug      string
-	otherSlug string
+	otherSlug string // same site as slug
+	farSlug   string // same org, another site
 }
 
 func newMultiGrantFixture(t *testing.T, pool *pgxpool.Pool, maxRedemptions int) multiGrantFixture {
 	t.Helper()
 	ctx := context.Background()
-	org, site := uuid.New(), uuid.New()
-	routerA, routerB := uuid.New(), uuid.New()
+	org, site, far := uuid.New(), uuid.New(), uuid.New()
+	routerA, routerB, routerC := uuid.New(), uuid.New(), uuid.New()
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, q, args...); err != nil {
@@ -113,6 +119,9 @@ func newMultiGrantFixture(t *testing.T, pool *pgxpool.Pool, maxRedemptions int) 
 	exec(`INSERT INTO sites(id,org_id,name) VALUES($1,$2,'Site')`, site, org)
 	exec(`INSERT INTO routers(id,org_id,site_id,name,portal_slug,nas_identifier) VALUES($1,$2,$3,'A',$4,$5),($6,$2,$3,'B',$7,$8)`,
 		routerA, org, site, routerA.String(), nas(routerA), routerB, routerB.String(), nas(routerB))
+	exec(`INSERT INTO sites(id,org_id,name) VALUES($1,$2,'Far')`, far, org)
+	exec(`INSERT INTO routers(id,org_id,site_id,name,portal_slug,nas_identifier) VALUES($1,$2,$3,'C',$4,$5)`,
+		routerC, org, far, routerC.String(), nas(routerC))
 	hasher, err := voucherhash.New(make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +133,7 @@ func newMultiGrantFixture(t *testing.T, pool *pgxpool.Pool, maxRedemptions int) 
 		t.Fatal(err)
 	}
 	exec(`INSERT INTO vouchers(org_id,code_hash,code_hash_keyed,package_snapshot,price_kobo,max_redemptions) VALUES($1,$2,true,'{"duration_sec":3600,"name":"One hour","rate_limit":"1M/1M"}',10000,$3)`, org, hash, maxRedemptions)
-	return multiGrantFixture{pool: pool, svc: NewService(pool, nil).WithCodeHasher(hasher), hasher: hasher, code: code, slug: routerA.String(), otherSlug: routerB.String()}
+	return multiGrantFixture{pool: pool, svc: NewService(pool, nil).WithCodeHasher(hasher), hasher: hasher, code: code, slug: routerA.String(), otherSlug: routerB.String(), farSlug: routerC.String()}
 }
 
 // activate stands in for provisioning: the grant is live, bound to mac, and

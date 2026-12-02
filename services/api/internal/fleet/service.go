@@ -1576,6 +1576,7 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID, byUser uuid
 		return err
 	}
 	s.cleanupDeletedRouter(ctx, orgID, routerID)
+	s.enqueueSiteNASRefresh(ctx, orgID, r.SiteID)
 	// Recorded after the delete succeeded; the router row is gone, so the
 	// audit metadata is the only surviving record of what was removed.
 	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
@@ -1714,6 +1715,7 @@ func (s *Service) CreateRouter(ctx context.Context, orgID, byUser uuid.UUID, rol
 		}
 		return Router{}, err
 	}
+	s.enqueueSiteNASRefresh(ctx, orgID, r.SiteID)
 	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
 		OrgID:       &orgID,
 		ActorUserID: &byUser,

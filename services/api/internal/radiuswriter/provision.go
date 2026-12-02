@@ -209,8 +209,16 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 		_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,$2,$3,$4)`, username, attr, op, val)
 	}
 	// Bind the user to this NAS so a stolen password cannot auth on another org's router.
+	// Voucher grants roam across every router of their site (same org, same
+	// site); other sources stay pinned to the router they were sold on.
 	if nasIdent != "" {
-		_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,'NAS-Identifier','==',$2)`, username, nasIdent)
+		op, value := "==", nasIdent
+		if source == "voucher" {
+			if o, v, ok := voucherNASCheck(ctx, tx, orgID, routerID, nasIdent); ok {
+				op, value = o, v
+			}
+		}
+		_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,'NAS-Identifier',$2,$3)`, username, op, value)
 	}
 
 	rateNorm := NormalizeMikrotikRate(rate)

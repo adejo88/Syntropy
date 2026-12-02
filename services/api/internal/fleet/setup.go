@@ -314,6 +314,9 @@ func (s *Service) PatchRouter(ctx context.Context, orgID, routerID, byUser uuid.
 	}
 	out.LastApplyReport = decodeApplyReport(out.LastApplyReportRaw)
 	out.AntiSharing = AntiSharingEnabled(out.DesiredNetworkConfig)
+	if (r.Status == "disabled") != (out.Status == "disabled") {
+		s.enqueueSiteNASRefresh(ctx, orgID, out.SiteID)
+	}
 	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
 		OrgID:       &orgID,
 		ActorUserID: &byUser,
