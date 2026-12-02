@@ -38,6 +38,14 @@ export function sessionErrorMessage(code?: string, fallback?: string): string {
       return "That code has already been used. Ask the attendant for a new one, or buy a plan.";
     case "VOUCHER_NOT_FOUND":
       return "We can't find that code. Check it against the ticket — O and 0, I and 1 are easy to mix.";
+    case "VOUCHER_DEVICE_LOCKED":
+      return "This code is already in use on another phone. If it's yours, enter the session code from that phone to move it here.";
+    case "VOUCHER_WRONG_SITE":
+      return "This code was bought for another location. Use it there, or buy a plan here.";
+    case "VOUCHER_TAKEOVER_LIMIT":
+      return "This code moved to a new phone a moment ago. Wait a minute and try again.";
+    case "VOUCHER_ALL_DEVICES_ONLINE":
+      return "Every phone allowed on this code is online. Disconnect one and try again.";
     case "PROOF_INVALID":
     case "RESTORE_INVALID":
       return "That restore code doesn't work any more. Enter your voucher code instead.";

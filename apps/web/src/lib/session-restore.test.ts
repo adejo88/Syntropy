@@ -14,3 +14,20 @@ test("sessionErrorMessage returns guest-facing copy", () => {
   assert.match(sessionErrorMessage("RESTORE_INVALID"), /restore code/i);
   assert.equal(sessionErrorMessage("NOPE", "fallback"), "fallback");
 });
+
+test("sessionErrorMessage explains device, site and takeover refusals", () => {
+  assert.match(sessionErrorMessage("VOUCHER_DEVICE_LOCKED"), /another phone/i);
+  assert.match(sessionErrorMessage("VOUCHER_DEVICE_LOCKED"), /restore code|session code/i);
+  assert.match(sessionErrorMessage("VOUCHER_WRONG_SITE"), /another location/i);
+  assert.match(sessionErrorMessage("VOUCHER_TAKEOVER_LIMIT"), /wait a minute/i);
+  assert.match(sessionErrorMessage("VOUCHER_ALL_DEVICES_ONLINE"), /disconnect one/i);
+  for (const code of [
+    "VOUCHER_DEVICE_LOCKED",
+    "VOUCHER_WRONG_SITE",
+    "VOUCHER_TAKEOVER_LIMIT",
+    "VOUCHER_ALL_DEVICES_ONLINE",
+  ]) {
+    // Server text must not leak through for known codes.
+    assert.notEqual(sessionErrorMessage(code, "server text"), "server text");
+  }
+});
