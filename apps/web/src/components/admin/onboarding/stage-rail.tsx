@@ -50,13 +50,13 @@ export function StageRail({
     const line =
       detail ||
       (failed
-        ? "Stage 2 failed — regenerate the paste after fixing the cause, or retry from Admin."
+        ? "Configuration failed. Fix the cause in the form and apply again. The Connect command does not need to be pasted again while the tunnel is up."
         : provisionStatus === "pending_paste"
-          ? "Paste the one-line command in New Terminal (Winbox MAC works on a wiped board). Factory LAN stays reachable when present. On no-defaults, rollback restores the empty config."
+          ? "Paste the Connect command in New Terminal (Winbox MAC works on a wiped board). Factory LAN stays reachable when present. On no-defaults, rollback restores the empty config."
           : provisionStatus === "connected"
-            ? "Tunnel is up. Cancelling rollback and starting stage 2 over the tunnel."
+            ? "Tunnel is up. Review Configuration and apply when the ports look right."
             : provisionStatus === "configuring"
-              ? "Applying guest network, RADIUS, hotspot, and hardening in small verified steps."
+              ? "Applying the guest network, RADIUS, and hotspot in small verified steps."
               : "Router is ready.");
     return (
       <div className="rounded-none border border-border bg-card/40 p-4">

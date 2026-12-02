@@ -20,7 +20,7 @@ export async function fetchStage2Wizard(
   token: string,
   routerId: string,
 ): Promise<Stage2WizardView> {
-  const res = await authFetch(`/v1/routers/${routerId}/stage2`, token);
+  const res = await authFetch(`/v1/routers/${routerId}/configuration`, token);
   if (!res.ok) throw new Error(await readError(res));
   return (await res.json()) as Stage2WizardView;
 }
@@ -30,7 +30,7 @@ export async function saveStage2Spec(
   routerId: string,
   spec: Stage2Spec,
 ): Promise<Stage2WizardView> {
-  const res = await authFetch(`/v1/routers/${routerId}/stage2/spec`, token, {
+  const res = await authFetch(`/v1/routers/${routerId}/configuration`, token, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(spec),
@@ -44,7 +44,7 @@ export async function previewStage2Spec(
   routerId: string,
   spec?: Stage2Spec,
 ): Promise<Stage2Preview> {
-  const res = await authFetch(`/v1/routers/${routerId}/stage2/preview`, token, {
+  const res = await authFetch(`/v1/routers/${routerId}/configuration/preview`, token, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(spec ? { spec } : {}),
@@ -56,15 +56,14 @@ export async function previewStage2Spec(
 export async function applyStage2Spec(
   token: string,
   routerId: string,
-  opts: { spec?: Stage2Spec; dryRun?: boolean } = {},
+  opts: { spec?: Stage2Spec; confirmWanChange?: boolean } = {},
 ): Promise<Stage2ApplyResult> {
-  const q = opts.dryRun ? "?dry_run=1" : "";
-  const res = await authFetch(`/v1/routers/${routerId}/stage2/apply${q}`, token, {
+  const res = await authFetch(`/v1/routers/${routerId}/configuration/apply`, token, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       spec: opts.spec,
-      dry_run: Boolean(opts.dryRun),
+      confirm_wan_change: Boolean(opts.confirmWanChange),
     }),
   });
   if (!res.ok) throw new Error(await readError(res));

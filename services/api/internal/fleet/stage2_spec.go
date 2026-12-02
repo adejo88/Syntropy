@@ -133,7 +133,7 @@ type SpecValidationError struct {
 
 func (e *SpecValidationError) Error() string {
 	if e == nil || len(e.Issues) == 0 {
-		return "invalid stage2 spec"
+		return "invalid configuration"
 	}
 	parts := make([]string, 0, len(e.Issues))
 	for _, iss := range e.Issues {
@@ -142,7 +142,7 @@ func (e *SpecValidationError) Error() string {
 		}
 	}
 	if len(parts) == 0 {
-		return "invalid stage2 spec"
+		return "invalid configuration"
 	}
 	return strings.Join(parts, "; ")
 }

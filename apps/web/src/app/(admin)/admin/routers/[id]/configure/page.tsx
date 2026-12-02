@@ -16,7 +16,7 @@ export default function RouterConfigurePage() {
   return (
     <AdminShell
       title="Configure router"
-      subtitle="Stage 2 — choose interfaces, service modes, and apply over the management tunnel."
+      subtitle="Choose interfaces and the hotspot, preview the change, and apply it over the management tunnel."
       onLogout={logout}
     >
       <div className="space-y-4">

@@ -68,6 +68,7 @@ export function Stage2Wizard({
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<Stage2Preview | null>(null);
   const [applyMsg, setApplyMsg] = useState<string | null>(null);
+  const [confirmWAN, setConfirmWAN] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
@@ -82,7 +83,7 @@ export function Stage2Wizard({
     const timer = window.setTimeout(() => {
       void load()
         .catch((e: unknown) => {
-          if (!cancelled) setError(e instanceof Error ? e.message : "Could not load the wizard");
+          if (!cancelled) setError(e instanceof Error ? e.message : "Could not load Configuration");
         })
         .finally(() => {
           if (!cancelled) setLoading(false);
@@ -184,31 +185,23 @@ export function Stage2Wizard({
     }
   }
 
-  async function onApply(dryRun: boolean) {
+  async function onApply() {
     if (!spec) return;
     setBusy(true);
     setError(null);
     setApplyMsg(null);
     try {
-      const result = await applyStage2Spec(token, routerId, { spec, dryRun });
+      const result = await applyStage2Spec(token, routerId, {
+        spec,
+        confirmWanChange: wanChanged && confirmWAN,
+      });
       setApplyMsg(result.message);
-      if (dryRun) {
-        toast.success("Dry run complete — nothing was pushed to the router");
-        setPreview({
-          spec,
-          diff: result.diff ?? [],
-          plan: result.plan,
-          issues: result.issues ?? [],
-          valid: true,
-          day2: Boolean(view?.day2),
-        });
-      } else {
-        toast.success("Stage 2 queued");
-        const next = await load();
-        onApplied?.();
-        if (next.provision_status === "ready") {
-          nav.push(`/admin/routers/${routerId}`);
-        }
+      toast.success("Configuration queued. Watch this page for Ready.");
+      setConfirmWAN(false);
+      const next = await load();
+      onApplied?.();
+      if (next.provision_status === "ready") {
+        nav.push(`/admin/routers/${routerId}`);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Apply failed");
@@ -238,13 +231,20 @@ export function Stage2Wizard({
           <p className="text-sm font-semibold text-foreground">Waiting for enroll</p>
           <p className="mt-2 text-xs text-muted-foreground">
             {view.wizard_blocked_reason ||
-              "The wizard opens after the router enrolls and reports its interface list. Paste the stage-1 command and wait for this page to refresh."}
+              "Paste the Connect command. This form opens after the router enrolls and reports its interfaces."}
           </p>
         </div>
       </div>
     );
   }
 
+  const applied = view.applied;
+  const wanChanged = Boolean(
+    view.day2 &&
+      applied &&
+      ((spec.wan_interface ?? "") !== (applied.wan_interface ?? "") ||
+        (spec.wan_type ?? "dhcp") !== (applied.wan_type ?? "dhcp")),
+  );
   const hsOn = Boolean(spec.services?.find((s) => s.mode === "hotspot" && s.enabled));
   const stepOrder = hsOn
     ? STAGE2_STEPS
@@ -271,7 +271,7 @@ export function Stage2Wizard({
       {view.day2 ? (
         <p className="text-[11px] text-muted-foreground">
           Day-2 edit — changes are previewed against the last applied configuration.
-          Changing WAN type or interface after Ready can drop the tunnel; keep Winbox MAC
+          Changing the WAN type or interface can drop the tunnel; keep Winbox MAC
           or the factory LAN as a fallback.
         </p>
       ) : null}
@@ -307,7 +307,14 @@ export function Stage2Wizard({
         <IdentityStep spec={spec} view={view} patch={patch} />
       ) : null}
       {step === "wan" ? (
-        <WANStep spec={spec} view={view} patch={patch} />
+        <WANStep
+          spec={spec}
+          view={view}
+          patch={patch}
+          wanChanged={wanChanged}
+          confirmWAN={confirmWAN}
+          onConfirmWAN={setConfirmWAN}
+        />
       ) : null}
       {step === "services" ? (
         <ServicesStep
@@ -355,19 +362,9 @@ export function Stage2Wizard({
             <>
               <Button
                 type="button"
-                variant="outline"
                 size="sm"
-                disabled={busy || !view.can_apply_dry_run}
-                onClick={() => void onApply(true)}
-              >
-                {busy ? <Loader2 className="size-4 animate-spin" /> : null}
-                Dry run
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy || (!view.can_apply && view.provision_status !== "connected" && view.provision_status !== "failed" && view.provision_status !== "ready" && view.provision_status !== "configuring")}
-                onClick={() => void onApply(false)}
+                disabled={busy || (wanChanged && !confirmWAN) || (!view.can_apply && view.provision_status !== "connected" && view.provision_status !== "failed" && view.provision_status !== "ready" && view.provision_status !== "configuring")}
+                onClick={() => void onApply()}
               >
                 {busy ? <Loader2 className="size-4 animate-spin" /> : null}
                 Apply
@@ -400,7 +397,7 @@ export function Stage2Wizard({
               : view.day2 && (view.diff?.length ?? 0) === 0
                 ? "No changes to apply."
                 : "Review issues above before applying."
-            : "The management tunnel must be online to apply. You can still save a draft or run a dry run."}
+            : "The management tunnel must be online to apply. You can still save a draft and preview the change."}
         </p>
       ) : null}
     </div>
@@ -473,19 +470,34 @@ function WANStep({
   spec,
   view,
   patch,
+  wanChanged,
+  confirmWAN,
+  onConfirmWAN,
 }: {
   spec: Stage2Spec;
   view: Stage2WizardView;
   patch: (p: Partial<Stage2Spec>) => void;
+  wanChanged: boolean;
+  confirmWAN: boolean;
+  onConfirmWAN: (v: boolean) => void;
 }) {
   const type = (spec.wan_type ?? "dhcp") as Stage2WANType;
   return (
     <div className="space-y-4 rounded-none border border-border bg-card/30 p-4">
-      {view.day2 ? (
-        <p className="text-xs text-amber-700 dark:text-amber-400">
-          Changing WAN type or interface after Ready can drop the management tunnel.
-          Preview the diff and keep Winbox MAC or the factory LAN reachable.
-        </p>
+      {wanChanged ? (
+        <div className="space-y-2 rounded-none border border-amber-500/40 bg-amber-500/5 p-3">
+          <p className="text-xs text-amber-700 dark:text-amber-400">
+            Changing the WAN interface or WAN type can drop the management tunnel.
+            Preview the diff and keep Winbox MAC or the factory LAN reachable.
+          </p>
+          <label className="flex items-center gap-2 text-xs">
+            <Checkbox
+              checked={confirmWAN}
+              onCheckedChange={(v) => onConfirmWAN(v === true)}
+            />
+            I understand this can drop the management tunnel
+          </label>
+        </div>
       ) : null}
       <Field label="WAN interface">
         <IfaceSelect
@@ -580,11 +592,11 @@ function ServicesStep({
   return (
     <div className="space-y-4">
       <p className="text-xs text-muted-foreground">
-        Enable one or more modes on different interfaces or VLANs. WAN, the management
-        tunnel, and a reserved OOB port cannot be customer ports. Device sharing and
-        speed come from the voucher or plan via RADIUS — not from this form.
+        Choose the hotspot interfaces or VLAN. WAN, the management tunnel, and a
+        reserved OOB port cannot be customer ports. Device sharing and speed come from
+        the voucher or plan via RADIUS — not from this form.
       </p>
-      {(spec.services ?? []).map((svc) => (
+      {(spec.services ?? []).filter((svc) => svc.mode === "hotspot").map((svc) => (
         <div key={svc.mode} className="space-y-3 rounded-none border border-border bg-card/30 p-4">
           <label className="flex items-center gap-3 text-sm">
             <Checkbox
@@ -592,20 +604,9 @@ function ServicesStep({
               onCheckedChange={(v) => patchService(svc.mode, { enabled: v === true })}
             />
             <span className="font-semibold">{serviceLabel(svc.mode)}</span>
-            {svc.mode !== "hotspot" ? (
-              <Badge variant="outline" className="rounded-none text-[10px] uppercase">
-                Beta
-              </Badge>
-            ) : null}
           </label>
           {svc.enabled ? (
             <>
-              {svc.mode !== "hotspot" ? (
-                <p className="text-[11px] text-muted-foreground">
-                  Spec, validation, and RouterOS steps are generated. Live apply to a
-                  real board is still labelled beta until it has been verified on hardware.
-                </p>
-              ) : null}
               <Field label="Customer interfaces">
                 <IfaceChecks
                   inventory={view.inventory}
@@ -654,13 +655,13 @@ function AddressingStep({
   spec: Stage2Spec;
   patchService: (mode: string, partial: Partial<Stage2Service>) => void;
 }) {
-  const enabled = (spec.services ?? []).filter((s) => s.enabled);
+  const enabled = (spec.services ?? []).filter((s) => s.enabled && s.mode === "hotspot");
   if (!enabled.length) {
     return (
       <p className="text-xs text-muted-foreground">
-        Enable a service mode first. Defaults use 10.20.0.0/16 (hotspot), 10.21.0.0/16
-        (PPPoE) and 10.22.0.0/16 (IPoE), allocated as a unique /24 per router, staying
-        clear of 192.168.88.0/24, the WireGuard tunnel, and CGNAT 100.64.0.0/10.
+        Enable the hotspot first. Defaults use 10.20.0.0/16, allocated as a unique /24
+        per router, staying clear of 192.168.88.0/24, the WireGuard tunnel, and CGNAT
+        100.64.0.0/10.
       </p>
     );
   }
@@ -688,15 +689,6 @@ function AddressingStep({
               onChange={(e) => patchService(svc.mode, { pool_ranges: e.target.value })}
             />
           </Field>
-          {svc.mode === "pppoe" ? (
-            <Field label="PPPoE service name">
-              <Input
-                className={inputStyle}
-                value={svc.service_name ?? "syntropy"}
-                onChange={(e) => patchService(svc.mode, { service_name: e.target.value })}
-              />
-            </Field>
-          ) : null}
         </div>
       ))}
     </div>

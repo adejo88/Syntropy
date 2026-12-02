@@ -2672,9 +2672,9 @@ func (s *Service) bootstrapSeed(ctx context.Context, orgID, routerID, actor uuid
 		Warnings: []string{
 			"Paste the one-line command. The import runs in the background — leave the terminal open until Admin shows Connected.",
 			fmt.Sprintf("The download link is single-use and expires in 30 minutes. The enrollment token inside the script expires %s (%s).", issue.ExpiresAt.UTC().Format(time.RFC3339), ttl),
-			"Stage 1 does not change 192.168.88.1, factory LAN ports, the admin user, or MAC-Winbox.",
+			"The Connect script does not change the factory LAN address, factory LAN ports, the admin user, or MAC-Winbox.",
 			"The router generates its own WireGuard keypair — the private key never leaves the device.",
-			"Guest Wi-Fi, RADIUS, firewall hardening, and admin disable arrive over the tunnel after the handshake (stage 2).",
+			"Guest Wi-Fi, RADIUS, firewall hardening, and admin disable arrive over the tunnel after the handshake, when you apply Configuration.",
 		},
 		Enrollment:   &issue,
 		PortMap:      portMapFor(BootstrapModeSeed, wan, "", bridgePorts),
@@ -2690,7 +2690,7 @@ func seedChecklist(portalSlug string) []string {
 	return []string{
 		"Paste the one-line fetch + :execute command into New Terminal (the router needs internet; factory WAN DHCP on ether1 is usually enough)",
 		"The import runs in the background — watch SYNTROPY: lines in the log",
-		"Wait until Admin shows Connected, then Configuring, then Ready. Stage 2 is pushed over the tunnel; do not paste another script",
+		"Wait until Admin shows Connected, then Configuring, then Ready. Configuration is applied over the tunnel; do not paste another script",
 		"After Ready, a client on the guest network should receive 10.10.0.x and hit Gate /p/" + portalSlug,
 	}
 }

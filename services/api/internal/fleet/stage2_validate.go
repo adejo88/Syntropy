@@ -14,11 +14,15 @@ type Stage2ValidateInput struct {
 	ProvisionStatus string
 	HasApplied      bool
 	Applied         Stage2Spec
+	// ConfirmWANChange is the operator's explicit OK for a WAN interface or
+	// type change against the applied spec (apply only; preview leaves it false).
+	ConfirmWANChange bool
 }
 
 // ValidateStage2Spec checks operator choices. It never mutates spec besides
-// relying on a normalized copy. Blocking problems are severity=error;
-// WAN-after-Ready changes and FastTrack notes are warnings.
+// relying on a normalized copy. Blocking problems are severity=error
+// (including an unconfirmed WAN change and enabled PPPoE/IPoE); FastTrack
+// and syslog notes are warnings.
 func ValidateStage2Spec(spec Stage2Spec, in Stage2ValidateInput) []Stage2Issue {
 	spec.Normalize()
 	var issues []Stage2Issue
@@ -60,18 +64,24 @@ func ValidateStage2Spec(spec Stage2Spec, in Stage2ValidateInput) []Stage2Issue {
 		add("mgmt_port", "mgmt_port_invalid", "error", "Management port name is not a valid interface")
 	}
 
-	if in.ProvisionStatus == ProvisionStatusReady && in.HasApplied {
-		if spec.WANType != in.Applied.WANType || spec.WANInterface != in.Applied.WANInterface {
-			add("wan_type", "wan_change_after_ready", "warning",
-				"Changing WAN type or interface after the router is Ready can drop the management tunnel. Review the preview and keep an out-of-band path (Winbox MAC or the factory LAN) before applying.")
+	if in.HasApplied && (strings.TrimSpace(in.Applied.WANInterface) != "" || strings.TrimSpace(in.Applied.WANType) != "") {
+		ap := in.Applied
+		ap.Normalize()
+		if (spec.WANType != ap.WANType || spec.WANInterface != ap.WANInterface) && !in.ConfirmWANChange {
+			add("wan_type", "wan_change_unconfirmed", "error",
+				"Changing the WAN interface or WAN type can drop the management tunnel. Confirm this change to apply it.")
 		}
+	}
+
+	if spec.SyslogEnabled {
+		add("syslog_enabled", "syslog_not_applied", "warning", "Remote syslog is not applied yet.")
 	}
 
 	locked := LockedInterfaceNames(spec)
 	invSet := inventoryNameSet(in.Inventory)
 	enabled := spec.EnabledServices()
 	if len(enabled) == 0 {
-		add("services", "service_required", "error", "Enable at least one service mode (hotspot, PPPoE, or IPoE)")
+		add("services", "service_required", "error", "Enable the hotspot")
 	}
 
 	seenIfaces := map[string]string{}
@@ -87,7 +97,10 @@ func ValidateStage2Spec(spec Stage2Spec, in Stage2ValidateInput) []Stage2Issue {
 			continue
 		}
 		switch svc.Mode {
-		case ServiceModeHotspot, ServiceModePPPoE, ServiceModeIPoE:
+		case ServiceModeHotspot:
+		case ServiceModePPPoE, ServiceModeIPoE:
+			add(prefix+".mode", "service_not_available", "error", "PPPoE and IPoE are not available on this router yet. Use hotspot.")
+			continue
 		default:
 			add(prefix+".mode", "mode_invalid", "error", "Unknown service mode "+svc.Mode)
 			continue
@@ -179,7 +192,7 @@ func ValidateStage2Spec(spec Stage2Spec, in Stage2ValidateInput) []Stage2Issue {
 
 	// FastTrack note — not an error; defconf is left alone (additive firewall).
 	add("firewall", "fasttrack", "warning",
-		"No PCQ or queue safety net is installed. Plan speeds come from the voucher via RADIUS (Mikrotik-Rate-Limit). Simple queues do not limit FastTracked traffic — if plan speeds are not enforced after Ready, review the factory fasttrack-connection rule and exclude RADIUS-queued connections. Stage 2 does not add or remove FastTrack rules.")
+		"No PCQ or queue safety net is installed. Plan speeds come from the voucher via RADIUS (Mikrotik-Rate-Limit). Simple queues do not limit FastTracked traffic — if plan speeds are not enforced after Ready, review the factory fasttrack-connection rule and exclude RADIUS-queued connections. Configuration apply does not add or remove FastTrack rules.")
 
 	return issues
 }

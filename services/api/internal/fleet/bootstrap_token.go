@@ -44,7 +44,7 @@ const (
 // address, admin, or MAC-Winbox/MNDP.
 func StagedPasteCommand(downloadURL, dstFile string, https bool) string {
 	if dstFile == "" {
-		dstFile = "syntropy-stage1.rsc"
+		dstFile = "syntropy-connect.rsc"
 	}
 	mode, extra := "http", ""
 	if https || strings.HasPrefix(downloadURL, "https://") {
@@ -99,12 +99,12 @@ func (s *Service) storeStagedBootstrapArtifact(
 	base := trimSlash(s.apiBase)
 	downloadURL := fmt.Sprintf("%s/v1/bootstrap/%s/rsc", base, pathRaw)
 	https := strings.HasPrefix(downloadURL, "https://")
-	zeroTouch := StagedPasteCommand(downloadURL, "syntropy-stage1.rsc", https)
+	zeroTouch := StagedPasteCommand(downloadURL, "syntropy-connect.rsc", https)
 	mode := "http"
 	if https {
 		mode = "https"
 	}
-	fetchOnly := fmt.Sprintf(`:do { /tool fetch url="%s" mode=%s dst-path=syntropy-stage1.rsc } on-error={ :put "SYNTROPY: download failed" }`, downloadURL, mode)
+	fetchOnly := fmt.Sprintf(`:do { /tool fetch url="%s" mode=%s dst-path=syntropy-connect.rsc } on-error={ :put "SYNTROPY: download failed" }`, downloadURL, mode)
 
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE router_bootstrap_artifacts SET revoked_at = NOW()

@@ -84,7 +84,13 @@ func TestStage2PlanDoesNotAutoClaimSparePorts(t *testing.T) {
 	}
 }
 
-func TestStage2PlanPPPoEAndIPoEGeneration(t *testing.T) {
+func TestStage2PlanIgnoresUntestedPPPoEAndIPoE(t *testing.T) {
+	inv := []RouterInterface{
+		{Name: "ether1", Type: "ether", Running: true, IsWANCandidate: true, Source: "enroll"},
+		{Name: "ether2", Type: "ether", Running: true, Source: "enroll"},
+		{Name: "ether3", Type: "ether", Running: true, Source: "enroll"},
+		{Name: "ether4", Type: "ether", Running: true, Source: "enroll"},
+	}
 	spec := Stage2Spec{
 		WANInterface: "ether1",
 		Services: []Stage2Service{
@@ -93,34 +99,94 @@ func TestStage2PlanPPPoEAndIPoEGeneration(t *testing.T) {
 			{Mode: ServiceModeIPoE, Enabled: true, Beta: true, Interfaces: []string{"ether2"}, GatewayCIDR: "10.22.0.1/24", PoolRanges: "10.22.0.10-10.22.0.250"},
 		},
 	}
+	issues := ValidateStage2Spec(spec, Stage2ValidateInput{Inventory: inv})
+	if !issueCodes(issues)["service_not_available"] || !HasBlockingIssues(issues) {
+		t.Fatalf("enabled PPPoE/IPoE must be a blocking service_not_available, got %v", issueCodes(issues))
+	}
 	steps := Stage2Plan(spec, "10.0.0.7", "10.0.0.1", "10.0.0.1", 1812, 1813, "sekret", "", "", "")
 	ids, all := flattenPlan(steps)
-	for _, want := range []string{"pppoe_plane", "pppoe_server", "ipoe_plane", "ipoe_server", "hotspot", "radius", "guest_plane"} {
-		if !strings.Contains(ids, want) {
-			t.Fatalf("missing step %s in %s", want, ids)
+	for _, forbid := range []string{"pppoe_plane", "pppoe_server", "ipoe_plane", "ipoe_server"} {
+		if strings.Contains(ids, forbid) {
+			t.Fatalf("plan must not contain %s: %s", forbid, ids)
 		}
 	}
-	for _, s := range steps {
-		if s.ID == "pppoe_server" || s.ID == "ipoe_server" || s.ID == "pppoe_plane" || s.ID == "ipoe_plane" {
-			if !s.Beta {
-				t.Fatalf("%s should be labelled beta", s.ID)
-			}
+	for _, forbid := range []string{"/interface/pppoe-server", "service=dhcp"} {
+		if strings.Contains(all, forbid) {
+			t.Fatalf("plan must not contain %q:\n%s", forbid, all)
 		}
 	}
-	if !strings.Contains(all, "param service=hotspot,ppp,dhcp") && !strings.Contains(all, "param service=hotspot,ppp") {
-		// service order is hasHS, hasPPP, hasIPOE -> hotspot,ppp,dhcp
-		if !strings.Contains(all, "hotspot,ppp,dhcp") {
-			t.Fatalf("RADIUS services should include hotspot, ppp and dhcp:\n%s", all)
+}
+
+func TestStage2PlanFirewallAndGuestRowsAreReplaced(t *testing.T) {
+	spec := Stage2Spec{
+		WANInterface: "ether1",
+		Services: []Stage2Service{{
+			Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"},
+			BridgeName:  GuestHotspotBridge,
+			GatewayCIDR: "10.20.0.1/24", PoolRanges: "10.20.0.10-10.20.0.250",
+			DNSName: "login.hotspot", WalledGarden: []string{"pay.example.com"},
+		}},
+	}
+	_, all := flattenPlan(Stage2Plan(spec, "10.0.0.7", "10.0.0.1", "10.0.0.1", 1812, 1813, "s", "", "", ""))
+	for _, c := range []string{"syntropy-nat", "syntropy-fwd-est", "syntropy-fwd-hotspot", "syntropy-coa-in", "syntropy-hs-gw"} {
+		m := strings.Index(all, "match comment="+c+"\n")
+		a := strings.Index(all, "param comment="+c+"\n")
+		if m < 0 || a < 0 || m > a {
+			t.Fatalf("%s must be removed before it is added (match=%d param=%d):\n%s", c, m, a, all)
 		}
 	}
-	if !strings.Contains(all, "param use-radius=yes") {
-		t.Fatal("PPPoE and IPoE must use RADIUS")
+	m := strings.Index(all, "match name=syntropy-hs-pool\n")
+	a := strings.Index(all, "param name=syntropy-hs-pool\n")
+	if m < 0 || a < 0 || m > a {
+		t.Fatalf("syntropy-hs-pool must be removed before it is added (match=%d param=%d)", m, a)
 	}
-	if strings.Contains(all, "param rate-limit=") {
-		t.Fatal("PPPoE/IPoE must not set a profile rate-limit")
+	for _, want := range []string{"match comment=syntropy-wg-1\n", "match comment=syntropy-walled-1\n", "param comment=syntropy-walled-1\n"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("walled garden missing %q:\n%s", want, all)
+		}
 	}
-	if !strings.Contains(all, "param only-one=no") {
-		t.Fatal("PPPoE only-one=no so RADIUS Simultaneous-Use wins")
+	if strings.Contains(all, "param comment=syntropy-wg-1\n") {
+		t.Fatal("walled garden rows must be added as syntropy-walled-<n>, not syntropy-wg-<n>")
+	}
+	if strings.Contains(all, "/interface/bridge remove_where") {
+		t.Fatal("re-apply must not delete the guest bridge")
+	}
+}
+
+func TestStage2PlanSkipsRadiusWhenNoServiceIsEnabled(t *testing.T) {
+	spec := Stage2Spec{WANInterface: "ether1"}
+	_, all := flattenPlan(Stage2Plan(spec, "10.0.0.7", "10.0.0.1", "10.0.0.1", 1812, 1813, "s", "", "", ""))
+	if strings.Contains(all, "service=hotspot,ppp") {
+		t.Fatalf("no enabled service must not add a hotspot,ppp RADIUS client:\n%s", all)
+	}
+}
+
+func TestStaticWANDoesNotOverwriteDNS(t *testing.T) {
+	spec := Stage2Spec{
+		WANInterface: "ether1", WANType: WANTypeStatic,
+		WANAddress: "203.0.113.10/30", WANGateway: "203.0.113.9", WANDNS: "1.1.1.1",
+		Services: []Stage2Service{{Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"}, GatewayCIDR: "10.20.0.1/24", PoolRanges: "10.20.0.10-10.20.0.250", DNSName: "login.hotspot"}},
+	}
+	_, all := flattenPlan(Stage2Plan(spec, "10.0.0.7", "10.0.0.1", "10.0.0.1", 1812, 1813, "s", "", "", ""))
+	if strings.Contains(all, "/ip/dns ") {
+		t.Fatalf("static WAN must not overwrite /ip/dns:\n%s", all)
+	}
+}
+
+func TestWANChangeRequiresConfirmation(t *testing.T) {
+	hs := Stage2Service{Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"}, GatewayCIDR: "10.20.0.1/24", PoolRanges: "10.20.0.10-10.20.0.250", DNSName: "login.hotspot"}
+	applied := Stage2Spec{WANInterface: "ether1", WANType: WANTypeDHCP, Services: []Stage2Service{hs}}
+	next := applied
+	next.WANType = WANTypePPPoE
+	next.WANPPPoEUser = "isp"
+	next.WANPPPoEPass = "pass"
+	in := Stage2ValidateInput{Inventory: sampleInventory(), ProvisionStatus: ProvisionStatusReady, HasApplied: true, Applied: applied}
+	if !issueCodes(ValidateStage2Spec(next, in))["wan_change_unconfirmed"] {
+		t.Fatal("a WAN type change without confirmation must raise wan_change_unconfirmed")
+	}
+	in.ConfirmWANChange = true
+	if issueCodes(ValidateStage2Spec(next, in))["wan_change_unconfirmed"] {
+		t.Fatal("a confirmed WAN change must not raise wan_change_unconfirmed")
 	}
 }
 

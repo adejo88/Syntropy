@@ -43,6 +43,17 @@ const CoAIncomingPort = "3799"
 // the voucher/plan via RADIUS (Mikrotik-Rate-Limit, Simultaneous-Use).
 func Stage2Plan(spec Stage2Spec, tunnelIP, hubAddr, radiusHost string, radiusAuth, radiusAcct int, radiusSecret, edgeUser, macAuth, adminUser string) []Stage2Step {
 	spec.Normalize()
+	// PPPoE and IPoE are not tested on hardware yet. Validation blocks them
+	// (service_not_available); the plan also ignores them so no PPPoE or IPoE
+	// ops, ports, firewall rows, or RADIUS services are emitted for them.
+	services := make([]Stage2Service, len(spec.Services))
+	copy(services, spec.Services)
+	for i := range services {
+		if services[i].Mode == ServiceModePPPoE || services[i].Mode == ServiceModeIPoE {
+			services[i].Enabled = false
+		}
+	}
+	spec.Services = services
 	wan := sanitizeWANIface(spec.WANInterface)
 	if wan == "" {
 		wan = "ether1"
@@ -91,40 +102,21 @@ func Stage2Plan(spec Stage2Spec, tunnelIP, hubAddr, radiusHost string, radiusAut
 	}
 
 	enabled := spec.EnabledServices()
-	hasHS, hasPPP, hasIPOE := false, false, false
+	hasHS := false
 	for _, svc := range enabled {
-		switch svc.Mode {
-		case ServiceModeHotspot:
+		if svc.Mode == ServiceModeHotspot {
 			hasHS = true
 			steps = append(steps, planHotspotPlane(svc, wan))
-		case ServiceModePPPoE:
-			hasPPP = true
-			steps = append(steps, planPPPoEPlane(svc))
-		case ServiceModeIPoE:
-			hasIPOE = true
-			steps = append(steps, planIPoEPlane(svc))
 		}
 	}
 
-	steps = append(steps, planRADIUS(spec, hasHS, hasPPP, hasIPOE, tunnelIP, hubAddr, radiusHost, radiusAuth, radiusAcct, radiusSecret))
+	if rad := planRADIUS(spec, hasHS, false, false, tunnelIP, hubAddr, radiusHost, radiusAuth, radiusAcct, radiusSecret); len(rad.Ops) > 0 {
+		steps = append(steps, rad)
+	}
 
 	if hasHS {
 		if hs := spec.FirstService(ServiceModeHotspot); hs != nil {
 			steps = append(steps, planHotspotServer(*hs, macAuth, spec.PortalHost))
-		}
-	}
-	if hasPPP {
-		if s := spec.FirstService(ServiceModePPPoE); s != nil {
-			st := planPPPoEServer(*s)
-			st.Beta = true
-			steps = append(steps, st)
-		}
-	}
-	if hasIPOE {
-		if s := spec.FirstService(ServiceModeIPoE); s != nil {
-			st := planIPoEServer(*s)
-			st.Beta = true
-			steps = append(steps, st)
 		}
 	}
 
@@ -234,10 +226,16 @@ func planCustomerPlane(svc Stage2Service, comment string) (iface string, ops []C
 	gw := strings.TrimSpace(svc.GatewayCIDR)
 	pool := strings.TrimSpace(svc.PoolRanges)
 	if gw != "" {
-		ops = append(ops, addOp("/ip/address", map[string]string{"address": gw, "interface": iface, "comment": comment + "-gw"}))
+		ops = append(ops,
+			rmWhere("/ip/address", map[string]string{"comment": comment + "-gw"}),
+			addOp("/ip/address", map[string]string{"address": gw, "interface": iface, "comment": comment + "-gw"}),
+		)
 	}
 	if pool != "" {
-		ops = append(ops, addOp("/ip/pool", map[string]string{"name": comment + "-pool", "ranges": pool}))
+		ops = append(ops,
+			rmWhere("/ip/pool", map[string]string{"name": comment + "-pool"}),
+			addOp("/ip/pool", map[string]string{"name": comment + "-pool", "ranges": pool}),
+		)
 	}
 	return iface, ops
 }
@@ -259,6 +257,8 @@ func planHotspotPlane(svc Stage2Service, wan string) Stage2Step {
 	iface, ops := planCustomerPlane(svc, "syntropy-hs")
 	hsNet, hsGWIP := splitCIDR(hsGW)
 	ops = append(ops,
+		rmWhere("/ip/dhcp-server", map[string]string{"name": "syntropy-hs"}),
+		rmWhere("/ip/dhcp-server/network", map[string]string{"comment": "syntropy-hs"}),
 		addOp("/ip/dhcp-server/network", map[string]string{"address": hsNet, "gateway": hsGWIP, "comment": "syntropy-hs"}),
 		addOp("/ip/dhcp-server", map[string]string{"name": "syntropy-hs", "interface": iface, "address-pool": "syntropy-hs-pool", "comment": "syntropy-hs"}),
 	)
@@ -311,7 +311,8 @@ func planRADIUS(spec Stage2Spec, hasHS, hasPPP, hasIPOE bool, tunnelIP, hubAddr,
 		services = append(services, "dhcp")
 	}
 	if len(services) == 0 {
-		services = []string{"hotspot", "ppp"}
+		// No enabled service needs RADIUS: emit nothing.
+		return Stage2Step{ID: "radius", Name: "RADIUS client and incoming CoA on UDP " + CoAIncomingPort}
 	}
 	radiusOps := []ConfigOp{
 		rmWhere("/radius", map[string]string{"comment": "syntropy-radius"}),
@@ -390,8 +391,11 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost string) Stage2Step
 		if extra == "" {
 			continue
 		}
-		tag := fmt.Sprintf("syntropy-wg-%d", i+1)
+		// syntropy-walled-<n>; syntropy-wg-<n> rows from earlier applies are
+		// removed too (that prefix reads like the WireGuard interface).
+		tag := fmt.Sprintf("syntropy-walled-%d", i+1)
 		hsOps = append(hsOps,
+			rmWhere("/ip/hotspot/walled-garden", map[string]string{"comment": fmt.Sprintf("syntropy-wg-%d", i+1)}),
 			rmWhere("/ip/hotspot/walled-garden", map[string]string{"comment": tag}),
 			addOp("/ip/hotspot/walled-garden", map[string]string{"dst-host": extra, "comment": tag, "action": "allow"}),
 		)
@@ -475,9 +479,8 @@ func planWAN(spec Stage2Spec, wan string) Stage2Step {
 				addOp("/ip/route", map[string]string{"dst-address": "0.0.0.0/0", "gateway": gw, "comment": "syntropy-wan-default"}),
 			)
 		}
-		if dns := strings.TrimSpace(spec.WANDNS); dns != "" {
-			ops = append(ops, setOp("/ip/dns", nil, map[string]string{"servers": dns}))
-		}
+		// /ip dns is not overwritten: the Connect script already set servers
+		// only when none were present.
 		return Stage2Step{ID: "wan", Name: "WAN static address", Ops: ops}
 	case WANTypePPPoE:
 		ops = []ConfigOp{
@@ -492,31 +495,35 @@ func planWAN(spec Stage2Spec, wan string) Stage2Step {
 		}
 		return Stage2Step{ID: "wan", Name: "WAN PPPoE client", Ops: ops}
 	default:
-		// DHCP is already brought up in the paste / stage 1. No-op here
+		// DHCP is already brought up in the paste / Connect script. No-op here
 		// unless we need to re-enable a disabled client.
-		return Stage2Step{ID: "wan", Name: "WAN DHCP (already configured in stage 1)", Ops: nil}
+		return Stage2Step{ID: "wan", Name: "WAN DHCP (already configured by the Connect script)", Ops: nil}
 	}
 }
 
 func planFirewall(spec Stage2Spec, wan, hubAddr string) Stage2Step {
-	fw := []ConfigOp{
-		addOp("/ip/firewall/nat", map[string]string{"chain": "srcnat", "action": "masquerade", "out-interface": wan, "comment": "syntropy-nat"}),
-		addOp("/ip/firewall/filter", map[string]string{"chain": "forward", "action": "accept", "connection-state": "established,related,untracked", "comment": "syntropy-fwd-est"}),
+	// Every row is removed by its comment before it is added, so a re-apply
+	// replaces it instead of stacking duplicates.
+	var fw []ConfigOp
+	replace := func(menu string, params map[string]string) {
+		fw = append(fw, rmWhere(menu, map[string]string{"comment": params["comment"]}), addOp(menu, params))
 	}
+	replace("/ip/firewall/nat", map[string]string{"chain": "srcnat", "action": "masquerade", "out-interface": wan, "comment": "syntropy-nat"})
+	replace("/ip/firewall/filter", map[string]string{"chain": "forward", "action": "accept", "connection-state": "established,related,untracked", "comment": "syntropy-fwd-est"})
 	for _, svc := range spec.EnabledServices() {
 		iface := serviceIface(svc)
-		fw = append(fw, addOp("/ip/firewall/filter", map[string]string{"chain": "forward", "action": "accept", "in-interface": iface, "comment": "syntropy-fwd-" + svc.Mode}))
+		replace("/ip/firewall/filter", map[string]string{"chain": "forward", "action": "accept", "in-interface": iface, "comment": "syntropy-fwd-" + svc.Mode})
 	}
 	if hubAddr != "" {
-		fw = append(fw, addOp("/ip/firewall/filter", map[string]string{
+		replace("/ip/firewall/filter", map[string]string{
 			"chain": "input", "action": "accept", "protocol": "udp", "dst-port": CoAIncomingPort,
 			"in-interface": "wg-syntropy", "src-address": hubAddr, "comment": "syntropy-coa-in",
-		}))
+		})
 	} else {
-		fw = append(fw, addOp("/ip/firewall/filter", map[string]string{
+		replace("/ip/firewall/filter", map[string]string{
 			"chain": "input", "action": "accept", "protocol": "udp", "dst-port": CoAIncomingPort,
 			"in-interface": "wg-syntropy", "comment": "syntropy-coa-in",
-		}))
+		})
 	}
 	return Stage2Step{ID: "firewall", Name: "Additive NAT and filter rules (defconf kept; no FastTrack change)", Ops: fw}
 }

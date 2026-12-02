@@ -34,8 +34,12 @@ func TestRenderStage1RSCContract(t *testing.T) {
 		t.Fatalf("stage-1 script is too large (%d bytes) — keep it well under the 64kB :execute cap even though we import from a file", len(rsc))
 	}
 	for _, want := range []string{
-		"v11-stage1",
-		"/system backup save name=pre-syntropy-stage1",
+		"Syntropy connect",
+		"/system backup save name=syntropy-before-connect",
+		"/export compact file=syntropy-before-connect",
+		"/system backup load name=syntropy-before-connect",
+		"loading syntropy-before-connect backup",
+		"file=syntropy-connect-watchdog.txt",
 		":execute script={",
 		":delay 720s",
 		":global synStage1OK",
@@ -84,6 +88,9 @@ func TestRenderStage1RSCContract(t *testing.T) {
 		"admin_password",
 		"mac_auth_password",
 		"leave this session open",
+		"pre-syntropy-stage1",
+		"syntropy-stage1-watchdog.txt",
+		"v11-stage1",
 		"[:find $" + seedVarBody + " \"error=ENROLL_REJECTED\"] >= 0",
 		`[:find $synConfirmBody "status=ok"] >= 0`,
 	} {
@@ -93,8 +100,44 @@ func TestRenderStage1RSCContract(t *testing.T) {
 	}
 }
 
+func TestConnectScriptReachesThePeerBeforeTheAPIUser(t *testing.T) {
+	rsc := RenderStage1RSC(testStage1Params())
+	order := []string{
+		"/system backup save name=syntropy-before-connect",
+		"/interface wireguard add listen-port=13231 mtu=1420 name=wg-syntropy",
+		"comment=syntropy-wg-listen",
+		":while ($synWanI < 40) do={",
+		"/v1/edge/enroll",
+		"/interface wireguard peers add ",
+		"/user group add name=syntropy-edge",
+		"dst-path=\"syntropy-confirm.txt\"",
+		"duration=3s",
+		":delay 2s",
+	}
+	pos := -1
+	for _, needle := range order {
+		at := strings.Index(rsc, needle)
+		if at < 0 {
+			t.Fatalf("connect script missing %q", needle)
+		}
+		if at <= pos {
+			t.Fatalf("%q must appear after the previous milestone", needle)
+		}
+		pos = at
+	}
+	if strings.Contains(rsc, "v11-stage1") || strings.Contains(rsc, "stage 1") || strings.Contains(rsc, "stage1") {
+		t.Fatal("operator-facing script text must say Connect, not stage 1")
+	}
+	if !strings.Contains(rsc, "Syntropy connect") {
+		t.Fatal("script header must say Syntropy connect")
+	}
+	if strings.Contains(rsc, "syn-confirm.res") || strings.Contains(rsc, "syn-enroll.res") {
+		t.Fatal("fetch files must be syntropy-enroll.txt and syntropy-confirm.txt")
+	}
+}
+
 func TestStagedPasteCommandIsOneDetachedLine(t *testing.T) {
-	cmd := StagedPasteCommand("https://api.example.com/v1/bootstrap/tok/rsc", "syntropy-stage1.rsc", true)
+	cmd := StagedPasteCommand("https://api.example.com/v1/bootstrap/tok/rsc", "syntropy-connect.rsc", true)
 	if strings.Contains(cmd, "\n") {
 		t.Fatal("paste must be a single line")
 	}
@@ -104,7 +147,7 @@ func TestStagedPasteCommandIsOneDetachedLine(t *testing.T) {
 	for _, want := range []string{
 		`/tool fetch url="https://api.example.com/v1/bootstrap/tok/rsc"`,
 		"mode=https",
-		":execute script={ /import file-name=syntropy-stage1.rsc }",
+		":execute script={ /import file-name=syntropy-connect.rsc }",
 		// Guarded, idempotent WAN bring-up for wiped (no-defaults) boards.
 		":if ([:len [/interface bridge port find where interface=ether1]] > 0) do={ /interface bridge port remove [find where interface=ether1] }",
 		":if ([:len [/ip dhcp-client find where interface=ether1]] = 0) do={",
@@ -138,8 +181,8 @@ func TestStagedPasteCommandIsOneDetachedLine(t *testing.T) {
 	if !strings.Contains(lab, "check-certificate=no") {
 		t.Fatal("raw-IP lab host must keep check-certificate=no")
 	}
-	if !strings.Contains(lab, "dst-path=syntropy-stage1.rsc") {
-		t.Fatal("empty dstFile must default to syntropy-stage1.rsc")
+	if !strings.Contains(lab, "dst-path=syntropy-connect.rsc") {
+		t.Fatal("empty dstFile must default to syntropy-connect.rsc")
 	}
 	if strings.Contains(lab, ":resolve") {
 		t.Fatal("raw-IP lab host must not :resolve the API address")

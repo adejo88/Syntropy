@@ -285,7 +285,7 @@ func (s *Service) GetStage2Wizard(ctx context.Context, orgID, routerID uuid.UUID
 	}
 	if len(inv) == 0 {
 		view.WizardReady = false
-		view.WizardBlockedReason = "The wizard opens after the router enrolls and reports its interface list. Paste the stage-1 command and wait for this page to refresh."
+		view.WizardBlockedReason = "Paste the Connect command. This form opens after the router enrolls and reports its interfaces."
 	} else {
 		view.WizardReady = true
 		view.InventorySource = "enroll"
@@ -353,6 +353,11 @@ func mergeDefaults(spec, defs Stage2Spec) Stage2Spec {
 
 // SaveStage2Spec validates and stores the desired-state document.
 func (s *Service) SaveStage2Spec(ctx context.Context, orgID, routerID uuid.UUID, incoming Stage2Spec) (Stage2WizardView, error) {
+	return s.saveStage2Spec(ctx, orgID, routerID, incoming, false)
+}
+
+// saveStage2Spec carries the apply-only WAN change confirmation.
+func (s *Service) saveStage2Spec(ctx context.Context, orgID, routerID uuid.UUID, incoming Stage2Spec, confirmWANChange bool) (Stage2WizardView, error) {
 	if bootstrapFrozen(routerID) {
 		return Stage2WizardView{}, ErrBootstrapFrozen
 	}
@@ -383,12 +388,13 @@ func (s *Service) SaveStage2Spec(ctx context.Context, orgID, routerID uuid.UUID,
 		used = append(used, *row.tun)
 	}
 	issues := ValidateStage2Spec(incoming, Stage2ValidateInput{
-		Inventory:       view.Inventory,
-		UsedCIDRs:       used,
-		TunnelCIDR:      deref(row.tun),
-		ProvisionStatus: view.ProvisionStatus,
-		HasApplied:      view.Applied != nil,
-		Applied:         derefSpec(view.Applied),
+		Inventory:        view.Inventory,
+		UsedCIDRs:        used,
+		TunnelCIDR:       deref(row.tun),
+		ProvisionStatus:  view.ProvisionStatus,
+		HasApplied:       view.Applied != nil,
+		Applied:          derefSpec(view.Applied),
+		ConfirmWANChange: confirmWANChange,
 	})
 	if err := BlockingError(issues); err != nil {
 		return Stage2WizardView{}, err
@@ -425,6 +431,12 @@ func keepWANPassword(stored, incoming Stage2Spec) Stage2Spec {
 // PreviewStage2Spec validates a candidate (possibly unsaved) spec and
 // returns the step plan plus a diff against the last applied spec.
 func (s *Service) PreviewStage2Spec(ctx context.Context, orgID, routerID uuid.UUID, incoming *Stage2Spec) (Stage2Preview, error) {
+	return s.previewStage2Spec(ctx, orgID, routerID, incoming, false)
+}
+
+// previewStage2Spec carries the apply-only WAN change confirmation; the
+// preview endpoint always passes false.
+func (s *Service) previewStage2Spec(ctx context.Context, orgID, routerID uuid.UUID, incoming *Stage2Spec, confirmWANChange bool) (Stage2Preview, error) {
 	view, err := s.GetStage2Wizard(ctx, orgID, routerID)
 	if err != nil {
 		return Stage2Preview{}, err
@@ -452,12 +464,13 @@ func (s *Service) PreviewStage2Spec(ctx context.Context, orgID, routerID uuid.UU
 		used = append(used, *row.tun)
 	}
 	issues := ValidateStage2Spec(spec, Stage2ValidateInput{
-		Inventory:       view.Inventory,
-		UsedCIDRs:       used,
-		TunnelCIDR:      deref(row.tun),
-		ProvisionStatus: view.ProvisionStatus,
-		HasApplied:      view.Applied != nil,
-		Applied:         derefSpec(view.Applied),
+		Inventory:        view.Inventory,
+		UsedCIDRs:        used,
+		TunnelCIDR:       deref(row.tun),
+		ProvisionStatus:  view.ProvisionStatus,
+		HasApplied:       view.Applied != nil,
+		Applied:          derefSpec(view.Applied),
+		ConfirmWANChange: confirmWANChange,
 	})
 	tunnelIP := deref(row.tun)
 	// Secrets are not required for a preview of step names. Use placeholders
@@ -484,17 +497,18 @@ func (s *Service) PreviewStage2Spec(ctx context.Context, orgID, routerID uuid.UU
 }
 
 // RequestStage2Apply saves (if a spec is posted), validates, and either
-// dry-runs the plan or queues a real apply over the tunnel.
-func (s *Service) RequestStage2Apply(ctx context.Context, orgID, routerID uuid.UUID, incoming *Stage2Spec, dryRun bool, role auth.Role) (Stage2ApplyResult, error) {
+// dry-runs the plan or queues a real apply over the tunnel. confirmWANChange
+// is the operator's explicit OK for a WAN interface or type change.
+func (s *Service) RequestStage2Apply(ctx context.Context, orgID, routerID uuid.UUID, incoming *Stage2Spec, dryRun, confirmWANChange bool, role auth.Role) (Stage2ApplyResult, error) {
 	if bootstrapFrozen(routerID) {
 		return Stage2ApplyResult{}, ErrBootstrapFrozen
 	}
 	if incoming != nil {
-		if _, err := s.SaveStage2Spec(ctx, orgID, routerID, *incoming); err != nil {
+		if _, err := s.saveStage2Spec(ctx, orgID, routerID, *incoming, confirmWANChange); err != nil {
 			return Stage2ApplyResult{}, err
 		}
 	}
-	prev, err := s.PreviewStage2Spec(ctx, orgID, routerID, nil)
+	prev, err := s.previewStage2Spec(ctx, orgID, routerID, nil, confirmWANChange)
 	if err != nil {
 		return Stage2ApplyResult{}, err
 	}
@@ -519,7 +533,7 @@ func (s *Service) RequestStage2Apply(ctx context.Context, orgID, routerID uuid.U
 	}
 
 	if !view.CanApply {
-		reason := "cannot apply stage 2 yet"
+		reason := "cannot apply Configuration yet"
 		if !view.Online {
 			reason = "the management tunnel must be online before apply"
 		} else if view.ProvisionStatus == ProvisionStatusPendingPaste || view.ProvisionStatus == "" {
@@ -544,7 +558,7 @@ func (s *Service) RequestStage2Apply(ctx context.Context, orgID, routerID uuid.U
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE routers SET stage2_cursor = $3,
 			provision_status = $4,
-			stage_detail = 'stage 2 apply queued',
+			stage_detail = 'Configuration apply queued',
 			stage_updated_at = NOW(), updated_at = NOW()
 		WHERE id = $1 AND org_id = $2
 	`, routerID, orgID, reset, ProvisionStatusConfiguring); err != nil {
@@ -561,6 +575,6 @@ func (s *Service) RequestStage2Apply(ctx context.Context, orgID, routerID uuid.U
 		Plan:            prev.Plan,
 		Diff:            prev.Diff,
 		Issues:          prev.Issues,
-		Message:         "Stage 2 is queued. Watch the portal for Ready. Failures are resumable from the last verified step.",
+		Message:         "Configuration queued. Watch this page for Ready. Failures are resumable from the last verified step.",
 	}, nil
 }

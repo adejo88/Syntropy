@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -12,7 +11,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/platform/middleware"
 )
 
-// GetStage2Wizard handles GET /v1/routers/{routerId}/stage2.
+// GetStage2Wizard handles GET /v1/routers/{routerId}/configuration.
 func (h *Handler) GetStage2Wizard(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
@@ -32,7 +31,7 @@ func (h *Handler) GetStage2Wizard(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// PutStage2Spec handles PUT /v1/routers/{routerId}/stage2/spec.
+// PutStage2Spec handles PUT /v1/routers/{routerId}/configuration.
 func (h *Handler) PutStage2Spec(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
@@ -57,7 +56,7 @@ func (h *Handler) PutStage2Spec(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// PreviewStage2 handles POST /v1/routers/{routerId}/stage2/preview.
+// PreviewStage2 handles POST /v1/routers/{routerId}/configuration/preview.
 func (h *Handler) PreviewStage2(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
@@ -82,8 +81,9 @@ func (h *Handler) PreviewStage2(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// ApplyStage2 handles POST /v1/routers/{routerId}/stage2/apply.
-// Query dry_run=1 (or JSON {"dry_run":true}) returns the plan without pushing.
+// ApplyStage2 handles POST /v1/routers/{routerId}/configuration/apply.
+// Apply always queues the outbox job; preview is the only dry run. A WAN
+// interface or type change needs JSON {"confirm_wan_change":true}.
 func (h *Handler) ApplyStage2Handler(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
@@ -96,8 +96,8 @@ func (h *Handler) ApplyStage2Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Spec   *Stage2Spec `json:"spec"`
-		DryRun bool        `json:"dry_run"`
+		Spec             *Stage2Spec `json:"spec"`
+		ConfirmWANChange bool        `json:"confirm_wan_change"`
 		Stage2Spec
 	}
 	if r.Body != nil && r.ContentLength != 0 {
@@ -106,13 +106,12 @@ func (h *Handler) ApplyStage2Handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	dry := body.DryRun || strings.EqualFold(r.URL.Query().Get("dry_run"), "1") || strings.EqualFold(r.URL.Query().Get("dry_run"), "true")
 	incoming := body.Spec
 	if incoming == nil && (body.WANInterface != "" || len(body.Services) > 0) {
 		cp := body.Stage2Spec
 		incoming = &cp
 	}
-	out, err := h.svc.RequestStage2Apply(r.Context(), c.OrgID, id, incoming, dry, c.Role)
+	out, err := h.svc.RequestStage2Apply(r.Context(), c.OrgID, id, incoming, false, body.ConfirmWANChange, c.Role)
 	if err != nil {
 		writeFleetErr(w, err)
 		return

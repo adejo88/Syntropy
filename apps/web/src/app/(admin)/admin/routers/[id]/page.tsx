@@ -97,7 +97,7 @@ export default function RouterSettingsPage() {
               className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
             >
               <Wrench className="size-4" />
-              Stage 2 wizard
+              Configuration
             </Link>
           ) : null}
           <Button

@@ -47,7 +47,7 @@ const STEPS = [
   { id: "identity", label: "Identity", hint: "Name, portal URL, uplink" },
   { id: "install", label: "Install", hint: "One command, wire per map, watch stages" },
   { id: "configure", label: "Configure", hint: "Interfaces, services, preview & apply" },
-  { id: "finish", label: "Finish", hint: "Readiness after stage 2" },
+  { id: "finish", label: "Finish", hint: "Readiness after Configuration" },
 ] as const;
 
 // Sera form style — same underline input language as create sheets.
@@ -348,7 +348,7 @@ function WizardInner() {
               token={token}
               routerId={router.id}
               onApplied={() => {
-                sonner.success("Stage 2 update recorded");
+                sonner.success("Configuration update recorded");
               }}
             />
           ) : null}

@@ -174,11 +174,18 @@ func TestValidateUnknownInterfaceAndWANAfterReady(t *testing.T) {
 		HasApplied:      true,
 		Applied:         applied,
 	})
-	if !issueCodes(issues)["wan_change_after_ready"] {
-		t.Fatalf("expected WAN-after-Ready warning, got %v", issueCodes(issues))
+	if !issueCodes(issues)["wan_change_unconfirmed"] || !HasBlockingIssues(issues) {
+		t.Fatalf("an unconfirmed WAN change must block, got %v", issueCodes(issues))
 	}
+	issues = ValidateStage2Spec(spec, Stage2ValidateInput{
+		Inventory:        sampleInventory(),
+		ProvisionStatus:  ProvisionStatusReady,
+		HasApplied:       true,
+		Applied:          applied,
+		ConfirmWANChange: true,
+	})
 	if HasBlockingIssues(issues) {
-		t.Fatalf("WAN change after Ready is a warning, not an error: %+v", issues)
+		t.Fatalf("a confirmed WAN change must not block: %+v", issues)
 	}
 }
 

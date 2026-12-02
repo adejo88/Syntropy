@@ -37,7 +37,7 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID) er
 		return nil
 	}
 	if status != ProvisionStatusConnected && status != ProvisionStatusConfiguring && status != ProvisionStatusFailed {
-		return fmt.Errorf("%w: stage 2 requires connected status, have %q", ErrInvalidInput, status)
+		return fmt.Errorf("%w: Configuration requires connected status, have %q", ErrInvalidInput, status)
 	}
 	var spec Stage2Spec
 	if len(raw) > 0 {
@@ -73,7 +73,7 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID) er
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE routers SET provision_status = $2, stage_detail = $3, stage_updated_at = NOW(), updated_at = NOW()
 		WHERE id = $1
-	`, routerID, ProvisionStatusConfiguring, "starting stage 2"); err != nil {
+	`, routerID, ProvisionStatusConfiguring, "starting Configuration"); err != nil {
 		return err
 	}
 
@@ -126,7 +126,7 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID) er
 			provision_stage = CASE
 				WHEN stage_rank(provision_stage) < stage_rank('hardened') THEN 'hardened'
 				ELSE provision_stage END,
-			stage_detail = 'stage 2 complete',
+			stage_detail = 'Configuration complete',
 			stage_updated_at = NOW(), hardening_pushed_at = COALESCE(hardening_pushed_at, NOW()),
 			updated_at = NOW()
 		WHERE id = $1
@@ -135,7 +135,7 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID) er
 }
 
 func (s *Service) failStage2(ctx context.Context, routerID uuid.UUID, step Stage2Step, reason string) error {
-	detail := "stage 2 failed at " + step.ID + ": " + reason
+	detail := "Configuration failed at " + step.ID + ": " + reason
 	if len(detail) > 400 {
 		detail = detail[:400]
 	}
@@ -155,7 +155,7 @@ func (s *Service) MarkStage1Connected(ctx context.Context, orgID, routerID uuid.
 	}
 	_, err := s.pool.Exec(ctx, `
 		UPDATE routers SET provision_status = $3,
-			stage_detail = 'wireguard handshake confirmed — configure stage 2 in the portal',
+			stage_detail = 'wireguard handshake confirmed — review Configuration in the portal',
 			stage_updated_at = NOW(), updated_at = NOW()
 		WHERE id = $1 AND org_id = $2
 		  AND provision_status IN ($4, $5)
