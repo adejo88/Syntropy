@@ -23,11 +23,9 @@ func TestBuildEnrollResponse(t *testing.T) {
 	for _, want := range []string{
 		"tunnel_ip=10.0.0.7", "tunnel_subnet=10.0.0.0/24",
 		"hub_endpoint_host=hub.syntropy.io", "hub_endpoint_port=51820",
-		"hub_pubkey=HUBKEY", "hub_coa_ip=10.0.0.1",
-		"radius_host=102.92.1.2", "radius_auth_port=1812", "radius_acct_port=1813",
-		"radius_secret=sekret", "edge_user=syntropy-edge", "edge_password=pw1",
-		"mac_auth_password=mac1", "admin_user=synops-abcd1234", "admin_password=adm1",
-		"syslog_host=10.0.0.1", "config_version=1",
+		"hub_pubkey=HUBKEY",
+		"edge_user=syntropy-edge", "edge_password=pw1",
+		"config_version=2",
 	} {
 		if !strings.Contains(full, want) {
 			t.Errorf("enroll response missing %q", want)
@@ -36,10 +34,17 @@ func TestBuildEnrollResponse(t *testing.T) {
 	if strings.Contains(full, "hub_peer_error=") {
 		t.Error("hub_peer_error must be omitted when empty")
 	}
-	// Deliver-once: the admin password line disappears once delivered before.
-	re := buildEnrollResponse(enrollResponseData{TunnelIP: "10.0.0.7", AdminUser: "synops-abcd1234"})
-	if strings.Contains(re, "admin_password=") {
-		t.Error("RB-08 deliver-once: admin_password must not ride a re-enroll")
+	for _, secret := range []string{
+		"radius_secret=", "mac_auth_password=", "admin_password=",
+		"admin_user=", "syslog_host=", "hub_coa_ip=", "radius_host=",
+	} {
+		if strings.Contains(full, secret) {
+			t.Errorf("stage-1 enroll must not send %q (delivered in stage 2 over the tunnel)", secret)
+		}
+	}
+	re := buildEnrollResponse(enrollResponseData{TunnelIP: "10.0.0.7", AdminUser: "synops-abcd1234", AdminPassword: "adm1", RadiusSecret: "sekret"})
+	if strings.Contains(re, "admin_password=") || strings.Contains(re, "radius_secret=") {
+		t.Error("lifeline enroll must omit admin_password and radius_secret even when present on the struct")
 	}
 	// Every line parses as key=value with no spaces in keys.
 	for _, line := range strings.Split(strings.TrimRight(full, "\n"), "\n") {
@@ -140,5 +145,25 @@ func TestApplyTierARadiusForcesTunnelPorts(t *testing.T) {
 	applyTierARadius(&p)
 	if p.RadiusHost != "10.0.0.1" || p.RadiusAuthPort != 1812 || p.RadiusAcctPort != 1813 {
 		t.Fatalf("got %s %d %d", p.RadiusHost, p.RadiusAuthPort, p.RadiusAcctPort)
+	}
+}
+
+func TestParseEnrollInterfaces(t *testing.T) {
+	items := parseEnrollInterfaces("ether1:ether,ether2:ether,wlan1:wlan,wg-syntropy:wg")
+	if len(items) != 4 {
+		t.Fatalf("got %d items", len(items))
+	}
+	if !items[0].IsWANCandidate || items[0].Name != "ether1" || items[0].Type != "ether" {
+		t.Errorf("ether1: %+v", items[0])
+	}
+	if items[2].Type != "wlan" {
+		t.Errorf("wlan1 type %q", items[2].Type)
+	}
+	// Junk and injection attempts are dropped.
+	if got := parseEnrollInterfaces(`ether1,bad name,foo";drop`); len(got) != 1 || got[0].Name != "ether1" {
+		t.Fatalf("sanitization failed: %+v", got)
+	}
+	if parseEnrollInterfaces("") != nil {
+		t.Fatal("empty should be nil")
 	}
 }

@@ -549,12 +549,12 @@ func RenderRSC(p BootstrapParams) string {
 	// (4-minute ghost sweep) and the FreeRADIUS simul_count_query (90-second
 	// live window) both depend on it. Profile matches the RADIUS attribute so
 	// the two can never disagree.
-	fmt.Fprintf(&b, "    radius-accounting=yes radius-interim-update=1m \\\n")
+	fmt.Fprintf(&b, "    radius-accounting=yes radius-interim-update=received \\\n")
 	fmt.Fprintf(&b, "    login-by=%s \\\n", loginBy)
 	fmt.Fprintf(&b, "    http-cookie-lifetime=1d html-directory=hotspot%s \\\n", macAuth)
 	fmt.Fprintf(&b, "    hotspot-address=%s dns-name=%s\n", hsGWIP, escapeRSC(dnsName))
 	b.WriteString(":do { /ip hotspot remove [find name=hs-syntropy] } on-error={}\n")
-	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m\n", GuestVLANName)
+	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m keepalive-timeout=none\n", GuestVLANName)
 	WriteSingleDeviceEnforcement(&b, GuestVLANName, p.AntiSharing)
 
 	// HP-15: per-tier hotspot user profiles so the Mikrotik-Group reply always
@@ -565,7 +565,10 @@ func RenderRSC(p BootstrapParams) string {
 	// 1, 7 and 9 - MT-04) names profiles that do not exist. 1dev is created or
 	// tuned by the single-device block above; re-adding it here is harmless.
 	for n := 1; n <= 10; n++ {
-		fmt.Fprintf(&b, ":do { /ip hotspot user profile add name=syntropy-%ddev shared-users=%d transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}\n", n, n)
+		// add creates a missing tier; set tunes one an older bootstrap made.
+		tier := fmt.Sprintf("shared-users=%d transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=%s", n, MacCookieTimeout)
+		fmt.Fprintf(&b, ":do { /ip hotspot user profile add name=syntropy-%ddev %s } on-error={}\n", n, tier)
+		fmt.Fprintf(&b, ":do { /ip hotspot user profile set [find name=syntropy-%ddev] %s } on-error={}\n", n, tier)
 	}
 
 	// --- 5. Fetch Captive Portal HTML Templates ---
@@ -1973,12 +1976,31 @@ func fetchCommand(downloadURL, dstFile, wan string, https, fetchOnly bool) strin
 	// OLD script after a failed fetch), and the fixed :delay raced the WAN
 	// DHCP rebind - wait for status=bound before fetching (single-line loop:
 	// one console job, so :local is safe here).
+	//
+	// 2026-12-02 (173 spare router): a bound WAN client is left alone - the
+	// old remove+add tore down a working uplink and waited only 15s. A router
+	// left with syntropy-input-final-drop but no established accept gets the
+	// missing accept placed before the drop (Syntropy rules only; the drop
+	// stays). NTP is enabled only when no server is set, because a wrong clock
+	// fails HTTPS certificate checks. Each failure prints its own cause.
+	host := hostOnlyNoPort(downloadURL)
 	head := fmt.Sprintf(
-		`:do { /interface set [find name=%s] disabled=no } on-error={}; /ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes; :do { /ip dhcp-client remove [find interface=%s] } on-error={}; :do { /ip dhcp-client add interface=%s disabled=no use-peer-dns=no add-default-route=yes comment=syntropy-wan } on-error={}; :do { /file remove [find where name~"%s"] } on-error={}; :local wi 0; :while ($wi < 15) do={ :if ([:len [/ip dhcp-client find where interface=%s status=bound]] > 0) do={ :set wi 15 } else={ :delay 1s; :set wi ($wi + 1) } }`,
-		wan, wan, wan, dstFile, wan,
+		`:do { /interface set [find name=%[1]s] disabled=no } on-error={}; `+
+			`:if (([:len [/ip firewall filter find where comment="syntropy-input-final-drop"]] > 0) && ([:len [/ip firewall filter find where comment="syntropy-input-est"]] = 0)) do={ /ip firewall filter add chain=input action=accept connection-state=established,related,untracked comment=syntropy-input-est place-before=[find where comment="syntropy-input-final-drop"]; :put "SYNTROPY: added the missing established/related accept" }; `+
+			`/ip dns set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes; `+
+			`:if ([:len [/ip dhcp-client find where interface=%[1]s status=bound]] = 0) do={ :do { /ip dhcp-client remove [find interface=%[1]s] } on-error={}; :do { /ip dhcp-client add interface=%[1]s disabled=no use-peer-dns=no add-default-route=yes comment=syntropy-wan } on-error={} }; `+
+			`:do { :if ([:len [/system ntp client get servers]] = 0) do={ /system ntp client set enabled=yes servers=time.cloudflare.com,pool.ntp.org } } on-error={}; `+
+			`:do { /file remove [find where name~"%[2]s"] } on-error={}; `+
+			`:local wi 0; :while ($wi < 30) do={ :if ([:len [/ip dhcp-client find where interface=%[1]s status=bound]] > 0) do={ :set wi 30 } else={ :delay 1s; :set wi ($wi + 1) } }; `+
+			`:if ([:len [/ip dhcp-client find where interface=%[1]s status=bound]] = 0) do={ :put "SYNTROPY: WAN %[1]s has no DHCP lease after 30s - check the cable and the upstream router" }; `+
+			`:if ([:len [/ip route find where dst-address=0.0.0.0/0 active]] = 0) do={ :put "SYNTROPY: no active default route - the router has no way to the internet" }`,
+		wan, dstFile,
 	)
+	if host != "" && net.ParseIP(host) == nil && host != "localhost" {
+		head += fmt.Sprintf(`; :do { :resolve %[1]s } on-error={ :put "SYNTROPY: DNS cannot resolve %[1]s - check upstream DNS and internet access" }`, host)
+	}
 	return fmt.Sprintf(
-		head+`; :do { /tool fetch url="%s" mode=%s dst-path=%s%s } on-error={ :put "SYNTROPY: Download failed - check internet uplink, DNS, and certificate validity" }; `+tail,
+		head+`; :do { /tool fetch url="%s" mode=%s dst-path=%s%s } on-error={ :put ("SYNTROPY: download failed - if the steps above printed nothing, check the router clock (" . [/system clock get date] . " " . [/system clock get time] . ") because a wrong date fails the certificate check") }; `+tail,
 		downloadURL, mode, dstFile, extra,
 	)
 }

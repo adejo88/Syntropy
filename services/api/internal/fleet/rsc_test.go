@@ -345,9 +345,20 @@ func TestRenderRSCHardeningBaseline(t *testing.T) {
 			t.Errorf("RB-09 guest hygiene missing %q", want)
 		}
 	}
-	// RB-15: profile interim matches the RADIUS attribute (60s).
-	if !strings.Contains(rsc, "radius-interim-update=1m") {
-		t.Error("hotspot profile interim must be 1m to match Acct-Interim-Interval=60")
+	// RB-15: the router takes Acct-Interim-Interval (60s) from RADIUS.
+	if !strings.Contains(rsc, "radius-interim-update=received") {
+		t.Error("hotspot profile interim must be received so RADIUS Acct-Interim-Interval=60 rules")
+	}
+	// Sleeping phones keep their session; a returning phone re-logs by MAC cookie.
+	if !strings.Contains(rsc, "idle-timeout=5m keepalive-timeout=none") {
+		t.Error("hotspot server must not keepalive-kick a locked phone")
+	}
+	for n := 1; n <= 10; n++ {
+		tier := fmt.Sprintf("syntropy-%ddev", n)
+		want := fmt.Sprintf("/ip hotspot user profile set [find name=%s] shared-users=%d transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=%s", tier, n, MacCookieTimeout)
+		if !strings.Contains(rsc, want) {
+			t.Errorf("%s must be tuned in place: missing %q", tier, want)
+		}
 	}
 	// RB-17: debug footer checks the tunnel first, and never the fragile index.
 	if strings.Contains(rsc, "/radius monitor 0") {

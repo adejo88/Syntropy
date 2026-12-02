@@ -129,7 +129,7 @@ func TestHotspotConnectHTMLSameOriginPAP(t *testing.T) {
 	html := HotspotConnectHTML("https://gate.example", "shop")
 	for _, want := range []string{
 		`method="post"`,
-		`action="$(link-login-only)"`,
+		`action="/login"`,
 		`name="username"`,
 		`name="password"`,
 		`name="dst"`,
@@ -146,6 +146,12 @@ func TestHotspotConnectHTMLSameOriginPAP(t *testing.T) {
 	}
 	if strings.Contains(html, "popup") {
 		t.Fatal("connect.html must not set popup")
+	}
+	// $(link-login-only) renders http://<dns-name>/login when the profile has
+	// a dns-name, which is not the origin the portal navigated to (the
+	// gateway IP) and needs the phone to resolve that name.
+	if strings.Contains(html, "action=\"$(link-login-only)\"") {
+		t.Fatal("connect.html must post to the relative /login of the origin it was served from")
 	}
 }
 
@@ -216,7 +222,7 @@ func TestServeHotspotFile(t *testing.T) {
 		if file == "login.html" && !strings.Contains(body, "/p/shop") {
 			t.Fatal("login.html must point at this slug's Gate")
 		}
-		if file == "connect.html" && !strings.Contains(body, "$(link-login-only)") {
+		if file == "connect.html" && !strings.Contains(body, `action="/login"`) {
 			t.Fatal("connect.html must post to NAS login")
 		}
 		if file == "alogin.html" && !strings.Contains(body, "$(link-redirect)") {

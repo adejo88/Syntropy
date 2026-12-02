@@ -215,7 +215,7 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 	// one-command-per-line execution. Values never contain their own key.
 	fmt.Fprintf(&b, ":global %s do={ :local body $1; :local key $2; :local pos [:find $body ($key . \"=\")]; :if ([:typeof $pos] = \"nil\") do={ :return \"\" }; :local rest [:pick $body ($pos + [:len $key] + 1) [:len $body]]; :local eol [:find $rest \"\\n\"]; :if ([:typeof $eol] = \"nil\") do={ :set eol [:len $rest] }; :if ($eol > 0) do={ :if ([:pick $rest ($eol - 1) $eol] = \"\\r\") do={ :set eol ($eol - 1) } }; :return [:pick $rest 0 $eol] }\n", seedFnField)
 	b.WriteString(":if ([:len $" + seedVarBody + "] = 0) do={ :log error \"SYNTROPY: enrollment got no response - fix connectivity and re-run the install command\"; :error \"SYNTROPY: enrollment failed\" }\n")
-	b.WriteString(":if ([:find $" + seedVarBody + " \"error=ENROLL_REJECTED\"] >= 0) do={ :log error (\"SYNTROPY: enrollment rejected by server - check the token is fresh and reissue if needed\"); :error \"SYNTROPY: enrollment rejected - reissue the seed script\" }\n")
+	b.WriteString(":if ([:typeof [:find $" + seedVarBody + " \"error=ENROLL_REJECTED\"]] != \"nil\") do={ :log error (\"SYNTROPY: enrollment rejected by server - check the token is fresh and reissue if needed\"); :error \"SYNTROPY: enrollment rejected - reissue the seed script\" }\n")
 	for _, kv := range []struct{ varName, key string }{
 		{seedVarTunnelIP, "tunnel_ip"},
 		{seedVarSubnet, "tunnel_subnet"},
@@ -300,15 +300,18 @@ func RenderSeedRSC(p BootstrapParams, issue EnrollIssue, enrollURL string) strin
 	writeStep(&b, "[8/9] Configuring MikroTik Hotspot server with RADIUS authentication")
 	b.WriteString(":do { /ip hotspot profile remove [find name=syntropy-profile] } on-error={}\n")
 	fmt.Fprintf(&b, "/ip hotspot profile add name=syntropy-profile use-radius=yes nas-port-type=wireless-802.11 \\\n")
-	b.WriteString("    radius-accounting=yes radius-interim-update=1m \\\n")
+	b.WriteString("    radius-accounting=yes radius-interim-update=received \\\n")
 	b.WriteString("    login-by=http-pap,mac,cookie,mac-cookie \\\n")
 	fmt.Fprintf(&b, "    http-cookie-lifetime=1d html-directory=hotspot hotspot-address=%s dns-name=%s\n", hsGWIP, escapeRSC(dnsName))
 	fmt.Fprintf(&b, ":if ([:len $%s] > 0) do={ :do { /ip hotspot profile set [find name=syntropy-profile] mac-auth-password=$%s } on-error={ :log warning \"SYNTROPY: mac-auth password apply failed\" } }\n", seedVarMacAuth, seedVarMacAuth)
 	b.WriteString(":do { /ip hotspot remove [find name=hs-syntropy] } on-error={}\n")
-	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m\n", GuestVLANName)
+	fmt.Fprintf(&b, "/ip hotspot add name=hs-syntropy interface=%s profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m keepalive-timeout=none\n", GuestVLANName)
 	WriteSingleDeviceEnforcement(&b, GuestVLANName, p.AntiSharing)
 	for n := 1; n <= 10; n++ {
-		fmt.Fprintf(&b, ":do { /ip hotspot user profile add name=syntropy-%ddev shared-users=%d transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}\n", n, n)
+		// add creates a missing tier; set tunes one an older bootstrap made.
+		tier := fmt.Sprintf("shared-users=%d transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=%s", n, MacCookieTimeout)
+		fmt.Fprintf(&b, ":do { /ip hotspot user profile add name=syntropy-%ddev %s } on-error={}\n", n, tier)
+		fmt.Fprintf(&b, ":do { /ip hotspot user profile set [find name=syntropy-%ddev] %s } on-error={}\n", n, tier)
 	}
 
 	// Portal templates + walled garden + firewall + hardening + NTP.

@@ -23,6 +23,11 @@ assert_sane() {
   if ! grep -q "COALESCE(acctupdatetime, acctstarttime) > NOW() - INTERVAL" "$f"; then
     fail "$2: simul_count_query must count only recently-updated (live) sessions"
   fi
+  # Two missed 60 s interims plus slack: a phone whose update is late is
+  # still live, a dead one stops counting well before CloseStale (4m).
+  if ! grep -q "INTERVAL '150 seconds'" "$f"; then
+    fail "$2: simul_count_query live window must be 150 seconds"
+  fi
 }
 
 [ -x "$PATCH" ] || fail "patch-sql-queries.sh missing or not executable"

@@ -235,7 +235,8 @@ func singleDeviceOps(bridge string) []ConfigOp {
 		rmWhere("/ip/hotspot/user/profile", map[string]string{"name": "syntropy-1dev"}),
 		addOp("/ip/hotspot/user/profile", map[string]string{
 			"name": "syntropy-1dev", "shared-users": "1", "transparent-proxy": "no",
-			"keepalive-timeout": "none", "status-autorefresh": "none",
+			"keepalive-timeout": "none", "idle-timeout": "none", "status-autorefresh": "none",
+			"add-mac-cookie": "yes", "mac-cookie-timeout": MacCookieTimeout,
 		}),
 		setOp("/ip/hotspot/user/profile", map[string]string{"name": "default"}, map[string]string{"shared-users": "unlimited"}),
 		setOp("/ip/hotspot", map[string]string{"name": "hs-syntropy"}, map[string]string{"addresses-per-mac": "1"}),
@@ -251,7 +252,10 @@ func singleDeviceOps(bridge string) []ConfigOp {
 // the pack first removes any prior syntropy- harden rules to stay idempotent).
 func HardeningPackOps() []ConfigOp {
 	filter := "/ip/firewall/filter"
-	ops := []ConfigOp{
+	// State and tunnel management accepts first (input_chain.go); the
+	// terminal drop is appended after the rest of the pack below.
+	ops := append([]ConfigOp{}, inputMgmtAcceptOps()...)
+	ops = append(ops, []ConfigOp{
 		// Idempotency: drop anything a previous pack run added.
 		rmWhere(filter, map[string]string{"comment": "syntropy-mgmt-dhcp"}),
 		rmWhere(filter, map[string]string{"comment": "syntropy-mgmt-dns-udp"}),
@@ -276,10 +280,6 @@ func HardeningPackOps() []ConfigOp {
 			"chain": "input", "action": "accept", "protocol": "icmp",
 			"in-interface": "bridge-syntropy-mgmt", "comment": "syntropy-mgmt-icmp",
 		}),
-		// Terminal input drop — appended last, so it sits after every accept.
-		addOp(filter, map[string]string{
-			"chain": "input", "action": "drop", "comment": "syntropy-input-final-drop",
-		}),
 		// Guests must not reach the WG management plane. Keep the flat-bridge
 		// rule for routers that have not been cut over, and add the guest VLAN
 		// rule for routers that have. A missing interface is optional below.
@@ -300,7 +300,8 @@ func HardeningPackOps() []ConfigOp {
 		setOp("/tool/bandwidth-server", nil, map[string]string{"enabled": "no"}),
 		// ROS 7.24: ddns-enabled accepts only yes|auto (no is gone).
 		setOp("/ip/cloud", nil, map[string]string{"ddns-enabled": "auto", "update-time": "no"}),
-	}
+	}...)
+	ops = append(ops, terminalInputDropOp())
 	// Bridge-scoped ops are Optional (RB-06): a vpn_only board has neither
 	// bridge, and a failed op must degrade to a note, not fail the whole batch.
 	for i := range ops {
@@ -333,7 +334,14 @@ var dohBlockHosts = []string{"cloudflare-dns.com", "dns.google", "dns.quad9.net"
 // source restriction, and — only when the named admin credential exists — the
 // factory-admin disable. Idempotent: every op converges on repeat pushes.
 func HardeningPackFull(p HardeningPackParams) []ConfigOp {
-	ops := HardeningPackOps()
+	base := HardeningPackOps()
+	ops := make([]ConfigOp, 0, len(base)+32)
+	for _, op := range base {
+		if isTerminalInputDrop(op) {
+			continue // re-added as the last op below
+		}
+		ops = append(ops, op)
+	}
 	if p.OOBMgmtCIDR == "" {
 		p.OOBMgmtCIDR = "192.168.88.0/24"
 	}
@@ -406,12 +414,13 @@ func HardeningPackFull(p HardeningPackParams) []ConfigOp {
 	// /user set disabled needs the `password` policy, which the syntropy-edge
 	// push user deliberately lacks (device-verified 2026-10-04). It travels as
 	// its own batch authenticated as the named admin (PushGuardedAdminDisable).
-	return ops
+	// Terminal input drop last: every input accept above stays ahead of it.
+	return append(ops, terminalInputDropOp())
 }
 
 // guestPlaneFirewallOps retargets guest firewall rules onto the guest VLAN
 // and adds the access-point isolation rules. The terminal input drop is
-// removed and added again so the new accepts stay ahead of it.
+// removed here and re-added by the caller as the last op of the plan.
 func guestPlaneFirewallOps(guestNet string) []ConfigOp {
 	if guestNet == "" {
 		guestNet = "10.10.0.0/24"
@@ -456,7 +465,8 @@ func guestPlaneFirewallOps(guestNet string) []ConfigOp {
 	drop(map[string]string{"chain": "input", "action": "drop", "protocol": "udp", "src-port": "67", "in-interface": GuestVLANName, "comment": "syntropy-drop-rogue-dhcp"})
 	drop(map[string]string{"chain": "forward", "action": "drop", "in-interface": GuestVLANName, "dst-address": APSubnet, "comment": "syntropy-drop-guest-ap"})
 	drop(map[string]string{"chain": "forward", "action": "drop", "in-interface": APVLANName, "dst-address": guestNet, "comment": "syntropy-drop-ap-guest"})
-	drop(map[string]string{"chain": "input", "action": "drop", "comment": "syntropy-input-final-drop"})
+	// The terminal input drop is NOT added here: the plan appends it last,
+	// after inputMgmtAcceptOps (see input_chain.go).
 	drop(map[string]string{"chain": "forward", "action": "drop", "in-interface": GuestVLANName, "out-interface": "wg-syntropy", "comment": "syntropy-fwd-block-guest-wg"})
 	return ops
 }

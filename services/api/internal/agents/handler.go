@@ -483,26 +483,54 @@ func (h *Handler) Redeem(w http.ResponseWriter, r *http.Request) {
 		if platformbilling.WriteHTTP(w, err) {
 			return
 		}
-		switch {
-		case errors.Is(err, ErrRateLimited):
-			httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
-		case errors.Is(err, ErrNotFound):
-			redeemFailed(r, codeKey)
-			httpx.WriteError(w, http.StatusNotFound, "VOUCHER_NOT_FOUND", "Invalid code")
-		case errors.Is(err, ErrVoucherUsed):
-			httpx.WriteError(w, http.StatusConflict, "VOUCHER_USED", "This code is no longer valid")
-		case errors.Is(err, ErrSessionExpired):
-			httpx.WriteError(w, http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.")
-		case errors.Is(err, ErrForbidden):
-			redeemFailed(r, codeKey)
-			httpx.WriteError(w, http.StatusForbidden, "AUTH_FORBIDDEN", "This code is not valid on this hotspot")
-		default:
-			httpx.WriteError(w, http.StatusUnprocessableEntity, "VOUCHER_REDEEM_FAILED", err.Error())
+		e := redeemErrorFor(err)
+		if e.code == "VOUCHER_TAKEOVER_LIMIT" {
+			w.Header().Set("Retry-After", "60")
 		}
+		if e.countsAsFailure {
+			redeemFailed(r, codeKey)
+		}
+		httpx.WriteError(w, e.status, e.code, e.message)
 		return
 	}
 	redeemSucceeded(codeKey)
 	httpx.WriteJSON(w, http.StatusOK, RedeemResponse(res))
+}
+
+type redeemError struct {
+	status          int
+	code            string
+	message         string
+	countsAsFailure bool // feeds the AAA-04 brute-force counters
+}
+
+// redeemErrorFor maps a RedeemVoucher error to its response. Only a wrong or
+// foreign code counts as a guessing failure; a real code that is spent, bound
+// to another phone, or bought at another location does not, so a customer
+// retrying their own ticket cannot lock it.
+func redeemErrorFor(err error) redeemError {
+	switch {
+	case errors.Is(err, ErrRateLimited):
+		return redeemError{http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests", false}
+	case errors.Is(err, ErrNotFound):
+		return redeemError{http.StatusNotFound, "VOUCHER_NOT_FOUND", "Invalid code", true}
+	case errors.Is(err, ErrVoucherUsed):
+		return redeemError{http.StatusConflict, "VOUCHER_USED", "This code is no longer valid", false}
+	case errors.Is(err, ErrSessionExpired):
+		return redeemError{http.StatusGone, "SESSION_EXPIRED", "Your session ended. Buy a plan or redeem a new voucher.", false}
+	case errors.Is(err, ErrDeviceLocked):
+		return redeemError{http.StatusForbidden, "VOUCHER_DEVICE_LOCKED", "This code is already in use on another phone.", false}
+	case errors.Is(err, ErrTakeoverLimit):
+		return redeemError{http.StatusTooManyRequests, "VOUCHER_TAKEOVER_LIMIT", "This code moved to a new phone a moment ago. Wait a minute and try again.", false}
+	case errors.Is(err, ErrAllDevicesBusy):
+		return redeemError{http.StatusConflict, "VOUCHER_ALL_DEVICES_ONLINE", "Every phone allowed on this code is online. Disconnect one and try again.", false}
+	case errors.Is(err, ErrWrongSite):
+		return redeemError{http.StatusForbidden, "VOUCHER_WRONG_SITE", "This code was bought for another location.", false}
+	case errors.Is(err, ErrForbidden):
+		return redeemError{http.StatusForbidden, "AUTH_FORBIDDEN", "This code is not valid on this hotspot", true}
+	default:
+		return redeemError{http.StatusUnprocessableEntity, "VOUCHER_REDEEM_FAILED", err.Error(), false}
+	}
 }
 
 func printLines(codes []VoucherIssued) []string {

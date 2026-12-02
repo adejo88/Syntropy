@@ -209,8 +209,16 @@ func (p *Provisioner) ProcessProvision(ctx context.Context, outboxID, orgID, ent
 		_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,$2,$3,$4)`, username, attr, op, val)
 	}
 	// Bind the user to this NAS so a stolen password cannot auth on another org's router.
+	// Voucher grants roam across every router of their site (same org, same
+	// site); other sources stay pinned to the router they were sold on.
 	if nasIdent != "" {
-		_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,'NAS-Identifier','==',$2)`, username, nasIdent)
+		op, value := "==", nasIdent
+		if source == "voucher" {
+			if o, v, ok := voucherNASCheck(ctx, tx, orgID, routerID, nasIdent); ok {
+				op, value = o, v
+			}
+		}
+		_, _ = tx.Exec(ctx, `INSERT INTO radcheck (username, attribute, op, value) VALUES ($1,'NAS-Identifier',$2,$3)`, username, op, value)
 	}
 
 	rateNorm := NormalizeMikrotikRate(rate)
@@ -387,7 +395,9 @@ func (p *Provisioner) RevealCredentials(ctx context.Context, entitlementID uuid.
 	return out, nil
 }
 
-// VoucherProofOK is true when the submitted code hashes to the voucher bound to this entitlement.
+// VoucherProofOK is true when the submitted code hashes to the voucher that
+// bought this entitlement. Every redemption of a shared code is its own grant,
+// so match on source_id, not on the voucher's last redeemed_entitlement_id.
 //
 // codes is the per-org keyed hasher (AAA-04 / D4). Both digest forms are
 // matched because rows issued before the migration still hold a bare sha256.
@@ -411,8 +421,9 @@ func VoucherProofOK(ctx context.Context, pool *pgxpool.Pool, codes *voucherhash.
 	var n int
 	err := pool.QueryRow(ctx, `
 		SELECT 1 FROM vouchers v
-		JOIN entitlements e ON e.id = v.redeemed_entitlement_id
-		WHERE v.redeemed_entitlement_id = $1 AND v.org_id = $2
+		JOIN entitlements e ON e.org_id = v.org_id
+		     AND ((e.source = 'voucher' AND e.source_id = v.id) OR e.id = v.redeemed_entitlement_id)
+		WHERE e.id = $1 AND v.org_id = $2
 		  AND v.code_hash IN ($3, $4)
 		  AND e.status IN ('active','grace') AND e.expires_at > NOW()
 		LIMIT 1

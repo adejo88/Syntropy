@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="pragma" content="no-cache" />
+  <meta http-equiv="cache-control" content="no-cache" />
+  <meta http-equiv="expires" content="-1" />
+  $(if username == "")
+  <meta http-equiv="refresh" content="1;url=https://gate.example/p/shop?mac=$(mac-esc)&ip=$(ip-esc)&username=$(username-esc)&link-login=$(link-login-only-esc)&link-orig=$(link-orig-esc)&identity=$(identity-esc)&server-name=$(server-name-esc)&dst=$(link-orig-esc)" />
+  $(endif)
+  <title>Syntropy — Wi-Fi Login</title>
+  <style>
+    body{font-family:sans-serif;background:#F2F7F5;color:#0F1D2D;text-align:center;margin:0;padding:1.5rem}
+    .box{max-width:22rem;margin:2rem auto;padding:1.5rem;background:#fff;border:1px solid #e2e8f0;border-radius:1rem}
+    h1{font-size:1.15rem;margin:0 0 .4rem}
+    p{margin:.4rem 0;color:#64748B;font-size:.9rem;line-height:1.4}
+    a.btn{display:inline-block;margin-top:1rem;padding:.85rem 1.4rem;background:#00B8A9;color:#fff;
+      text-decoration:none;border-radius:.75rem;font-weight:700}
+  </style>
+  <script>
+    (function () {
+      var gate = "https://gate.example/p/shop";
+      var posted = "$(username)";
+      if (posted) return;
+      function go() {
+        var q = [
+          "mac=" + encodeURIComponent("$(mac)"),
+          "ip=" + encodeURIComponent("$(ip)"),
+          "username=" + encodeURIComponent("$(username)"),
+          "link-login=" + encodeURIComponent("$(link-login-only)"),
+          "link-orig=" + encodeURIComponent("$(link-orig)"),
+          "identity=" + encodeURIComponent("$(identity)"),
+          "server-name=" + encodeURIComponent("$(server-name)"),
+          "dst=" + encodeURIComponent("$(link-orig)")
+        ].join("&");
+        var u = gate + "?" + q;
+        try { window.location.replace(u); } catch (e) { window.location.href = u; }
+      }
+      go();
+      setTimeout(go, 400);
+    })();
+  </script>
+</head>
+<body>
+  <!-- WISPr 1.0 smart-client block, served as active markup (MikroTik expands
+       $(…) server-side even inside comments, but proper XML/HTML-parsing
+       clients only see it outside one). The hidden wrapper keeps the XML
+       text invisible to browsers; byte-scanning legacy clients find it
+       either way. -->
+  <div hidden>
+    <?xml version="1.0" encoding="UTF-8"?>
+    <WISPAccessGatewayParam xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <Redirect>
+        <AccessProcedure>1.0</AccessProcedure>
+        <AccessLocation>Syntropy</AccessLocation>
+        <LocationName>$(identity)</LocationName>
+        <LoginURL>$(link-login-only)</LoginURL>
+        <MessageType>100</MessageType>
+        <ResponseCode>0</ResponseCode>
+      </Redirect>
+    </WISPAccessGatewayParam>
+  </div>
+  <div class="box">
+    <p style="font-weight:800;margin:0">Syntropy</p>
+    <p style="font-size:.62rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#64748B;margin:.15rem 0 1rem">WiFi Billing System</p>
+    <h1>Get Internet Access</h1>
+    <p>Opening the login page. If nothing happens, tap continue.</p>
+    <p style="font-size:.78rem;color:#64748B;margin:.5rem 0 0">Android with <b>Private DNS</b> set to a fixed hostname? Set it to <b>Automatic</b> while using this network &mdash; strict Private DNS cannot resolve on a captive portal.</p>
+    <a class="btn" href="https://gate.example/p/shop?mac=$(mac-esc)&ip=$(ip-esc)&username=$(username-esc)&link-login=$(link-login-only-esc)&link-orig=$(link-orig-esc)&identity=$(identity-esc)&server-name=$(server-name-esc)&dst=$(link-orig-esc)">Continue</a>
+  </div>
+</body>
+</html>

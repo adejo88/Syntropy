@@ -13,8 +13,10 @@
 # FreeRADIUS shares the WireGuard network namespace, so routers reach it at
 # the hub tunnel address (10.0.0.1:1812/1813) with their real 10.0.0.x source
 # and it is never exposed on the public interface.
-# Signup and platform billing stay off: SYNTROPY_ALLOW_SIGNUP is pinned to 0
-# and SYNTROPY_PLATFORM_BILLING is deliberately not passed.
+# Signup, platform billing and voucher takeover default OFF. An operator opts in
+# per host in /opt/syntropy/.env (SYNTROPY_ALLOW_SIGNUP=1, SYNTROPY_PLATFORM_BILLING=1,
+# SYNTROPY_VOUCHER_TAKEOVER=1). Billing checkout also needs
+# SYNTROPY_PLATFORM_PAYSTACK_SECRET_KEY and SYNTROPY_PLATFORM_PLAN_AMOUNT_KOBO.
 name: syntropy
 
 x-logging: &default-logging
@@ -57,9 +59,13 @@ x-api-env: &api-env
   SYNTROPY_PAYSTACK_MOCK: "0"
   SYNTROPY_COMMS_MOCK: "0"
   SYNTROPY_DOCS_PUBLIC: "0"
-  SYNTROPY_ALLOW_SIGNUP: "0"
+  SYNTROPY_ALLOW_SIGNUP: ${SYNTROPY_ALLOW_SIGNUP:-0}
+  SYNTROPY_PLATFORM_BILLING: ${SYNTROPY_PLATFORM_BILLING:-0}
+  SYNTROPY_PLATFORM_PAYSTACK_SECRET_KEY: ${SYNTROPY_PLATFORM_PAYSTACK_SECRET_KEY:-}
+  SYNTROPY_PLATFORM_PLAN_AMOUNT_KOBO: ${SYNTROPY_PLATFORM_PLAN_AMOUNT_KOBO:-}
+  SYNTROPY_VOUCHER_TAKEOVER: ${SYNTROPY_VOUCHER_TAKEOVER:-0}
   # Company registration (/register -> review queue at admin /platform/registrations).
-  # Separate from SYNTROPY_ALLOW_SIGNUP, which stays 0. See docs/ops/company-registrations.md.
+  # Separate from SYNTROPY_ALLOW_SIGNUP. See docs/ops/company-registrations.md.
   SYNTROPY_ALLOW_REGISTRATION: ${SYNTROPY_ALLOW_REGISTRATION:-0}
   TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
   TURNSTILE_SECRET: ${TURNSTILE_SECRET:-}

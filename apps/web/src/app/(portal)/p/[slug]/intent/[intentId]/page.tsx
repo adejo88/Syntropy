@@ -131,10 +131,7 @@ export default function IntentStatusPage() {
         if (cancelled) return;
         setLoginHosts(data.hotspot_login_hosts ?? []);
         setFallbackLogin(
-          hotspotLoginFallback(
-            data.hotspot_dns_name,
-            data.hotspot_login_base_url,
-          ),
+          hotspotLoginFallback(data),
         );
       })
       .catch(() => {

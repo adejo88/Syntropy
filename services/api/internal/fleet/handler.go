@@ -203,6 +203,27 @@ func (h *Handler) EdgeCACert(w http.ResponseWriter, r *http.Request) {
 }
 
 // FetchBootstrapRSC handles GET /v1/bootstrap/{token}/rsc (public zero-touch download).
+// ConfirmStage1 handles GET /v1/bootstrap/{token}/confirm (public, polled by stage 1).
+// Always 200 with a flat status= body so RouterOS /tool fetch keeps the payload,
+// except BOOTSTRAP_FROZEN which stays 409.
+func (h *Handler) ConfirmStage1(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	out, err := h.svc.ConfirmStage1(r.Context(), token)
+	if err != nil {
+		if errors.Is(err, ErrBootstrapFrozen) {
+			httpx.WriteError(w, http.StatusConflict, "BOOTSTRAP_FROZEN", "Bootstrap is frozen for this router")
+			return
+		}
+		slog.Error("stage1 confirm failed", "error", err, "component", "fleet")
+		httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "confirm failed")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(out.Body()))
+}
+
 func (h *Handler) FetchBootstrapRSC(w http.ResponseWriter, r *http.Request) {
 	token := chi.URLParam(r, "token")
 	if token == "" {
@@ -1130,6 +1151,9 @@ func (h *Handler) GetPublicSiteMedia(w http.ResponseWriter, r *http.Request) {
 
 func writeFleetErr(w http.ResponseWriter, err error) {
 	if platformbilling.WriteHTTP(w, err) {
+		return
+	}
+	if writeStage2Validation(w, err) {
 		return
 	}
 	switch {

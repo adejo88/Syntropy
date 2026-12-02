@@ -17,6 +17,7 @@ import { useAdminSession } from "@/components/admin/use-admin-session";
 import { WizardShell } from "@/components/admin/onboarding/wizard-shell";
 import { InstallStepBody } from "@/components/admin/onboarding/install-step";
 import { FinishStepBody } from "@/components/admin/onboarding/finish-step";
+import { Stage2Wizard } from "@/components/admin/onboarding/stage2-wizard";
 import {
   authFetch,
   fetchBootstrapArtifacts,
@@ -27,7 +28,6 @@ import {
   type RouterStatus,
   type Site,
 } from "@/lib/api";
-import { stageLabel, stageViewState } from "@/lib/provisioning";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -41,12 +41,13 @@ import { toast as sonner } from "sonner";
 // install state (artifact + stage) lives server-side, so Save & exit is
 // honest: the fleet card resumes it until B4 lands.
 
-type StepId = "identity" | "install" | "finish";
+type StepId = "identity" | "install" | "configure" | "finish";
 
 const STEPS = [
   { id: "identity", label: "Identity", hint: "Name, portal URL, uplink" },
   { id: "install", label: "Install", hint: "One command, wire per map, watch stages" },
-  { id: "finish", label: "Finish", hint: "Readiness, services & ports" },
+  { id: "configure", label: "Configure", hint: "Interfaces, services, preview & apply" },
+  { id: "finish", label: "Finish", hint: "Readiness after Configuration" },
 ] as const;
 
 // Sera form style — same underline input language as create sheets.
@@ -265,23 +266,6 @@ function WizardInner() {
 
   // eslint-disable-next-line react-hooks/purity -- display-only token age
   const nowMs = Date.now() + tick * 0; // re-rendered by the 1s tick
-  const { stuck } = stageViewState(status ?? undefined, nowMs);
-  const enrollRemaining = boot?.enrollment
-    ? Math.max(0, Date.parse(boot.enrollment.expires_at) - nowMs)
-    : 0;
-  const online = Boolean(status?.online);
-  const canFinish = online || Boolean(router?.allow_offline_config);
-
-  const goFinish = () => {
-    if (!canFinish) {
-      sonner.message("Router is not online yet", {
-        description: "The tunnel must connect before services can be pushed — or use Save & exit and resume later.",
-      });
-      return;
-    }
-    setStep("finish");
-  };
-
   const siteLabel = siteName || sites.find((s) => s.id === siteId)?.name || "";
 
   return (
@@ -359,6 +343,20 @@ function WizardInner() {
             <Skeleton className="h-64 w-full" />
           ) : null}
 
+          {step === "configure" && router ? (
+            <Stage2Wizard
+              token={token}
+              routerId={router.id}
+              onApplied={() => {
+                sonner.success("Configuration update recorded");
+              }}
+            />
+          ) : null}
+
+          {step === "configure" && !router ? (
+            <Skeleton className="h-64 w-full" />
+          ) : null}
+
           {step === "finish" && router ? (
             <FinishStepBody
               router={router}
@@ -397,7 +395,20 @@ function WizardWrapped({
       footer={
         <>
           {rest.step !== "identity" ? (
-            <Button type="button" variant="outline" size="sm" onClick={() => rest.setStep(rest.step === "finish" ? "install" : "identity")}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                rest.setStep(
+                  rest.step === "finish"
+                    ? "configure"
+                    : rest.step === "configure"
+                      ? "install"
+                      : "identity",
+                )
+              }
+            >
               <ChevronLeft className="size-4" />
               Back
             </Button>
@@ -405,7 +416,13 @@ function WizardWrapped({
             <span />
           )}
           {rest.step === "install" ? (
-            <Button type="button" size="sm" onClick={() => rest.setStep("finish")}>
+            <Button type="button" size="sm" onClick={() => rest.setStep("configure")}>
+              Next: Configure
+              <ChevronRight className="size-4" />
+            </Button>
+          ) : null}
+          {rest.step === "configure" ? (
+            <Button type="button" size="sm" variant="outline" onClick={() => rest.setStep("finish")}>
               Next: Finish
               <ChevronRight className="size-4" />
             </Button>

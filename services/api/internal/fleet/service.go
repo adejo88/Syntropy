@@ -502,6 +502,9 @@ type RouterStatus struct {
 	ProvisionStage string     `json:"provision_stage,omitempty"`
 	StageDetail    string     `json:"stage_detail,omitempty"`
 	StageUpdatedAt *time.Time `json:"stage_updated_at,omitempty"`
+	// ProvisionStatus is the staged-bootstrap rail (pending_paste/connected/configuring/ready/failed).
+	ProvisionStatus string `json:"provision_status,omitempty"`
+	Stage2Cursor    int    `json:"stage2_cursor,omitempty"`
 }
 
 // ReconcileHubPeers ensures every router with a WG public key is registered on the hub.
@@ -595,6 +598,7 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 		  AND (last_handshake_at IS NULL OR last_handshake_at < NOW() - INTERVAL '3 minutes')
 	`)
 	s.ensureCoASource(ctx)
+	s.queueStagedConnected(ctx)
 	// RB-06 (HP-05 automatic): a bootstrapped router that is Online gets the
 	// hardening pack pushed over the tunnel. The tunnel being up is the
 	// lockout-safe precondition; the marker + pending-event guard keep this
@@ -606,6 +610,7 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 		WHERE r.status = 'online'
 		  AND r.hardening_pushed_at IS NULL
 		  AND r.bootstrap_secrets_delivered_at IS NOT NULL
+		  AND r.provision_status IS NULL
 		  AND NOT EXISTS (
 			SELECT 1 FROM outbox o
 			WHERE o.event_type = 'router_hardening' AND o.aggregate_id = r.id
@@ -948,13 +953,15 @@ func (s *Service) getRouterStatus(ctx context.Context, orgID, routerID uuid.UUID
 		SELECT id, status, last_handshake_at, wg_allowed_ip::text,
 		       cpu_load_pct, memory_used_pct, uptime_sec, temperature_c,
 		       tx_bps, rx_bps, disk_used_pct, os_version, board_name, firmware, telemetry_at,
-		       provision_stage, stage_detail, stage_updated_at
+		       provision_stage, stage_detail, stage_updated_at,
+		       COALESCE(provision_status, ''), stage2_cursor
 		FROM routers WHERE id = $1 AND org_id = $2
 	`, routerID, orgID).Scan(
 		&st.RouterID, &status, &st.LastHandshakeAt, &st.WGAllowedIP,
 		&st.CPULoadPct, &st.MemoryUsedPct, &st.UptimeSec, &st.TemperatureC,
 		&st.TxBps, &st.RxBps, &st.DiskUsedPct, &st.OSVersion, &st.BoardName, &st.Firmware, &st.TelemetryAt,
 		&st.ProvisionStage, &st.StageDetail, &st.StageUpdatedAt,
+		&st.ProvisionStatus, &st.Stage2Cursor,
 	)
 	if err != nil {
 		err = s.pool.QueryRow(ctx, `
@@ -1430,6 +1437,10 @@ func (s *Service) PushRouterOps(ctx context.Context, orgID, routerID uuid.UUID, 
 		out.Reason = "router API credentials unavailable for push"
 		return out, nil
 	}
+	if err := ValidateInputChainPlan(ops); err != nil {
+		out.Reason = "plan refused: " + err.Error()
+		return out, nil
+	}
 	out.Attempted = true
 	res, err := s.hub.ApplyOps(ctx, strings.Split(*r.WGAllowedIP, "/")[0], rosUser, rosPass, ops)
 	if err != nil {
@@ -1442,6 +1453,13 @@ func (s *Service) PushRouterOps(ctx context.Context, orgID, routerID uuid.UUID, 
 			out.Reason = fmt.Sprintf("op %d (%s %s) failed: %s", pr.Index, pr.Menu, pr.Action, pr.Error)
 			return out, nil
 		}
+	}
+	// hub-agent answers one result per op it ran and stops at the first
+	// failure. Fewer results than ops with no failure means ops were never
+	// delivered; do not report that as applied.
+	if len(res) < len(ops) {
+		out.Reason = fmt.Sprintf("hub reported %d of %d ops; the rest were not delivered", len(res), len(ops))
+		return out, nil
 	}
 	out.Applied = true
 	return out, nil
@@ -1569,6 +1587,7 @@ func (s *Service) DeleteRouter(ctx context.Context, orgID, routerID, byUser uuid
 		return err
 	}
 	s.cleanupDeletedRouter(ctx, orgID, routerID)
+	s.enqueueSiteNASRefresh(ctx, orgID, r.SiteID)
 	// Recorded after the delete succeeded; the router row is gone, so the
 	// audit metadata is the only surviving record of what was removed.
 	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
@@ -1707,6 +1726,7 @@ func (s *Service) CreateRouter(ctx context.Context, orgID, byUser uuid.UUID, rol
 		}
 		return Router{}, err
 	}
+	s.enqueueSiteNASRefresh(ctx, orgID, r.SiteID)
 	auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
 		OrgID:       &orgID,
 		ActorUserID: &byUser,
@@ -2605,31 +2625,47 @@ func (s *Service) bootstrapSeed(ctx context.Context, orgID, routerID, actor uuid
 	if err := ValidateBootstrapParams(params); err != nil {
 		return BootstrapResult{}, err
 	}
-	rsc := RenderSeedRSC(params, issue, enrollURL)
+	pathRaw, pathHash, err := mintBootstrapToken()
+	if err != nil {
+		return BootstrapResult{}, err
+	}
+	confirmRaw, confirmHash, err := mintBootstrapToken()
+	if err != nil {
+		return BootstrapResult{}, err
+	}
+	confirmURL := strings.TrimRight(s.apiBase, "/") + "/v1/bootstrap/" + confirmRaw + "/confirm"
+	rsc := RenderStage1RSC(Stage1Params{
+		BootstrapParams: params,
+		Issue:           issue,
+		EnrollURL:       enrollURL,
+		ConfirmURL:      confirmURL,
+	})
 
 	// Provisioning stage: the seed artifact is issued (device has not
 	// enrolled yet).
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE routers SET setup_state = $2, wan_interface = $3,
 			hotspot_dns_name = COALESCE(NULLIF($4, ''), hotspot_dns_name),
-			provision_stage = 'seeding', stage_detail = '', stage_updated_at = NOW(), updated_at = NOW()
+			provision_stage = 'seeding', provision_status = $5,
+			stage2_cursor = 0, stage2_spec = $6::jsonb,
+			stage_detail = 'waiting for paste', stage_updated_at = NOW(), updated_at = NOW()
 		WHERE id = $1
-	`, routerID, string(SetupBootstrapIssued), wan, hsDNS); err != nil {
+	`, routerID, string(SetupBootstrapIssued), wan, hsDNS, ProvisionStatusPendingPaste, stagedSpecJSON(opts, r, wan, hsDNS, s.portalHost, bridgePorts)); err != nil {
 		return BootstrapResult{}, err
 	}
 	_, _ = s.pool.Exec(ctx, `
 		INSERT INTO audit_logs (org_id, actor_user_id, actor_type, action, entity_type, entity_id, metadata)
 		VALUES ($1,$2,'user','router.bootstrap','router',$3,$4::jsonb)
-	`, orgID, actor, routerID, fmt.Sprintf(`{"mode":"seed"}`))
+	`, orgID, actor, routerID, fmt.Sprintf(`{"mode":"seed","flow":"staged"}`))
 
-	zt, artifactID, err := s.storeBootstrapArtifact(ctx, orgID, routerID, actor, BootstrapModeSeed, rsc, wan)
+	zt, artifactID, err := s.storeStagedBootstrapArtifact(ctx, orgID, routerID, actor, rsc, pathRaw, pathHash, confirmHash)
 	if err != nil {
 		return BootstrapResult{
 			RouterID: r.ID, NasIdentifier: r.NasIdentifier, PortalSlug: r.PortalSlug,
 			Mode: BootstrapModeSeed, RSC: rsc, Sections: ScriptSections(BootstrapModeSeed),
 			Checklist: seedChecklist(r.PortalSlug), Warnings: []string{
 				"Zero-touch link unavailable: " + err.Error(),
-				fmt.Sprintf("Enrollment token expires %s — regenerate the seed script if the install slips.", issue.ExpiresAt.UTC().Format(time.RFC3339)),
+				fmt.Sprintf("Enrollment token expires %s — regenerate the paste if the install slips.", issue.ExpiresAt.UTC().Format(time.RFC3339)),
 			},
 			Enrollment: &issue,
 		}, nil
@@ -2647,29 +2683,48 @@ func (s *Service) bootstrapSeed(ctx context.Context, orgID, routerID, actor uuid
 		Sections:      ScriptSections(BootstrapModeSeed),
 		Checklist:     seedChecklist(r.PortalSlug),
 		Warnings: []string{
-			"Treat the seed script and its enrollment token as a password. Store offline.",
-			fmt.Sprintf("The enrollment token is single-use and expires %s (%s). Regenerate the seed script if the install slips.", issue.ExpiresAt.UTC().Format(time.RFC3339), ttl),
+			"Paste the one-line command. The import runs in the background — leave the terminal open until Admin shows Connected.",
+			fmt.Sprintf("The download link is single-use and expires in 30 minutes. The enrollment token inside the script expires %s (%s).", issue.ExpiresAt.UTC().Format(time.RFC3339), ttl),
+			"The Connect script does not change the factory LAN address, factory LAN ports, the admin user, or MAC-Winbox.",
 			"The router generates its own WireGuard keypair — the private key never leaves the device.",
-			"Hardening and telemetry are pushed over the tunnel once the hub sees the first handshake.",
-			"Zero-touch download link expires and is rate-limited. Treat the URL like a password.",
+			"Guest Wi-Fi, RADIUS, firewall hardening, and admin disable arrive over the tunnel after the handshake, when you apply Configuration.",
 		},
 		Enrollment:   &issue,
-		PortMap:      portMapFor(BootstrapModeSeed, wan, mgmtPort, bridgePorts),
+		PortMap:      portMapFor(BootstrapModeSeed, wan, "", bridgePorts),
 		ZeroTouch:    zt,
 		ArtifactID:   &artifactID,
 		DownloadURL:  zt.URL,
 		ExpiresAt:    &zt.ExpiresAt,
-		MaxDownloads: 10,
+		MaxDownloads: 1,
 	}, nil
 }
 
 func seedChecklist(portalSlug string) []string {
 	return []string{
-		"Paste or zero-touch import the seed script on the router",
-		"The router enrolls with its own keypair — watch for SYNTROPY: enroll lines in the terminal",
-		"Confirm WireGuard last-handshake in Syntropy admin (hardening + telemetry arrive over the tunnel)",
-		"Client on hotspot should receive 10.10.0.x via DHCP and hit Gate /p/" + portalSlug,
+		"Paste the one-line fetch + :execute command into New Terminal (the router needs internet; factory WAN DHCP on ether1 is usually enough)",
+		"The import runs in the background — watch SYNTROPY: lines in the log",
+		"Wait until Admin shows Connected, then Configuring, then Ready. Configuration is applied over the tunnel; do not paste another script",
+		"After Ready, a client on the guest network should receive 10.10.0.x and hit Gate /p/" + portalSlug,
 	}
+}
+
+func stagedSpecJSON(opts BootstrapOptions, r Router, wan, hsDNS, portalHost string, bridgePorts []string) []byte {
+	b, _ := json.Marshal(Stage2Spec{
+		WANInterface:    wan,
+		HotspotDNSName:  hsDNS,
+		HSGatewayCIDR:   opts.HSGatewayCIDR,
+		HSPoolRanges:    opts.HSPoolRanges,
+		BridgePorts:     bridgePorts,
+		CompleteSiteKit: opts.CompleteSiteKit,
+		WifiEnabled:     opts.WifiEnabled,
+		WifiSSID:        opts.WifiSSID,
+		WifiIface:       opts.WifiIface,
+		WifiCountry:     opts.WifiCountry,
+		NasIdentifier:   r.NasIdentifier,
+		PortalSlug:      r.PortalSlug,
+		PortalHost:      portalHost,
+	})
+	return b
 }
 
 func (s *Service) storeBootstrapArtifact(
@@ -2824,12 +2879,7 @@ func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body
 		revoked *time.Time
 		portal  string
 	)
-	err = s.pool.QueryRow(ctx, `
-		SELECT id, org_id, rsc_body, rsc_body_ciphertext, rsc_body_dek_wrapped,
-		       rsc_body_kms_key_id, rsc_body_key_version,
-		       expires_at, max_downloads, download_count, revoked_at, portal_slug
-		FROM syntropy_bootstrap_artifact($1)
-	`, pathToken).Scan(&id, &orgID, &rsc, &ct, &dek, &keyID, &keyVer, &expires, &maxDL, &count, &revoked, &portal)
+	id, orgID, _, rsc, ct, dek, keyID, keyVer, expires, maxDL, count, revoked, portal, err = s.lookupBootstrapArtifact(ctx, pathToken)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
@@ -2868,11 +2918,17 @@ func (s *Service) FetchBootstrapRSC(ctx context.Context, pathToken string) (body
 			`, id, e.Ciphertext, e.DEKWrapped, e.KeyID, e.KeyVersion)
 		}
 	}
-	_, _ = s.pool.Exec(ctx, `
+	tag, uerr := s.pool.Exec(ctx, `
 		UPDATE router_bootstrap_artifacts
 		SET download_count = download_count + 1, last_downloaded_at = NOW()
-		WHERE id = $1
+		WHERE id = $1 AND download_count < max_downloads
 	`, id)
+	if uerr != nil {
+		return "", "", uerr
+	}
+	if tag.RowsAffected() != 1 {
+		return "", "", ErrConflict
+	}
 	name := "syntropy-bootstrap.rsc"
 	if portal != "" {
 		name = "syntropy-" + portal + "-bootstrap.rsc"

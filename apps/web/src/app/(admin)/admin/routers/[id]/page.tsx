@@ -91,6 +91,15 @@ export default function RouterSettingsPage() {
             <ArrowLeft className="size-4" />
             Fleet
           </Link>
+          {id ? (
+            <Link
+              href={`/admin/routers/${id}/configure`}
+              className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
+            >
+              <Wrench className="size-4" />
+              Configuration
+            </Link>
+          ) : null}
           <Button
             type="button"
             variant="outline"

@@ -142,10 +142,7 @@ export function CustomerAccount({ slug }: { slug: string }) {
         setBranding(data.branding || null);
         setHosts(data.hotspot_login_hosts || []);
         setFallback(
-          hotspotLoginFallback(
-            data.hotspot_dns_name,
-            data.hotspot_login_base_url,
-          ),
+          hotspotLoginFallback(data),
         );
       })
       .catch(() => {

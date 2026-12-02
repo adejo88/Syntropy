@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -37,6 +38,11 @@ var (
 	ErrPackageNotFound   = errors.New("package not found")
 	ErrPackageInactive   = errors.New("package unpublished")
 	ErrRateLimited       = errors.New("rate limited")
+	// ErrDeviceLocked: a real code whose every grant belongs to another phone.
+	// Not a guessing failure, so it never feeds the brute-force counters.
+	ErrDeviceLocked = errors.New("voucher bound to another device")
+	// ErrWrongSite: a real code redeemed at a hotspot its grant was not bought on.
+	ErrWrongSite = errors.New("voucher belongs to another location")
 )
 
 // restoreIssuer issues a one-time restore token for an active entitlement.
@@ -53,6 +59,8 @@ type Service struct {
 	provision       *radiuswriter.Provisioner
 	restore         restoreIssuer
 	platformBilling bool
+	takeover        bool
+	kicker          takeoverKicker
 }
 
 // NewService constructs agents Service.
@@ -881,15 +889,16 @@ func maskMAC(mac string) string {
 	return mac[:8] + ":xx:xx:xx"
 }
 
-// resumeMatchingGrant returns an existing grant for this voucher on this router
-// when the same device is reconnecting, without consuming another redemption.
+// resumeMatchingGrant returns an existing grant for this voucher on any router
+// of this router's site (site-scoped roaming) when the same device is reconnecting, without consuming another redemption.
 func (s *Service) resumeMatchingGrant(ctx context.Context, tx pgx.Tx, voucherID, orgID, routerID uuid.UUID, grouped, mac, routerSlug string) (RedeemResult, bool, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT e.id, e.status, e.expires_at, e.bytes_used, e.bytes_limit,
 		       COALESCE(sb.mac_address::text, ''), COALESCE(sb.radius_username, '')
 		FROM entitlements e
 		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
-		WHERE e.source = 'voucher' AND e.source_id = $1 AND e.router_id = $2 AND e.org_id = $3
+		WHERE e.source = 'voucher' AND e.source_id = $1 AND e.org_id = $3
+		  AND e.router_id IN (`+siteRoutersSQL("$2", "$3")+`)
 		  AND e.status IN ('active', 'grace', 'pending_fulfillment')
 	`, voucherID, routerID, orgID)
 	if err != nil {
@@ -958,6 +967,9 @@ func (s *Service) resumeMatchingGrant(ctx context.Context, tx pgx.Tx, voucherID,
 	}
 	if out.Ready {
 		s.bindSessionMAC(ctx, out.EntitlementID, mac)
+		// The captive mini-browser keeps no storage, so a phone that came
+		// back by code needs a fresh token for its next drop.
+		out.RestoreToken = s.issueRestore(ctx, out.EntitlementID)
 	}
 	return out, true, nil
 }
@@ -987,6 +999,10 @@ func (s *Service) bindSessionMAC(ctx context.Context, entitlementID uuid.UUID, r
 		UPDATE session_bindings SET mac_address = $2::macaddr, updated_at = NOW()
 		WHERE entitlement_id = $1
 	`, entitlementID, mac)
+	// Best effort, like the binding: entitlement_devices is the device history.
+	if err := claimDevice(ctx, s.pool, entitlementID, mac, nil, "restore", ""); err != nil {
+		slog.Warn("entitlement device record", "entitlement_id", entitlementID, "error", err, "component", "agents")
+	}
 }
 
 func (s *Service) issueRestore(ctx context.Context, entitlementID uuid.UUID) string {
@@ -1012,18 +1028,22 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		used      int64
 		limit     *int64
 		entRouter *uuid.UUID
+		entSite   *uuid.UUID
 		username  *string
 		boundMAC  *string
 	)
-	err := tx.QueryRow(ctx, `
-		SELECT e.id, e.status, e.source, e.expires_at, e.bytes_used, e.bytes_limit, e.router_id,
-		       sb.radius_username, sb.mac_address::text
-		FROM vouchers v
-		JOIN entitlements e ON e.id = v.redeemed_entitlement_id
-		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
-		WHERE v.id = $1 AND v.org_id = $2
-		FOR UPDATE OF e
-	`, voucherID, orgID).Scan(&entID, &status, &source, &expires, &used, &limit, &entRouter, &username, &boundMAC)
+	pick, err := pickRedeemedGrant(ctx, tx, voucherID, orgID, mac)
+	if err == nil {
+		err = tx.QueryRow(ctx, `
+			SELECT e.id, e.status, e.source, e.expires_at, e.bytes_used, e.bytes_limit, e.router_id,
+			       er.site_id, sb.radius_username, sb.mac_address::text
+			FROM entitlements e
+			LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+			LEFT JOIN routers er ON er.id = e.router_id AND er.org_id = e.org_id
+			WHERE e.id = $1 AND e.org_id = $2
+			FOR UPDATE OF e
+		`, pick, orgID).Scan(&entID, &status, &source, &expires, &used, &limit, &entRouter, &entSite, &username, &boundMAC)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeFailure, "VOUCHER_ALREADY_USED", grouped, routerSlug, mac, &voucherID)
 		return out, ErrVoucherUsed
@@ -1035,10 +1055,10 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 	if err := customeraccess.Check(ctx, tx, "entitlement", entID); err != nil {
 		return out, err
 	}
-	var routerID, rOrg uuid.UUID
+	var routerID, rOrg, rSite uuid.UUID
 	err = tx.QueryRow(ctx, `
-		SELECT id, org_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
-	`, routerSlug).Scan(&routerID, &rOrg)
+		SELECT id, org_id, site_id FROM routers WHERE portal_slug = $1 AND status <> 'disabled'
+	`, routerSlug).Scan(&routerID, &rOrg, &rSite)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeFailure, "ROUTER_NOT_FOUND", grouped, routerSlug, mac, &voucherID)
 		return out, ErrNotFound
@@ -1050,9 +1070,10 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_WRONG_ROUTER", grouped, routerSlug, mac, &voucherID)
 		return out, ErrForbidden
 	}
-	if entRouter == nil || *entRouter != routerID {
-		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_WRONG_ROUTER", grouped, routerSlug, mac, &voucherID)
-		return out, ErrForbidden
+	// Site-scoped roaming: any router of the grant's site may resume it.
+	if entRouter == nil || entSite == nil || *entSite != rSite {
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_WRONG_SITE", grouped, routerSlug, mac, &voucherID)
+		return out, ErrWrongSite
 	}
 
 	snap := ResumeSnapshot{
@@ -1075,8 +1096,9 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 		bound = *boundMAC
 	}
 	if !MACBindingAllowsResume(bound, mac) {
-		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_MAC_NOT_BOUND", grouped, routerSlug, mac, &voucherID)
-		return out, ErrForbidden
+		// Another phone holds this grant: move it when the org allows
+		// takeover, otherwise ErrDeviceLocked.
+		return s.takeoverGrant(ctx, tx, voucherID, orgID, routerID, grouped, routerSlug, mac)
 	}
 
 	out.EntitlementID = entID
@@ -1097,8 +1119,74 @@ func (s *Service) resumeRedeemed(ctx context.Context, tx pgx.Tx, voucherID, orgI
 	}
 	if out.Ready {
 		s.bindSessionMAC(ctx, out.EntitlementID, mac)
+		out.RestoreToken = s.issueRestore(ctx, out.EntitlementID)
 	}
 	return out, nil
+}
+
+// pickRedeemedGrant chooses which grant of a fully redeemed code this phone is
+// resuming. Every redemption is its own entitlement (source_id = voucher), and
+// vouchers.redeemed_entitlement_id only remembers the last one, so joining on it
+// refused every earlier phone. The phone's own grant wins; otherwise the latest
+// grant is returned so the caller's expiry, router and MAC checks decide the
+// refusal exactly as before.
+func pickRedeemedGrant(ctx context.Context, tx pgx.Tx, voucherID, orgID uuid.UUID, mac string) (uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT e.id, e.status, e.source, e.expires_at, e.bytes_used, e.bytes_limit,
+		       COALESCE(sb.mac_address::text, '')
+		FROM vouchers v
+		JOIN entitlements e ON e.org_id = v.org_id
+		     AND ((e.source = 'voucher' AND e.source_id = v.id) OR e.id = v.redeemed_entitlement_id)
+		LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
+		WHERE v.id = $1 AND v.org_id = $2
+		ORDER BY (e.id = v.redeemed_entitlement_id) DESC, e.starts_at DESC
+	`, voucherID, orgID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer rows.Close()
+	now := time.Now().UTC()
+	var (
+		grants []VoucherGrant
+		latest uuid.UUID
+	)
+	for rows.Next() {
+		var (
+			id      uuid.UUID
+			status  string
+			source  string
+			expires time.Time
+			used    int64
+			limit   *int64
+			macRaw  string
+		)
+		if err := rows.Scan(&id, &status, &source, &expires, &used, &limit, &macRaw); err != nil {
+			return uuid.Nil, err
+		}
+		if latest == uuid.Nil {
+			latest = id
+		}
+		grants = append(grants, VoucherGrant{
+			ID:  id,
+			MAC: macRaw,
+			Valid: SessionStillValid(ResumeSnapshot{
+				Status: status, Source: source, ExpiresAt: expires, BytesUsed: used, BytesLimit: limit,
+			}, now),
+			Pending: status == "pending_fulfillment",
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return uuid.Nil, err
+	}
+	if latest == uuid.Nil {
+		return uuid.Nil, pgx.ErrNoRows
+	}
+	if radiuswriter.NormalizeMAC(mac) != "" {
+		if id, ok := PickVoucherResume(grants, mac); ok {
+			return id, nil
+		}
+	}
+	return latest, nil
 }
 
 // PrintPayload returns codes for a batch (hints only if codes already revealed once — we store only hash; print uses in-memory from create).

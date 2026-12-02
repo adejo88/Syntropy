@@ -43,6 +43,8 @@ x-api-env: &api-env
   # Company registration (/register -> review queue at admin /platform/registrations).
   # Separate from SYNTROPY_ALLOW_SIGNUP, which stays 0. See docs/ops/company-registrations.md.
   SYNTROPY_ALLOW_REGISTRATION: ${SYNTROPY_ALLOW_REGISTRATION:-0}
+  # Voucher takeover: on for this local stack only (production defaults off).
+  SYNTROPY_VOUCHER_TAKEOVER: ${SYNTROPY_VOUCHER_TAKEOVER:-1}
   TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
   TURNSTILE_SECRET: ${TURNSTILE_SECRET:-}
   TURNSTILE_HOSTNAMES: ${TURNSTILE_HOSTNAMES:-}

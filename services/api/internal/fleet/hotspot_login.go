@@ -162,6 +162,10 @@ func HotspotLoginHTML(portalBase, slug string) string {
 
 // HotspotConnectHTML is served from the NAS html-directory. Gate navigates here
 // over HTTP after voucher/payment so the PAP POST is same-origin to /login.
+// The form action is the relative /login, not $(link-login-only): with a
+// profile dns-name that variable is http://<dns-name>/login, a different
+// origin from the gateway-IP page the portal opened, and it fails on phones
+// that cannot resolve the name.
 func HotspotConnectHTML(portalBase, slug string) string {
 	return `<!DOCTYPE html>
 <html lang="en">
@@ -227,7 +231,7 @@ func HotspotConnectHTML(portalBase, slug string) string {
   <div class="box">
     <h1 id="syn-title">Connecting to Wi-Fi</h1>
     <p id="syn-msg">Starting your session on this router.</p>
-    <form name="login" method="post" action="$(link-login-only)">
+    <form name="login" method="post" action="/login">
       <input type="hidden" name="username" value="" />
       <input type="hidden" name="password" value="" />
       <input type="hidden" name="dst" value="$(link-orig)" />

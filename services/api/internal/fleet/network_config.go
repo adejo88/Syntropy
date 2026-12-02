@@ -220,7 +220,7 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 			rmWhere("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}),
 			addOp("/ip/hotspot/profile", map[string]string{
 				"name": "syntropy-profile", "use-radius": "yes", "nas-port-type": "wireless-802.11",
-				"radius-accounting": "yes", "radius-interim-update": "2m",
+				"radius-accounting": "yes", "radius-interim-update": RadiusInterim,
 				"login-by": "http-pap,cookie,mac-cookie", "http-cookie-lifetime": "1d",
 				"html-directory": "hotspot", "hotspot-address": hsGWIP, "dns-name": profileDNS,
 			}),
@@ -231,7 +231,7 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 			}),
 			addOp("/ip/hotspot", map[string]string{
 				"name": "hs-syntropy", "interface": GuestVLANName, "profile": "syntropy-profile",
-				"disabled": "no", "address-pool": "hs-pool", "idle-timeout": "5m",
+				"disabled": "no", "address-pool": "hs-pool", "idle-timeout": "5m", "keepalive-timeout": "none",
 			}),
 		)
 		if p.Hotspot.AntiSharing {
@@ -345,6 +345,9 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 	vlanPorts = append(vlanPorts, p.AccessPointUplinks...)
 	ops = append(ops, bridgeVLANOps(vlanPorts, p.AccessPointUplinks)...)
 	if enableHS {
+		// State + tunnel management accepts before any guest rule, and the
+		// terminal input drop only as the very last op (input_chain.go).
+		ops = append(ops, inputMgmtAcceptOps()...)
 		ops = append(ops, guestPlaneFirewallOps(hsNet)...)
 	}
 	// Filtering is the last mutating op. A failure earlier leaves the bridge
@@ -354,6 +357,9 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 		"vlan-filtering": "yes",
 	}))
 	ops = append(ops, disarmVLANRollbackOps()...)
+	if enableHS {
+		ops = append(ops, terminalInputDropOp())
+	}
 
 	return ops, report
 }

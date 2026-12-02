@@ -97,7 +97,7 @@
 }
 :global synField do={ :local body $1; :local key $2; :local pos [:find $body ($key . "=")]; :if ([:typeof $pos] = "nil") do={ :return "" }; :local rest [:pick $body ($pos + [:len $key] + 1) [:len $body]]; :local eol [:find $rest "\n"]; :if ([:typeof $eol] = "nil") do={ :set eol [:len $rest] }; :if ($eol > 0) do={ :if ([:pick $rest ($eol - 1) $eol] = "\r") do={ :set eol ($eol - 1) } }; :return [:pick $rest 0 $eol] }
 :if ([:len $synEnrollBody] = 0) do={ :log error "SYNTROPY: enrollment got no response - fix connectivity and re-run the install command"; :error "SYNTROPY: enrollment failed" }
-:if ([:find $synEnrollBody "error=ENROLL_REJECTED"] >= 0) do={ :log error ("SYNTROPY: enrollment rejected by server - check the token is fresh and reissue if needed"); :error "SYNTROPY: enrollment rejected - reissue the seed script" }
+:if ([:typeof [:find $synEnrollBody "error=ENROLL_REJECTED"]] != "nil") do={ :log error ("SYNTROPY: enrollment rejected by server - check the token is fresh and reissue if needed"); :error "SYNTROPY: enrollment rejected - reissue the seed script" }
 :global synTunnelIP
 :set synTunnelIP [$synField $synEnrollBody "tunnel_ip"]
 :global synTunnelSubnet
@@ -250,12 +250,12 @@
 :put "SYNTROPY: [8/9] Configuring MikroTik Hotspot server with RADIUS authentication"
 :do { /ip hotspot profile remove [find name=syntropy-profile] } on-error={}
 /ip hotspot profile add name=syntropy-profile use-radius=yes nas-port-type=wireless-802.11 \
-    radius-accounting=yes radius-interim-update=1m \
+    radius-accounting=yes radius-interim-update=received \
     login-by=http-pap,mac,cookie,mac-cookie \
     http-cookie-lifetime=1d html-directory=hotspot hotspot-address=10.10.0.1 dns-name=lab-gate.wifi
 :if ([:len $synMacAuth] > 0) do={ :do { /ip hotspot profile set [find name=syntropy-profile] mac-auth-password=$synMacAuth } on-error={ :log warning "SYNTROPY: mac-auth password apply failed" } }
 :do { /ip hotspot remove [find name=hs-syntropy] } on-error={}
-/ip hotspot add name=hs-syntropy interface=vlan-syntropy-hs profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m
+/ip hotspot add name=hs-syntropy interface=vlan-syntropy-hs profile=syntropy-profile address-pool=hs-pool disabled=no idle-timeout=5m keepalive-timeout=none
 
 # --- Single device (block tethering / hotspot sharing) ---
 # Personal Hotspot NATs behind one MAC. RADIUS cannot see the extra device.
@@ -273,19 +273,29 @@
 :do { [:parse "/ipv6 firewall mangle remove [find comment~\"syntropy-tether-\"]"] } on-error={}
 :do { [:parse "/ipv6 firewall filter remove [find comment~\"syntropy-tether-\"]"] } on-error={}
 :do { /ip hotspot user profile add name=syntropy-1dev shared-users=1 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
-:do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=1 keepalive-timeout=none status-autorefresh=none } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=1 keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
 :do { /ip hotspot user profile set [find name=default] shared-users=1 } on-error={}
 :do { /ip hotspot set [find name=hs-syntropy] addresses-per-mac=1 } on-error={}
-:do { /ip hotspot user profile add name=syntropy-1dev shared-users=1 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
-:do { /ip hotspot user profile add name=syntropy-2dev shared-users=2 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
-:do { /ip hotspot user profile add name=syntropy-3dev shared-users=3 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
-:do { /ip hotspot user profile add name=syntropy-4dev shared-users=4 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
-:do { /ip hotspot user profile add name=syntropy-5dev shared-users=5 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
-:do { /ip hotspot user profile add name=syntropy-6dev shared-users=6 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
-:do { /ip hotspot user profile add name=syntropy-7dev shared-users=7 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
-:do { /ip hotspot user profile add name=syntropy-8dev shared-users=8 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
-:do { /ip hotspot user profile add name=syntropy-9dev shared-users=9 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
-:do { /ip hotspot user profile add name=syntropy-10dev shared-users=10 transparent-proxy=no keepalive-timeout=none status-autorefresh=none } on-error={}
+:do { /ip hotspot user profile add name=syntropy-1dev shared-users=1 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-1dev] shared-users=1 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile add name=syntropy-2dev shared-users=2 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-2dev] shared-users=2 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile add name=syntropy-3dev shared-users=3 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-3dev] shared-users=3 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile add name=syntropy-4dev shared-users=4 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-4dev] shared-users=4 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile add name=syntropy-5dev shared-users=5 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-5dev] shared-users=5 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile add name=syntropy-6dev shared-users=6 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-6dev] shared-users=6 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile add name=syntropy-7dev shared-users=7 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-7dev] shared-users=7 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile add name=syntropy-8dev shared-users=8 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-8dev] shared-users=8 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile add name=syntropy-9dev shared-users=9 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-9dev] shared-users=9 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile add name=syntropy-10dev shared-users=10 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
+:do { /ip hotspot user profile set [find name=syntropy-10dev] shared-users=10 transparent-proxy=no keepalive-timeout=none idle-timeout=none status-autorefresh=none add-mac-cookie=yes mac-cookie-timeout=31d } on-error={}
 :put "SYNTROPY: Fetching captive portal HTML templates"
 # --- Hotspot HTML Directory fetch from Gate ---
 :do { /tool fetch url="https://gate.syntropy.io/hotspot/lab-gate/login.html" mode=https dst-path="hotspot/login.html" check-certificate=yes } on-error={ :log warning "SYNTROPY: failed to fetch login.html" }

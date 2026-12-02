@@ -5,15 +5,18 @@ export const STATIC_HOTSPOT_LOGIN_HOSTS = [
 ] as const;
 
 /**
- * Last-resort NAS login URL. Bootstrap writes a static DNS record for
- * login.hotspot on the hotspot bridge, so this resolves inside the captive
- * network even when the router row has no dns-name configured.
+ * URL base for parsing relative MikroTik login targets. Not a login target:
+ * routers use different hotspot subnets (10.10.0.1/24, 10.54.0.1/16,
+ * 10.20.x.1/24), so posting here would hit another router's address.
  */
-// The hotspot's own gateway address needs no DNS and is reachable from every
-// client on the bridge — the most reliable auto-POST target inside a captive
-// network (device-verified 2026-10-05: a dns-name form died on phones whose
-// resolver could not answer the fake .wifi TLD).
 export const DEFAULT_HOTSPOT_LOGIN_URL = "http://10.10.0.1/login";
+
+/** Router fields from GET /v1/portal/{slug}/packages that pick the login target. */
+export type RouterLoginInfo = {
+  hotspot_gateway_ip?: string | null;
+  hotspot_login_base_url?: string | null;
+  hotspot_dns_name?: string | null;
+};
 
 /** Hostname from a URL, host:port, or bare dns-name. */
 export function normalizeLoginHost(raw: string): string {
@@ -67,16 +70,29 @@ export function allowedHotspotLogin(
   }
 }
 
+/**
+ * This router's own DNS-free login URL: its hotspot gateway IP (device-verified
+ * 2026-10-05: a dns-name form died on phones whose resolver could not answer
+ * the fake .wifi TLD). Null when the API does not know the gateway, so the
+ * caller uses the router's own link-login rather than another subnet.
+ */
 export function hotspotLoginFallback(
-  _dnsName?: string | null,
-  _baseURL?: string | null,
+  info: RouterLoginInfo | null | undefined,
 ): string | null {
-  // Always the hotspot gateway IP: DNS-free by construction. The dns-name and
-  // base URL remain on the router for display and no-JS flows.
-  return DEFAULT_HOTSPOT_LOGIN_URL;
+  const ip = (info?.hotspot_gateway_ip ?? "").trim();
+  const parts = ip.split(".");
+  if (
+    parts.length !== 4 ||
+    parts.some((p) => !/^\d{1,3}$/.test(p) || Number(p) > 255)
+  ) {
+    return null;
+  }
+  const url = `http://${ip}/login`;
+  // RFC 1918 only: a public address is never a hotspot bridge.
+  return allowedHotspotLogin(url) && !ip.startsWith("127.") ? url : null;
 }
 
-/** Prefer the captive `link-login` param; fall back to the router’s configured NAS URL. */
+/** Router gateway IP first, then an allowed captive `link-login`, else null. */
 export function resolveHotspotLogin(
   linkLogin: string | null | undefined,
   extraHosts: readonly string[] = [],

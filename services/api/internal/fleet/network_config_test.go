@@ -129,9 +129,15 @@ func TestNetworkConfigVLANCutoverOrder(t *testing.T) {
 			t.Fatalf("menu %s is not allow-listed", op.Menu)
 		}
 	}
+	// The terminal input drop is the very last op (input_chain.go); the
+	// rollback disarm is the last op before it.
 	last := ops[len(ops)-1]
-	if last.Menu != "/system/scheduler" || last.Action != OpActionRemoveWhere {
-		t.Fatalf("disarm must be the last op, got %+v", last)
+	if !isTerminalInputDrop(last) {
+		t.Fatalf("terminal input drop must be the last op, got %+v", last)
+	}
+	disarm := ops[len(ops)-2]
+	if disarm.Menu != "/system/scheduler" || disarm.Action != OpActionRemoveWhere {
+		t.Fatalf("disarm must be the last op before the terminal drop, got %+v", disarm)
 	}
 }
 

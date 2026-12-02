@@ -113,6 +113,10 @@ type Config struct {
 	PlatformPlanAmountKobo int64
 	PlatformPastDueDays    int
 	PlatformTrialDays      int
+
+	// VoucherTakeover (SYNTROPY_VOUCHER_TAKEOVER=1) lets a voucher move to a
+	// new phone and kicks the old session. Off unless set.
+	VoucherTakeover bool
 }
 
 // Load reads SYNTROPY_* environment variables.
@@ -264,6 +268,7 @@ func Load() (Config, error) {
 	cfg.TermsURL = strings.TrimSpace(os.Getenv("SYNTROPY_TERMS_URL"))
 
 	cfg.PlatformBilling = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_BILLING")) == "1"
+	cfg.VoucherTakeover = strings.TrimSpace(os.Getenv("SYNTROPY_VOUCHER_TAKEOVER")) == "1"
 	cfg.PlatformPaystackSecret = strings.TrimSpace(os.Getenv("SYNTROPY_PLATFORM_PAYSTACK_SECRET_KEY"))
 	cfg.PlatformPlanAmountKobo = getenvKobo("SYNTROPY_PLATFORM_PLAN_AMOUNT_KOBO")
 	cfg.PlatformPastDueDays = getenvInt("SYNTROPY_PLATFORM_PAST_DUE_DAYS", 7)

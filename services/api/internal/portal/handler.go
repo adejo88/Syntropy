@@ -37,6 +37,7 @@ type Handler struct {
 	restore      Restorer
 	phoneRecover paidLoginRecoverer
 	pool         *pgxpool.Pool
+	devices      deviceRestorer
 	rl           *rateLimiter
 	recoverRL    *rateLimiter
 }
@@ -52,6 +53,18 @@ type Restorer interface {
 	LoadSession(ctx context.Context, entitlementID uuid.UUID) (restore.Session, error)
 	RotatePaymentPassword(ctx context.Context, entitlementID uuid.UUID) (restore.Session, error)
 	IssueToken(ctx context.Context, entitlementID uuid.UUID) (string, error)
+}
+
+// deviceRestorer records the phone a restore token brought back and kicks
+// the session its previous MAC still holds (agents.Service.DeviceRestored).
+type deviceRestorer interface {
+	DeviceRestored(ctx context.Context, entitlementID uuid.UUID, mac string)
+}
+
+// WithDeviceRestorer attaches the restore device hook.
+func (h *Handler) WithDeviceRestorer(d deviceRestorer) *Handler {
+	h.devices = d
+	return h
 }
 
 // paidLoginRecoverer turns the checkout phone into the paid hotspot login.
@@ -204,7 +217,10 @@ func (h *Handler) ListPackages(w http.ResponseWriter, r *http.Request) {
 		"hotspot_dns_name":       dnsName,
 		"hotspot_login_base_url": rt.HotspotLoginBaseURL,
 		"hotspot_login_hosts":    hosts,
-		"items":                  out,
+		// This router's own bridge address: the DNS-free login target. Empty
+		// when unknown, and the portal then uses the router's link-login.
+		"hotspot_gateway_ip": h.fleet.RouterHotspotGatewayIP(r.Context(), rt.ID),
+		"items":              out,
 	})
 }
 
@@ -407,6 +423,9 @@ func (h *Handler) Restore(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if h.devices != nil {
+		h.devices.DeviceRestored(r.Context(), entID, req.Mac)
+	}
 	sess, err := h.restore.LoadSession(r.Context(), entID)
 	if err != nil {
 		if customeraccounts.WritePublicError(w, err) {
@@ -459,6 +478,10 @@ func (h *Handler) RestoreRotate(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "restore failed")
 		}
 		return
+	}
+	if h.devices != nil {
+		// Before CloseUsername below, so the old MAC's open row is still visible.
+		h.devices.DeviceRestored(r.Context(), entID, req.Mac)
 	}
 	sess, err := h.restore.RotatePaymentPassword(r.Context(), entID)
 	if err != nil {

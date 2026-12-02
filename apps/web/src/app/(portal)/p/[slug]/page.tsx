@@ -83,8 +83,7 @@ export default function PortalVoucherPage() {
     restored?: boolean;
   } | null>(null);
   const [loginHosts, setLoginHosts] = useState<string[]>([]);
-  const [hotspotDns, setHotspotDns] = useState("");
-  const [loginBaseURL, setLoginBaseURL] = useState<string | null>(null);
+  const [fallbackLogin, setFallbackLogin] = useState<string | null>(null);
   const [captive, setCaptive] = useState<CaptiveState | null>(null);
 
   const carried = CARRY_PARAMS.map((p) =>
@@ -160,8 +159,7 @@ export default function PortalVoucherPage() {
       setSite(data.site_name || "");
       setBranding(data.branding ?? null);
       setLoginHosts(data.hotspot_login_hosts ?? []);
-      setHotspotDns(data.hotspot_dns_name ?? "");
-      setLoginBaseURL(data.hotspot_login_base_url ?? null);
+      setFallbackLogin(hotspotLoginFallback(data));
       const activePackages = (data.items ?? []).filter((p) => p.active !== false);
       setHasPackages(activePackages.length > 0);
 
@@ -349,7 +347,7 @@ export default function PortalVoucherPage() {
             linkLogin={linkLogin || null}
             dst={dst || null}
             loginHosts={loginHosts}
-            fallbackLogin={hotspotLoginFallback(hotspotDns, loginBaseURL)}
+            fallbackLogin={fallbackLogin}
             accent={accent}
           />
         ) : (

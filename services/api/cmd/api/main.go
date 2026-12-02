@@ -40,6 +40,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/onboard"
 	"github.com/salanium/syntropy/services/api/internal/opay"
 	"github.com/salanium/syntropy/services/api/internal/orgs"
+	"github.com/salanium/syntropy/services/api/internal/outbox"
 	"github.com/salanium/syntropy/services/api/internal/packages"
 	"github.com/salanium/syntropy/services/api/internal/payments"
 	"github.com/salanium/syntropy/services/api/internal/paystack"
@@ -234,6 +235,10 @@ func main() {
 	restoreSvc := restore.NewService(pool)
 	prov := radiuswriter.NewProvisioner(pool).WithSocket(socket.NewAdapter())
 	agentSvc := agents.NewService(pool, tokenSvc).WithKMS(kmsProvider).WithCodeHasher(codeHasher).WithProvisioner(prov).WithRestore(restoreSvc)
+	// Voucher takeover kicks the old phone through the worker's CoA path
+	// (router-API fallback), synchronously with a short timeout.
+	takeoverKicker := outbox.NewRunner(pool, nil, hubClient, nil, nil).WithFleet(fleetSvc).WithRadiusSecret(cfg.RadiusSecret).TakeoverKicker()
+	agentSvc = agentSvc.WithTakeover(cfg.VoucherTakeover, takeoverKicker)
 	if cfg.PlatformBilling {
 		agentSvc = agentSvc.WithPlatformBilling(true)
 	}
@@ -249,7 +254,7 @@ func main() {
 	credH := credentials.NewHandler(credSvc)
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
-	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc).WithPool(pool)
+	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc).WithPool(pool).WithDeviceRestorer(agentSvc)
 	captiveH := portal.NewCaptiveHandler(fleetSvc, pkgSvc, portal.NewPGSessions(pool, codeHasher), cfg.PublicPortalBase)
 	whH := webhooks.NewHandler(pool, paySvc, credSvc).WithGateways(gwReg)
 	payAdminH := payments.NewAdminHandler(paySvc)
@@ -474,6 +479,8 @@ func main() {
 
 		// Zero-touch bootstrap: router fetches .rsc by unguessable path token (no JWT)
 		r.Get("/bootstrap/{token}/rsc", fleetH.FetchBootstrapRSC)
+		// Stage-1 confirm-or-wait poll (flat text; HTTP 200 so /tool fetch keeps the body)
+		r.Get("/bootstrap/{token}/confirm", fleetH.ConfirmStage1)
 		// Router trust anchor for fetch validation (EN-01; TOFU on first import)
 		r.Get("/pki/syntropy-root.crt", fleetH.EdgeCACert)
 		// Phase-B network config script download (public path token)
@@ -631,6 +638,10 @@ func main() {
 			r.Post("/routers/{routerId}/network-config", fleetH.ApplyNetworkConfig)
 			r.Get("/routers/{routerId}/network-config/jobs/{jobId}", fleetH.GetConfigJob)
 			r.Post("/routers/{routerId}/telemetry", fleetH.ReportTelemetry)
+			r.Get("/routers/{routerId}/configuration", fleetH.GetStage2Wizard)
+			r.Put("/routers/{routerId}/configuration", fleetH.PutStage2Spec)
+			r.Post("/routers/{routerId}/configuration/preview", fleetH.PreviewStage2)
+			r.Post("/routers/{routerId}/configuration/apply", fleetH.ApplyStage2Handler)
 
 			r.Get("/packages", pkgH.List)
 			r.Post("/packages", pkgH.Create)
