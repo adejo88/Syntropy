@@ -68,7 +68,7 @@ func TestRenderStage1RSCContract(t *testing.T) {
 		"/ip service set api disabled=no",
 		"/ip service set api address=$" + seedVarSubnet,
 		"/ip service set api available-from=$" + seedVarSubnet,
-		"policy=read,write,api,test,reboot,password,sensitive,!local,!telnet,!ssh,!ftp,!web",
+		"policy=read,write,api,test,reboot,password,sensitive,policy,!local,!telnet,!ssh,!ftp,!web",
 		"/user group set [find name=syntropy-edge] policy=",
 		"you can close this terminal; watch the portal",
 		"$synIfaces",

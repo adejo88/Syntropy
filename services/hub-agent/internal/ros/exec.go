@@ -354,7 +354,7 @@ func runOpsConn(api *apiConn, ops []Op) ([]OpResult, error) {
 
 // edgeGroupPolicy is the whole syntropy-edge policy list. RouterOS replaces
 // the property on set, so a shorter list would drop read, write, and api.
-const edgeGroupPolicy = "read,write,api,test,reboot,password,sensitive,!local,!telnet,!ssh,!ftp,!web"
+const edgeGroupPolicy = "read,write,api,test,reboot,password,sensitive,policy,!local,!telnet,!ssh,!ftp,!web"
 
 func placeCoAInputFirst(api *apiConn, addr string) (string, error) {
 	existing, err := api.talk([]string{"/ip/firewall/filter/print", "?comment=syntropy-coa-in"})
