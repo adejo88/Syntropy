@@ -89,7 +89,10 @@ func privateGatewayIP(host string) string {
 }
 
 // RouterHotspotGatewayIP loads the sources HotspotGatewayIP reads. The caller
-// must already carry the router's resolved org (portal paths do).
+// must already carry the router's resolved org (portal paths do). The Phase-B
+// desired_network_config counts only once its apply completed: it is stored
+// for failed and still-pending applies too, and an address the router never
+// took is a dead end for the portal's login handoff.
 func (s *Service) RouterHotspotGatewayIP(ctx context.Context, routerID uuid.UUID) string {
 	if s == nil || s.pool == nil {
 		return ""
@@ -97,7 +100,9 @@ func (s *Service) RouterHotspotGatewayIP(ctx context.Context, routerID uuid.UUID
 	var applied, desired []byte
 	var login *string
 	if err := s.pool.QueryRow(ctx, `
-		SELECT stage2_spec_applied, desired_network_config, hotspot_login_base_url
+		SELECT stage2_spec_applied,
+		       CASE WHEN setup_completed_at IS NOT NULL THEN desired_network_config END,
+		       hotspot_login_base_url
 		FROM routers WHERE id = $1
 	`, routerID).Scan(&applied, &desired, &login); err != nil {
 		return ""
