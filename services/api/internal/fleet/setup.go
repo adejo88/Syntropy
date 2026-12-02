@@ -463,6 +463,10 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 	req.AccessPointUplinks = uplinks
 
 	ops := NetworkConfigOps(req, r.NasIdentifier)
+	if err := ValidateInputChainPlan(ops); err != nil {
+		// Never push (or render) a plan that could cut the tunnel.
+		return ConfigJob{}, fmt.Errorf("network config plan refused: %w", err)
+	}
 	rsc, report := RenderNetworkConfigRSC(req, r.NasIdentifier)
 	payload, _ := json.Marshal(req)
 
@@ -496,6 +500,9 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 			switch {
 			case pushErr != nil:
 				msg := "config push failed: " + pushErr.Error()
+				if isTunnelTimeout(pushErr.Error()) {
+					msg = "the router did not answer over the management tunnel (" + pushErr.Error() + "). Check it is online, then press Apply again; every step is safe to repeat."
+				}
 				errMsg = &msg
 				status = ConfigJobFailed
 			default:
@@ -511,6 +518,9 @@ func (s *Service) ApplyNetworkConfig(ctx context.Context, orgID, routerID, actor
 					report = append(report, item)
 					if errMsg == nil {
 						msg := fmt.Sprintf("op %d (%s %s) failed on router: %s", pr.Index, pr.Menu, pr.Action, pr.Error)
+						if isTunnelTimeout(pr.Error) {
+							msg = fmt.Sprintf("the router stopped answering over the management tunnel at op %d (%s %s): %s. It may be partly configured. Check it is online, then press Apply again; every step is safe to repeat.", pr.Index, pr.Menu, pr.Action, pr.Error)
+						}
 						errMsg = &msg
 					}
 					status = ConfigJobFailed
@@ -663,4 +673,16 @@ func decodeApplyReport(raw []byte) []ApplyReportItem {
 		return nil
 	}
 	return items
+}
+
+// isTunnelTimeout reports a hub-agent error that means the router stopped
+// answering (tunnel or API session lost), not a RouterOS trap.
+func isTunnelTimeout(msg string) bool {
+	m := strings.ToLower(msg)
+	for _, k := range []string{"i/o timeout", "connection reset", "broken pipe", "eof", "connection refused", "no route to host"} {
+		if strings.Contains(m, k) {
+			return true
+		}
+	}
+	return false
 }

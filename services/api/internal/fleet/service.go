@@ -1437,6 +1437,10 @@ func (s *Service) PushRouterOps(ctx context.Context, orgID, routerID uuid.UUID, 
 		out.Reason = "router API credentials unavailable for push"
 		return out, nil
 	}
+	if err := ValidateInputChainPlan(ops); err != nil {
+		out.Reason = "plan refused: " + err.Error()
+		return out, nil
+	}
 	out.Attempted = true
 	res, err := s.hub.ApplyOps(ctx, strings.Split(*r.WGAllowedIP, "/")[0], rosUser, rosPass, ops)
 	if err != nil {

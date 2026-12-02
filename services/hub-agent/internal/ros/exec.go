@@ -263,13 +263,81 @@ func (c Client) RunOps(ops []Op) ([]OpResult, error) {
 	return runOpsConn(api, ops)
 }
 
+// maxReconnects bounds how often one batch may redial after the API session
+// drops (tunnel blip, router busy). Each redial re-runs only the failed op.
+const maxReconnects = 3
+
+// opDeadline is the per-op read/write deadline in a batch. A var for tests.
+var opDeadline = perOpTimeout
+
+// reconnectBackoff is the pause before redial n (1-based). A var for tests.
+var reconnectBackoff = func(n int) time.Duration { return time.Duration(n) * 2 * time.Second }
+
+// connLost reports an op error that came from the API session itself, not
+// from a RouterOS trap.
+func connLost(msg string) bool {
+	m := strings.ToLower(msg)
+	for _, k := range []string{"i/o timeout", "eof", "connection reset", "broken pipe", "use of closed network connection", "closed pipe"} {
+		if strings.Contains(m, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// addAlreadyApplied checks, after a reconnect, whether an add whose reply was
+// lost did land: a row with every param equal already exists. Re-adding
+// would duplicate it.
+func addAlreadyApplied(api *apiConn, op Op) bool {
+	if op.Action != OpAdd || len(op.Params) == 0 {
+		return false
+	}
+	words := []string{op.Menu + "/print", "=.proplist=.id"}
+	keys := make([]string, 0, len(op.Params))
+	for k := range op.Params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		words = append(words, "?"+k+"="+op.Params[k])
+	}
+	replies, err := api.talk(words)
+	if err != nil || replyTrap(replies) != "" {
+		return false
+	}
+	return len(allRowIDs(replies)) > 0
+}
+
 func runOpsConn(api *apiConn, ops []Op) ([]OpResult, error) {
 	results := make([]OpResult, 0, len(ops))
+	reconnects := 0
 	for i, op := range ops {
 		res := OpResult{Index: i, Menu: op.Menu, Action: op.Action, OK: true}
-		_ = api.conn.SetDeadline(time.Now().Add(perOpTimeout))
+		_ = api.conn.SetDeadline(time.Now().Add(opDeadline))
 		res.OK, res.Error, res.Note = execOp(api, op)
-		if !res.OK && op.Optional {
+		// Resume after a dropped session: redial, log in again, and retry
+		// only this op. Every op is idempotent (remove_where/set converge;
+		// an add is checked for a landed copy first).
+		for !res.OK && connLost(res.Error) && api.reopen != nil && reconnects < maxReconnects {
+			reconnects++
+			time.Sleep(reconnectBackoff(reconnects))
+			if err := api.reopen(); err != nil {
+				res.Error = fmt.Sprintf("%s; reconnect %d failed: %v", res.Error, reconnects, err)
+				continue
+			}
+			_ = api.conn.SetDeadline(time.Now().Add(opDeadline))
+			if addAlreadyApplied(api, op) {
+				res.OK, res.Error, res.Note = true, "", fmt.Sprintf("applied before reconnect %d; not re-added", reconnects)
+				break
+			}
+			_ = api.conn.SetDeadline(time.Now().Add(opDeadline))
+			prev := res.Error
+			res.OK, res.Error, res.Note = execOp(api, op)
+			if res.OK {
+				res.Note = strings.TrimSpace(fmt.Sprintf("retried after reconnect %d (%s) %s", reconnects, prev, res.Note))
+			}
+		}
+		if !res.OK && op.Optional && !connLost(res.Error) {
 			// on-error={} convergence: hardware-dependent ops must not stop
 			// the batch — the trap is preserved as a note.
 			res.Note = "optional op failed: " + res.Error

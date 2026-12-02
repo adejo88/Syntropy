@@ -345,6 +345,9 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 	vlanPorts = append(vlanPorts, p.AccessPointUplinks...)
 	ops = append(ops, bridgeVLANOps(vlanPorts, p.AccessPointUplinks)...)
 	if enableHS {
+		// State + tunnel management accepts before any guest rule, and the
+		// terminal input drop only as the very last op (input_chain.go).
+		ops = append(ops, inputMgmtAcceptOps()...)
 		ops = append(ops, guestPlaneFirewallOps(hsNet)...)
 	}
 	// Filtering is the last mutating op. A failure earlier leaves the bridge
@@ -354,6 +357,9 @@ func networkConfigPlan(p NetworkConfigRequest, nasID string) ([]ConfigOp, []Appl
 		"vlan-filtering": "yes",
 	}))
 	ops = append(ops, disarmVLANRollbackOps()...)
+	if enableHS {
+		ops = append(ops, terminalInputDropOp())
+	}
 
 	return ops, report
 }
