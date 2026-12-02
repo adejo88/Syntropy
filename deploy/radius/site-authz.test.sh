@@ -87,8 +87,15 @@ grep -q 'REVOKE ALL ON FUNCTION syntropy_site_authorize' "$root/services/api/mig
 grep -q 'REVOKE ALL ON FUNCTION syntropy_radius_client(inet) FROM %I, %I' "$root/deploy/compose/pg-sync-roles.sh" \
   || fail "pg-sync must revoke syntropy_radius_client from worker and app"
 
-n=$(grep -c "NAS-Identifier','=='" "$root/services/api/internal/radiuswriter/provision.go")
-[ "$n" = 1 ] || fail "ProcessProvision must write one NAS-Identifier == row (found $n)"
+# One NAS-Identifier check row per grant: == for router-pinned grants, an
+# anchored, quoted =~ alternation of the site's NAS ids for voucher roaming.
+n=$(grep -c "'NAS-Identifier'," "$root/services/api/internal/radiuswriter/provision.go")
+[ "$n" = 1 ] || fail "ProcessProvision must write one NAS-Identifier row (found $n)"
+grep -q 'op, value := "==", nasIdent' "$root/services/api/internal/radiuswriter/provision.go" \
+  || fail "ProcessProvision must default to an exact NAS-Identifier == match"
+sitenas="$root/services/api/internal/radiuswriter/site_nas.go"
+grep -q 'regexp.QuoteMeta' "$sitenas" || fail "site NAS check must quote NAS ids"
+grep -qF '"^(" + strings.Join(quoted, "|") + ")$"' "$sitenas" || fail "site NAS check must be anchored"
 
 python3 - "$root/openship.json" <<'PY' || fail "openship radius must stay without readiness and without a loopback publish"
 import json, sys
