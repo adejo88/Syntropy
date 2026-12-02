@@ -9,14 +9,12 @@ import {
   Radio,
   RefreshCw,
   Settings2,
-  ShieldBan,
   Wrench,
 } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAdminSession } from "@/components/admin/use-admin-session";
 import { RouterOverviewPanel } from "@/components/admin/router-settings/overview-panel";
 import { RouterDetailsPanel } from "@/components/admin/router-settings/details-panel";
-import { RouterNetworkPanel } from "@/components/admin/router-settings/network-panel";
 import { RouterManagementPanel } from "@/components/admin/router-settings/management-panel";
 import {
   authFetch,
@@ -136,10 +134,6 @@ export default function RouterSettingsPage() {
                 <Settings2 className="size-3.5" />
                 Details
               </TabsTrigger>
-              <TabsTrigger value="network" className="min-h-9 gap-2 px-4">
-                <ShieldBan className="size-3.5" />
-                Network
-              </TabsTrigger>
               <TabsTrigger value="management" className="min-h-9 gap-2 px-4">
                 <Wrench className="size-3.5" />
                 Management
@@ -156,15 +150,6 @@ export default function RouterSettingsPage() {
                 key={`${router.name}-${router.portal_slug}-${router.status ?? ""}`}
                 token={token}
                 router={router}
-                onSaved={() => void load()}
-              />
-            </TabsContent>
-            <TabsContent value="network" className="mt-4">
-              <RouterNetworkPanel
-                key={router.anti_sharing ? "anti-on" : "anti-off"}
-                token={token}
-                router={router}
-                online={Boolean(status?.online)}
                 onSaved={() => void load()}
               />
             </TabsContent>

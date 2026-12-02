@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, XIcon } from "lucide-react";
 import { WizardShell } from "@/components/admin/onboarding/wizard-shell";
 import { InstallStepBody } from "@/components/admin/onboarding/install-step";
-import { FinishStepBody } from "@/components/admin/onboarding/finish-step";
+import { Stage2Wizard } from "@/components/admin/onboarding/stage2-wizard";
 import {
   authFetch,
   fetchBootstrapArtifacts,
@@ -31,11 +31,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 // so a close while it is on screen asks first. Backdrop presses do not close:
 // operators select and copy the command.
 
-type StepId = "install" | "finish";
+type StepId = "install" | "configure";
 
 const STEPS = [
-  { id: "install", label: "Install", hint: "Reissue, re-run, watch stages" },
-  { id: "finish", label: "Finish", hint: "Readiness, services & ports" },
+  { id: "install", label: "Connect", hint: "One command, wire per map, watch stages" },
+  { id: "configure", label: "Configure", hint: "Interfaces, services, preview & apply" },
 ] as const;
 
 export function RouterSetupDialog({
@@ -113,7 +113,7 @@ export function RouterSetupDialog({
       if (!current()) return;
       if (setup.ok) {
         const s = (await setup.json()) as { step_hint?: string };
-        if (s.step_hint === "network" || s.step_hint === "done") setStep("finish");
+        if (s.step_hint === "network" || s.step_hint === "done") setStep("configure");
         else setStep("install");
       }
     } catch {
@@ -255,7 +255,7 @@ export function RouterSetupDialog({
             {router ? router.name : "Router setup"}
           </DialogTitle>
           <DialogDescription className="text-xs">
-            Install the kit, then finish services and ports. Close to leave.
+            Connect the router, then configure interfaces and services. Close to leave.
             Progress stays on the router.
           </DialogDescription>
           <DialogClose
@@ -369,18 +369,21 @@ export function RouterSetupDialog({
                   />
                 </div>
               ) : (
-                <FinishStepBody
-                  router={router}
-                  status={status}
+                <Stage2Wizard
                   token={token}
-                  onRouterUpdated={(r) => setRouter(r)}
+                  routerId={router.id}
+                  onApplied={() => {
+                    void authFetch(`/v1/routers/${router.id}`, token).then(async (res) => {
+                      if (res.ok) setRouter((await res.json()) as Router);
+                    });
+                  }}
                 />
               )}
-              {step === "finish" ? (
+              {step === "configure" ? (
                 <p className="mt-4 text-xs text-muted-foreground">
                   {applied
                     ? "Configuration applied. The router converges fully once the tunnel is online."
-                    : "Finish is gated on the tunnel, or on offline-config being allowed for this router."}
+                    : "Configure is gated on the tunnel, or on offline-config being allowed for this router."}
                 </p>
               ) : null}
             </WizardShell>
@@ -388,7 +391,7 @@ export function RouterSetupDialog({
         </div>
 
         <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border px-5 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
-          {step === "finish" ? (
+          {step === "configure" ? (
             <Button type="button" variant="outline" size="sm" onClick={() => setStep("install")}>
               <ChevronLeft className="size-4" />
               Back
@@ -408,10 +411,10 @@ export function RouterSetupDialog({
               <Button
                 type="button"
                 size="sm"
-                onClick={() => setStep("finish")}
+                onClick={() => setStep("configure")}
                 disabled={!online && !applied}
               >
-                Next: Finish
+                Next: Configure
                 <ChevronRight className="size-4" />
               </Button>
             </span>

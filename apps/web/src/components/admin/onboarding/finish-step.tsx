@@ -4,17 +4,17 @@ import { Check } from "lucide-react";
 import { useRouter as useNavRouter } from "next/navigation";
 import type { Router, RouterStatus } from "@/lib/api";
 import { isHardened, stageLabel, stageViewState } from "@/lib/provisioning";
-import { RouterNetworkPanel } from "@/components/admin/router-settings/network-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
-// B3 Step 3 body, shared by the new-router wizard and the resume route.
+// Final readiness summary after Stage 2 Configuration. Network services are
+// applied by the Configuration wizard, not here.
 
 export function FinishStepBody({
   router,
   status,
-  token,
-  onRouterUpdated,
+  token: _token,
+  onRouterUpdated: _onRouterUpdated,
 }: {
   router: Router;
   status: RouterStatus | null;
@@ -40,7 +40,7 @@ export function FinishStepBody({
             label="Hardened"
             hint="automatic once the tunnel is online"
           />
-          <ReadyItem done={applied} label="Network services applied" hint="apply below" />
+          <ReadyItem done={applied} label="Network services applied" hint="apply in the Configure step" />
         </ul>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
           <Badge variant="outline" className="rounded-none font-mono text-[10px]">
@@ -50,17 +50,6 @@ export function FinishStepBody({
           <span>· FreeRADIUS shortname — copy for RADIUS clients</span>
         </div>
       </div>
-
-      <RouterNetworkPanel
-        token={token}
-        router={router}
-        online={online}
-        onSaved={() => {
-          void authFetchRouter(token, router.id).then((body) => {
-            if (body) onRouterUpdated(body);
-          });
-        }}
-      />
 
       {applied ? (
         <div className="rounded-none border border-emerald-500/40 bg-emerald-500/5 p-4">
@@ -80,15 +69,15 @@ export function FinishStepBody({
             </Button>
           </div>
         </div>
-      ) : null}
+      ) : (
+        <div className="rounded-none border border-border bg-card/30 p-4">
+          <p className="text-xs text-muted-foreground">
+            Go back to the Configure step to preview and apply interfaces, hotspot services, and the captive portal.
+          </p>
+        </div>
+      )}
     </div>
   );
-}
-
-async function authFetchRouter(token: string, id: string): Promise<Router | null> {
-  const { authFetch } = await import("@/lib/api");
-  const res = await authFetch(`/v1/routers/${id}`, token);
-  return res.ok ? ((await res.json()) as Router) : null;
 }
 
 function ReadyItem({
