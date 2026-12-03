@@ -854,6 +854,27 @@ func removeFileByName(api *apiConn, name string) error {
 	return nil
 }
 
+func hotspotFileContents(api *apiConn, id string) (string, error) {
+	if id == "" {
+		return "", fmt.Errorf("hotspot file id is empty")
+	}
+	contents, err := api.talk([]string{"/file/get", "=.id=" + id, "=contents"})
+	if err != nil {
+		return "", err
+	}
+	if trap := replyTrap(contents); trap != "" {
+		return "", fmt.Errorf("read hotspot file contents failed: %s", trap)
+	}
+	body := ""
+	for _, sent := range contents {
+		body += sentenceAttr(sent, "contents")
+	}
+	if body == "" {
+		return "", fmt.Errorf("hotspot file contents are empty")
+	}
+	return body, nil
+}
+
 func ensureHotspotHTML(api *apiConn, op Op) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(op.Params["base_url"]), "/")
 	slug := strings.Trim(strings.TrimSpace(op.Params["slug"]), "/")
@@ -901,15 +922,9 @@ func ensureHotspotHTML(api *apiConn, op Op) (string, error) {
 			return "", fmt.Errorf("download %s produced no file", file)
 		}
 		if file == "login.html" {
-			contents, err := api.talk([]string{"/file/get", "=.id=" + findRowID(rows), "=contents"})
+			body, err := hotspotFileContents(api, findRowID(rows))
 			if err != nil {
 				return "", err
-			}
-			body := ""
-			for _, sent := range contents {
-				if len(sent) > 0 && sent[0] == "!re" {
-					body += sentenceAttr(sent, "contents")
-				}
 			}
 			if !strings.Contains(body, "/p/"+slug) {
 				return "", fmt.Errorf("hotspot login.html does not reference /p/%s", slug)
@@ -977,15 +992,9 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	contents, err := api.talk([]string{"/file/get", "=.id=" + findRowID(files), "=contents"})
+	body, err := hotspotFileContents(api, findRowID(files))
 	if err != nil {
 		return "", err
-	}
-	body := ""
-	for _, sent := range contents {
-		if len(sent) > 0 && sent[0] == "!re" {
-			body += sentenceAttr(sent, "contents")
-		}
 	}
 	if !strings.Contains(body, "/p/"+slug) {
 		return "", fmt.Errorf("hotspot login.html does not reference /p/%s", slug)
