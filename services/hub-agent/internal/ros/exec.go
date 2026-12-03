@@ -1007,13 +1007,11 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 	}
 	accept, port := "", ""
 	for _, sent := range incoming {
-		if len(sent) > 0 && sent[0] == "!re" {
-			accept = sentenceAttr(sent, "accept")
-			port = sentenceAttr(sent, "port")
-		}
+		accept = sentenceAttr(sent, "accept")
+		port = sentenceAttr(sent, "port")
 	}
 	if accept != "yes" || port != "3799" {
-		return "", fmt.Errorf("RADIUS incoming is not enabled on UDP 3799")
+		return "", fmt.Errorf("RADIUS incoming is not enabled on UDP 3799 (accept=%q port=%q)", accept, port)
 	}
 	rules, err := api.talk([]string{"/ip/firewall/filter/print", "=.proplist=.id,chain,comment,dynamic"})
 	if err != nil {
