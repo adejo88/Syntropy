@@ -43,6 +43,7 @@ const (
 	OpActionRepairEdgePolicy   = "repair_edge_policy"
 	OpActionEnsureHotspotHTML  = "ensure_hotspot_html"
 	OpActionVerifyHotspotReady = "verify_hotspot_ready"
+	OpActionInspectHotspot     = "inspect_hotspot"
 )
 
 func rmWhere(menu string, match map[string]string) ConfigOp {

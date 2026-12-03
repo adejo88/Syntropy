@@ -50,6 +50,8 @@ const (
 	OpEnsureHotspotHTML = "ensure_hotspot_html"
 	// OpVerifyHotspotReady is read-only configuration evidence before ready.
 	OpVerifyHotspotReady = "verify_hotspot_ready"
+	// OpInspectHotspot is read-only operational evidence for support.
+	OpInspectHotspot = "inspect_hotspot"
 )
 
 // Exec limits (plan §Wire): max 200 ops / 256 KiB body / 8s per-op timeout.
@@ -218,6 +220,12 @@ func ValidateOps(ops []Op) error {
 		if op.Action == OpVerifyHotspotReady {
 			if op.Menu != "/ip/hotspot" || len(op.Match) != 0 || len(op.Params) != 2 || op.Params["slug"] == "" || op.Params["dns_name"] == "" {
 				return fmt.Errorf("op %d: verify_hotspot_ready requires slug and dns_name", i)
+			}
+			continue
+		}
+		if op.Action == OpInspectHotspot {
+			if op.Menu != "/ip/hotspot" || len(op.Match) != 0 || len(op.Params) != 0 {
+				return fmt.Errorf("op %d: inspect_hotspot takes no match/params", i)
 			}
 			continue
 		}
@@ -1044,6 +1052,43 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 	return "hotspot configuration verified for /p/" + slug + incomingNote, nil
 }
 
+func inspectHotspotNetwork(api *apiConn) (string, error) {
+	parts := []string{
+		"bridge=" + observeRows(api, []string{"/interface/bridge/print", "?name=bridge-syntropy-hs"}, []string{"name", "disabled", "vlan-filtering"}, 1),
+		"ports=" + observeRows(api, []string{"/interface/bridge/port/print", "?comment=syntropy-hs-port"}, []string{"interface", "bridge", "disabled"}, 12),
+		"wifi=" + observeRows(api, []string{"/interface/wifi/print", "?name=wifi1"}, []string{"name", "ssid", "disabled", "running", "mode", "configuration"}, 2),
+		"hotspot=" + observeRows(api, []string{"/ip/hotspot/print", "?name=hs-syntropy"}, []string{"name", "interface", "disabled", "profile", "addresses-per-mac"}, 1),
+		"profile=" + observeRows(api, []string{"/ip/hotspot/profile/print", "?name=syntropy-profile"}, []string{"use-radius", "html-directory", "dns-name", "hotspot-address"}, 1),
+		"gateway=" + observeRows(api, []string{"/ip/address/print", "?comment=syntropy-hs-gw"}, []string{"address", "interface"}, 1),
+		"dhcp=" + observeRows(api, []string{"/ip/dhcp-server/print", "?name=syntropy-hs"}, []string{"interface", "address-pool", "disabled"}, 1),
+		"pool=" + observeRows(api, []string{"/ip/pool/print", "?name=syntropy-hs-pool"}, []string{"ranges"}, 1),
+		"dns=" + observeRows(api, []string{"/ip/dns/static/print", "?name=login.hotspot"}, []string{"name", "address"}, 1),
+		"nat=" + observeRows(api, []string{"/ip/firewall/nat/print", "?comment=syntropy-nat"}, []string{"action", "out-interface"}, 1),
+	}
+	hosts, err := api.talk([]string{"/ip/hotspot/hosts/print"})
+	if err != nil {
+		return "", err
+	}
+	active, err := api.talk([]string{"/ip/hotspot/active/print"})
+	if err != nil {
+		return "", err
+	}
+	authorized, bypassed := 0, 0
+	for _, sent := range hosts {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		if sentenceAttr(sent, "authorized") == "yes" {
+			authorized++
+		}
+		if sentenceAttr(sent, "bypassed") == "yes" {
+			bypassed++
+		}
+	}
+	parts = append(parts, fmt.Sprintf("hosts=%d authorized=%d bypassed=%d active=%d", len(allRowIDs(hosts)), authorized, bypassed, len(allRowIDs(active))))
+	return strings.Join(parts, "; "), nil
+}
+
 func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 	switch op.Action {
 	case OpDisconnectSession:
@@ -1090,6 +1135,12 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 		return true, "", note
 	case OpVerifyHotspotReady:
 		note, err := verifyHotspotReady(api, op)
+		if err != nil {
+			return false, err.Error(), ""
+		}
+		return true, "", note
+	case OpInspectHotspot:
+		note, err := inspectHotspotNetwork(api)
 		if err != nil {
 			return false, err.Error(), ""
 		}

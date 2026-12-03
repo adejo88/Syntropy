@@ -26,6 +26,7 @@ type RouterHealth struct {
 type routerHealthPatch struct {
 	tunnel, api, radius, portal, config *bool
 	verified, degraded                  bool
+	inspection                          *string
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -48,9 +49,10 @@ func (s *Service) patchRouterHealth(ctx context.Context, orgID, routerID uuid.UU
 			config_ready = COALESCE($7, config_ready),
 			verified_ready_at = CASE WHEN $8 THEN NOW() ELSE verified_ready_at END,
 			degraded_at = CASE WHEN $9 THEN NOW() ELSE degraded_at END,
+			inspection = COALESCE($10, inspection),
 			updated_at = NOW()
 		WHERE router_id = $1 AND org_id = $2
-	`, routerID, orgID, p.tunnel, p.api, p.radius, p.portal, p.config, p.verified, p.degraded)
+	`, routerID, orgID, p.tunnel, p.api, p.radius, p.portal, p.config, p.verified, p.degraded, p.inspection)
 	return err
 }
 
@@ -69,6 +71,38 @@ func (s *Service) getRouterHealth(ctx context.Context, orgID, routerID uuid.UUID
 		return nil, err
 	}
 	return &h, nil
+}
+
+// InspectStage2Network captures read-only hotspot evidence for support.
+func (s *Service) InspectStage2Network(ctx context.Context, orgID, routerID uuid.UUID) error {
+	r, err := s.GetRouter(ctx, orgID, routerID)
+	if err != nil {
+		return err
+	}
+	st, err := s.GetRouterStatus(ctx, orgID, routerID)
+	if err != nil {
+		return err
+	}
+	if !st.Online || r.WGAllowedIP == nil || !s.hub.Enabled() {
+		return fmt.Errorf("hotspot inspection requires an online management tunnel")
+	}
+	user, pass, err := s.EnsureROSAPICredentials(ctx, routerID)
+	if err != nil || pass == "" {
+		return fmt.Errorf("hotspot inspection credentials unavailable")
+	}
+	results, err := s.hub.ApplyOps(ctx, strings.Split(*r.WGAllowedIP, "/")[0], user, pass, []ConfigOp{{
+		Menu: "/ip/hotspot", Action: OpActionInspectHotspot,
+	}})
+	if err != nil {
+		return err
+	}
+	if len(results) != 1 || !results[0].OK {
+		if len(results) == 1 {
+			return fmt.Errorf("%s", results[0].Error)
+		}
+		return fmt.Errorf("hotspot inspection returned no result")
+	}
+	return s.patchRouterHealth(ctx, orgID, routerID, routerHealthPatch{inspection: &results[0].Note})
 }
 
 // CompleteGuestVerification records an operator-attested real guest test. It
