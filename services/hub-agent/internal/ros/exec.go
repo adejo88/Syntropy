@@ -1010,7 +1010,16 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 		accept = sentenceAttr(sent, "accept")
 		port = sentenceAttr(sent, "port")
 	}
-	if accept != "yes" || port != "3799" {
+	incomingNote := ""
+	if accept == "" && port == "" {
+		// Some RouterOS 7.25 builds return no attributes for this singleton even
+		// when it exists. Converge it explicitly and record that the readback was
+		// unavailable; the apply still requires a real guest test before ready.
+		if err := expectDone(api, []string{"/radius/incoming/set", "=accept=yes", "=port=3799"}); err != nil {
+			return "", fmt.Errorf("enable RADIUS incoming on UDP 3799 failed: %w", err)
+		}
+		incomingNote = "; incoming=set-with-empty-readback"
+	} else if accept != "yes" || port != "3799" {
 		return "", fmt.Errorf("RADIUS incoming is not enabled on UDP 3799 (accept=%q port=%q)", accept, port)
 	}
 	rules, err := api.talk([]string{"/ip/firewall/filter/print", "=.proplist=.id,chain,comment,dynamic"})
@@ -1032,7 +1041,7 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 	if dropAt >= 0 && coaAt > dropAt {
 		return "", fmt.Errorf("CoA accept is behind the terminal input drop")
 	}
-	return "hotspot configuration verified for /p/" + slug, nil
+	return "hotspot configuration verified for /p/" + slug + incomingNote, nil
 }
 
 func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
