@@ -284,14 +284,16 @@ func TestConnectAndConfigurationSimulation(t *testing.T) {
 	}
 	hub.truncateTo = 0
 
-	// 9. Old Connect group without "sensitive": RADIUS secret write fails.
+	// 9. Old Connect group without sensitive or policy: preflight stops the
+	// apply. The named admin is not on the router, so the group cannot be
+	// repaired and no RADIUS write is attempted.
 	exec(`UPDATE routers SET stage2_cursor = 0 WHERE id = $1`, routerID)
 	rt.groupPolicy = "read,write,api,test,reboot,!local,!telnet,!ssh,!ftp,!password,!web"
 	if err := s.ApplyStage2(ctx, orgID, routerID); err == nil {
-		t.Fatal("missing sensitive policy must fail at radius")
+		t.Fatal("incomplete edge policy must fail preflight")
 	}
-	if _, detail := status(); !strings.Contains(detail, "radius") {
-		t.Fatalf("want radius failure, got %q", detail)
+	if _, detail := status(); !strings.Contains(detail, "preflight") || !strings.Contains(detail, "edge policy") {
+		t.Fatalf("want preflight policy failure, got %q", detail)
 	}
 	t.Logf("simulation: %d exec batches, %d router rows after apply", len(hub.execs), firstCount)
 }

@@ -40,6 +40,7 @@ func TestStage2TransientErrorClassification(t *testing.T) {
 		{"router rebooted during apply", "rebooted", true},
 		{"not enough permissions (9)", "permission", false},
 		{"portal slug is required", "invalid_spec", false},
+		{"ros login failed: invalid user name or password (6)", "credentials", false},
 	} {
 		if got := stage2ErrorClass(tc.msg); got != tc.class {
 			t.Errorf("%q: class=%q want %q", tc.msg, got, tc.class)

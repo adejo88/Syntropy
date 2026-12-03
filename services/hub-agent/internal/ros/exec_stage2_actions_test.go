@@ -31,3 +31,14 @@ func TestFullEdgePolicySatisfied(t *testing.T) {
 		t.Fatal("canonical policy must be complete")
 	}
 }
+
+// The API accepts a probe only when the note contains this exact fragment.
+// policyFlags used to omit test and reboot, so a healthy syntropy-edge group
+// could never satisfy preflight.
+func TestPolicyFlagsMatchThePreflightNote(t *testing.T) {
+	got := policyFlags(edgeGroupPolicy)
+	const want = "read|write|api|test|reboot|password|sensitive|policy"
+	if got != want {
+		t.Fatalf("policyFlags(%q)=%q, want %q", edgeGroupPolicy, got, want)
+	}
+}

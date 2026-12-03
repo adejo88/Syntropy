@@ -8,9 +8,30 @@ import (
 	"github.com/google/uuid"
 )
 
-// ensureStage2EdgePolicy repairs the edge policy through the existing named
-// management account when necessary. The edge account is used for a read-only
-// verification afterwards; it is never used to elevate itself.
+// stage2CanonicalEdgePolicyNote is the fragment probe_capabilities emits for a
+// group that already has every bit Configuration needs. It must stay aligned
+// with hub-agent policyFlags (read|write|api|test|reboot|password|sensitive|policy).
+const stage2CanonicalEdgePolicyNote = "group=read|write|api|test|reboot|password|sensitive|policy"
+
+func edgePolicyProven(note string) bool {
+	return strings.Contains(note, stage2CanonicalEdgePolicyNote)
+}
+
+func clipStage2Note(note string) string {
+	note = strings.Join(strings.Fields(note), " ")
+	if note == "" {
+		return "no probe evidence"
+	}
+	if len(note) > 160 {
+		return note[:160]
+	}
+	return note
+}
+
+// ensureStage2EdgePolicy accepts a syntropy-edge login whose group is already
+// canonical. Connect creates that user and does not create the named full
+// admin, so a missing admin is not a failure when the probe already proves
+// the policy. The named admin is used only to repair an incomplete group.
 func (s *Service) ensureStage2EdgePolicy(ctx context.Context, orgID, routerID uuid.UUID) (retErr error) {
 	defer func() {
 		_, _ = s.pool.Exec(ctx, `
@@ -31,46 +52,79 @@ func (s *Service) ensureStage2EdgePolicy(ctx context.Context, orgID, routerID uu
 	}
 	peer := strings.Split(*r.WGAllowedIP, "/")[0]
 
-	var repairErr error
-	adminUser, adminPass, adminErr := s.existingRouterAdmin(ctx, orgID, routerID)
-	if adminErr == nil && adminUser != "" && adminPass != "" {
-		results, err := s.hub.ApplyOps(ctx, peer, adminUser, adminPass, []ConfigOp{{
-			Menu: "/user/group", Action: OpActionRepairEdgePolicy,
-		}})
-		if err == nil && len(results) == 1 && results[0].OK {
-			return nil
-		}
-		if err != nil {
-			repairErr = err
-		} else if len(results) == 0 {
-			repairErr = fmt.Errorf("privileged policy repair returned no result")
-		} else {
-			repairErr = fmt.Errorf("%s", results[0].Error)
-		}
-	} else {
-		repairErr = adminErr
+	ok, note, probeErr := s.probeStage2EdgePolicy(ctx, routerID, peer)
+	if probeErr == nil && ok {
+		return nil
 	}
 
+	repairErr := s.repairStage2EdgePolicy(ctx, orgID, routerID, peer)
+	if repairErr == nil {
+		ok, note, probeErr = s.probeStage2EdgePolicy(ctx, routerID, peer)
+		if probeErr == nil && ok {
+			return nil
+		}
+	}
+	shown := clipStage2Note(note)
+	switch {
+	case probeErr != nil && repairErr != nil:
+		return fmt.Errorf("edge policy is incomplete (%s) and privileged repair failed: %v; probe: %w", shown, repairErr, probeErr)
+	case repairErr != nil:
+		return fmt.Errorf("edge policy is incomplete (%s) and privileged repair failed: %w", shown, repairErr)
+	case probeErr != nil:
+		return fmt.Errorf("edge capability probe failed: %w", probeErr)
+	default:
+		return fmt.Errorf("edge policy is incomplete (%s)", shown)
+	}
+}
+
+func (s *Service) probeStage2EdgePolicy(ctx context.Context, routerID uuid.UUID, peer string) (bool, string, error) {
 	edgeUser, edgePass, err := s.EnsureROSAPICredentials(ctx, routerID)
 	if err != nil || edgePass == "" {
-		if repairErr != nil {
-			return fmt.Errorf("edge credentials unavailable; privileged repair failed: %w", repairErr)
-		}
-		return fmt.Errorf("edge credentials unavailable")
+		return false, "", fmt.Errorf("edge credentials unavailable")
 	}
 	results, err := s.hub.ApplyOps(ctx, peer, edgeUser, edgePass, []ConfigOp{{
 		Menu: "/system/resource", Action: OpActionProbeCapabilities,
 	}})
 	if err != nil {
-		return fmt.Errorf("edge capability probe failed: %w", err)
+		return false, "", fmt.Errorf("edge capability probe failed: %w", err)
 	}
-	if len(results) == 1 && results[0].OK && strings.Contains(results[0].Note, "group=read|write|api|test|reboot|password|sensitive|policy") {
+	if len(results) != 1 {
+		return false, "", nil
+	}
+	if !results[0].OK {
+		msg := results[0].Error
+		if msg == "" {
+			msg = "probe failed"
+		}
+		return false, msg, nil
+	}
+	return edgePolicyProven(results[0].Note), results[0].Note, nil
+}
+
+func (s *Service) repairStage2EdgePolicy(ctx context.Context, orgID, routerID uuid.UUID, peer string) error {
+	adminUser, adminPass, adminErr := s.existingRouterAdmin(ctx, orgID, routerID)
+	if adminErr != nil || adminUser == "" || adminPass == "" {
+		if adminErr != nil {
+			return adminErr
+		}
+		return fmt.Errorf("named admin credential unavailable")
+	}
+	results, err := s.hub.ApplyOps(ctx, peer, adminUser, adminPass, []ConfigOp{{
+		Menu: "/user/group", Action: OpActionRepairEdgePolicy,
+	}})
+	if err != nil {
+		return err
+	}
+	if len(results) == 1 && results[0].OK {
 		return nil
 	}
-	if repairErr != nil {
-		return fmt.Errorf("edge policy is incomplete and privileged repair failed: %w", repairErr)
+	if len(results) == 0 {
+		return fmt.Errorf("privileged policy repair returned no result")
 	}
-	return fmt.Errorf("edge policy verification returned no evidence")
+	if results[0].Error == "" {
+		return fmt.Errorf("privileged policy repair failed")
+	}
+	return fmt.Errorf("%s", results[0].Error)
 }
 
 func (s *Service) verifyStage2HotspotReady(ctx context.Context, orgID, routerID uuid.UUID, spec Stage2Spec) error {

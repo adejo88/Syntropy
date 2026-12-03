@@ -269,6 +269,8 @@ func IsTransientStage2Error(msg string) bool {
 func stage2ErrorClass(msg string) string {
 	m := strings.ToLower(msg)
 	switch {
+	case strings.Contains(m, "invalid user") || strings.Contains(m, "login failed"):
+		return "credentials"
 	case strings.Contains(m, "permission") || strings.Contains(m, "not enough permissions"):
 		return "permission"
 	case strings.Contains(m, "invalid") || strings.Contains(m, "validation") || strings.Contains(m, "required"):

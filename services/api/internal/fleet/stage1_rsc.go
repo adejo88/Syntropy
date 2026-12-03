@@ -125,8 +125,10 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString(":do { /export compact file=syntropy-before-connect } on-error={}\n\n")
 
 	// In-boot undo timer: :execute + :delay, not start-time=startup+interval (H3).
-	// Confirmation sets $synStage1OK true so this job becomes a no-op. A missed
-	// confirm removes only the comment-keyed tunnel objects this script adds:
+	// Confirmation sets $synStage1OK and writes syntropy-connect-ok.txt. The
+	// watchdog honours either signal. The file is the one that survives
+	// :execute, which does not share the importer's globals on RouterOS 7.
+	// A missed confirm removes only the comment-keyed tunnel objects this script adds:
 	// "/system backup load" needs an interactive reboot prompt and fails when
 	// run from a script, so it is never used. A newer paste bumps
 	// $synConnectRun and an older timer stands down instead of tearing down the
@@ -140,6 +142,7 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString(":global synApiWasDisabled\n")
 	b.WriteString(":set synApiWasDisabled false\n")
 	b.WriteString(":do { :set synApiWasDisabled [/ip service get api disabled] } on-error={}\n")
+	b.WriteString(":do { /file remove [find where name=\"syntropy-connect-ok.txt\"] } on-error={}\n")
 	fmt.Fprintf(&b, ":do { :execute script={\n")
 	b.WriteString("  :global synStage1OK\n")
 	b.WriteString("  :global synConnectRun\n")
@@ -147,7 +150,7 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString("  :local synMyRun $synConnectRun\n")
 	fmt.Fprintf(&b, "  :delay %ds\n", watch)
 	b.WriteString("  :if ($synMyRun != $synConnectRun) do={ :log info \"SYNTROPY: a newer connect run owns the tunnel - this undo timer stands down\" } else={\n")
-	b.WriteString("  :if ([:typeof $synStage1OK] != \"boolean\" || $synStage1OK != true) do={\n")
+	b.WriteString("  :if ([:len [/file find where name=\"syntropy-connect-ok.txt\"]] = 0 && ([:typeof $synStage1OK] != \"boolean\" || $synStage1OK != true)) do={\n")
 	b.WriteString("    :log error \"SYNTROPY: connect confirm missed - undoing connect changes\"\n")
 	b.WriteString("    :do { /interface wireguard peers remove [find interface=wg-syntropy comment=syntropy-hub] } on-error={}\n")
 	b.WriteString("    :do { /ip address remove [find interface=wg-syntropy comment=syntropy-mgmt] } on-error={}\n")
@@ -291,21 +294,35 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString(":global synConfirmI; :set synConfirmI 0\n")
 	fmt.Fprintf(&b, ":while ($synConfirmI < %d) do={\n", stage1ConfirmTries)
 	b.WriteString("  :global synStage1OK\n")
+	b.WriteString("  :global synConfirmI\n")
 	b.WriteString("  :do { /file remove [find where name=\"syntropy-confirm.txt\"] } on-error={}\n")
-	fmt.Fprintf(&b, "  :do { /tool fetch url=\"%s\" mode=%s%s dst-path=\"syntropy-confirm.txt\" duration=%s } on-error={}\n", confirmURL, confirmMode, confirmCheck, stage1ConfirmFetchDuration)
+	fmt.Fprintf(&b, "  :do { /tool fetch url=\"%s\" mode=%s%s dst-path=\"syntropy-confirm.txt\" duration=%s } on-error={ :log warning \"SYNTROPY: confirm fetch failed\" }\n", confirmURL, confirmMode, confirmCheck, stage1ConfirmFetchDuration)
 	b.WriteString("  :if ([:len [/file find where name=\"syntropy-confirm.txt\"]] > 0) do={\n")
-	b.WriteString("    :global synConfirmBody; :set synConfirmBody [/file get syntropy-confirm.txt contents]\n")
+	b.WriteString("    :global synConfirmBody\n")
+	b.WriteString("    :set synConfirmBody [/file get syntropy-confirm.txt contents]\n")
 	b.WriteString("    :do { /file remove [find where name=\"syntropy-confirm.txt\"] } on-error={}\n")
-	b.WriteString("    :if ([:typeof [:find $synConfirmBody \"status=ok\"]] != \"nil\") do={\n")
+	// The body is "status=ok\n". Match the prefix with :pick. :find's start
+	// argument is documented as start+1, and a hit at index 0 is easy to miss.
+	b.WriteString("    :if ([:pick $synConfirmBody 0 9] = \"status=ok\") do={\n")
+	b.WriteString("      :global synStage1OK\n")
 	b.WriteString("      :set synStage1OK true\n")
+	b.WriteString("      :global synConfirmI\n")
 	fmt.Fprintf(&b, "      :set synConfirmI %d\n", stage1ConfirmTries)
+	b.WriteString("      :do { /file remove [find where name=\"syntropy-connect-ok.txt\"] } on-error={}\n")
+	b.WriteString("      :do { /file add type=file name=syntropy-connect-ok.txt contents=\"ok\\n\" } on-error={}\n")
 	b.WriteString("      :put \"SYNTROPY: hub confirmed the tunnel — undo cancelled\"\n")
 	b.WriteString("      $synStage1Result \"connected\"\n")
 	b.WriteString("      :log info \"SYNTROPY: connect confirmed — undo cancelled\"\n")
-	b.WriteString("    }\n")
+	b.WriteString("    } else={ :log info (\"SYNTROPY: confirm not ready - \" . [:pick $synConfirmBody 0 40]) }\n")
 	b.WriteString("  }\n")
 	// Up to stage1ConfirmFastTries polls 2s apart, then the slow tail at 15s.
-	fmt.Fprintf(&b, "  :if ($synStage1OK != true) do={ :if ($synConfirmI < %d) do={ :delay %s } else={ :delay %s }; :set synConfirmI ($synConfirmI + 1) }\n", stage1ConfirmFastTries, stage1ConfirmFastDelay, stage1ConfirmDelay)
+	// Redeclare the counter inside the branch: a :set of a name that this
+	// nested block does not see aborts the import after the first poll.
+	fmt.Fprintf(&b, "  :if ($synStage1OK != true) do={\n")
+	b.WriteString("    :global synConfirmI\n")
+	fmt.Fprintf(&b, "    :if ($synConfirmI < %d) do={ :delay %s } else={ :delay %s }\n", stage1ConfirmFastTries, stage1ConfirmFastDelay, stage1ConfirmDelay)
+	b.WriteString("    :set synConfirmI ($synConfirmI + 1)\n")
+	b.WriteString("  }\n")
 	b.WriteString("}\n")
 	b.WriteString(":if ($synStage1OK != true) do={ :log warning \"SYNTROPY: confirm not received before poll ended — the undo timer will remove the tunnel objects\"; $synStage1Result \"confirm_pending\" }\n\n")
 

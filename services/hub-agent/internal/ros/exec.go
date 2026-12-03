@@ -628,7 +628,9 @@ func ensureEdgeSecretPolicy(api *apiConn) (string, error) {
 
 func policyFlags(list string) string {
 	var have []string
-	for _, name := range []string{"read", "write", "api", "password", "sensitive", "policy"} {
+	// Order is the preflight contract: the API looks for
+	// group=read|write|api|test|reboot|password|sensitive|policy.
+	for _, name := range []string{"read", "write", "api", "test", "reboot", "password", "sensitive", "policy"} {
 		if policyGrants(list, name) {
 			have = append(have, name)
 		}

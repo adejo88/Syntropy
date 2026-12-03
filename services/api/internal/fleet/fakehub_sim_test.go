@@ -200,7 +200,8 @@ func (h *fakeHub) handleExec(w http.ResponseWriter, r *http.Request) {
 
 func (h *fakeHub) validate(op ConfigOp) error {
 	switch op.Action {
-	case OpActionDisableFactoryAdmin, OpActionDisconnectSession, OpActionEnsureCoASource:
+	case OpActionDisableFactoryAdmin, OpActionDisconnectSession, OpActionEnsureCoASource,
+		OpActionProbeCapabilities, OpActionRepairEdgePolicy, OpActionEnsureHotspotHTML, OpActionVerifyHotspotReady:
 		return nil
 	}
 	if op.Menu == "/radius" {
@@ -246,6 +247,16 @@ func (h *fakeHub) exec(rt *fakeRouter, op ConfigOp) (bool, string) {
 		return false, "failure: simulated RouterOS trap on " + op.Menu
 	}
 	switch op.Action {
+	case OpActionProbeCapabilities:
+		return true, "group=" + fakePolicyFlags(rt.groupPolicy) + "; api_disabled=false"
+	case OpActionEnsureHotspotHTML, OpActionVerifyHotspotReady:
+		return true, "verified"
+	case OpActionRepairEdgePolicy:
+		if !strings.Contains(","+rt.groupPolicy+",", ",policy,") {
+			return false, "not enough permissions (9)"
+		}
+		rt.groupPolicy = "read,write,api,test,reboot,password,sensitive,policy,!local,!telnet,!ssh,!ftp,!web"
+		return true, "group=" + fakePolicyFlags(rt.groupPolicy) + " repaired"
 	case OpActionDisableFactoryAdmin, OpActionDisconnectSession:
 		return true, ""
 	case OpActionEnsureCoASource:
@@ -314,6 +325,20 @@ func (h *fakeHub) exec(rt *fakeRouter, op ConfigOp) (bool, string) {
 }
 
 // filter returns the rows of menu that do NOT match (drop=true) or do match.
+// fakePolicyFlags matches hub-agent policyFlags, including test and reboot.
+func fakePolicyFlags(list string) string {
+	var have []string
+	for _, name := range []string{"read", "write", "api", "test", "reboot", "password", "sensitive", "policy"} {
+		if strings.Contains(","+list+",", ","+name+",") {
+			have = append(have, name)
+		}
+	}
+	if len(have) == 0 {
+		return "none"
+	}
+	return strings.Join(have, "|")
+}
+
 func (h *fakeHub) filter(rt *fakeRouter, menu string, match map[string]string, drop bool) []fakeRow {
 	var keep []fakeRow
 	for _, row := range rt.rows[menu] {

@@ -63,7 +63,11 @@ func TestRenderStage1RSCContract(t *testing.T) {
 		`:error "SYNTROPY: hub peer add failed"`,
 		`:error "SYNTROPY: tunnel address add failed"`,
 		`:error "SYNTROPY: enrollment response incomplete"`,
-		`[:typeof [:find $synConfirmBody "status=ok"]] != "nil"`,
+		`[:pick $synConfirmBody 0 9] = "status=ok"`,
+		":global synStage1OK\n      :set synStage1OK true",
+		"/file add type=file name=syntropy-connect-ok.txt contents=\"ok\\n\"",
+		"[:len [/file find where name=\"syntropy-connect-ok.txt\"]] = 0",
+		"/file remove [find where name=\"syntropy-connect-ok.txt\"]",
 		":if ([:len [/ip dns get servers]] = 0 && [:len [/ip dns get dynamic-servers]] = 0) do={ /ip dns set servers=",
 		"/ip service set api disabled=no",
 		"/ip service set api address=$" + seedVarSubnet,
@@ -117,6 +121,7 @@ func TestRenderStage1RSCContract(t *testing.T) {
 		"api disabled=no address=",
 		"may still restore the backup",
 		`[:find $synConfirmBody "status=ok"] >= 0`,
+		`[:typeof [:find $synConfirmBody "status=ok"]] != "nil"`,
 	} {
 		if strings.Contains(rsc, forbid) {
 			t.Errorf("stage-1 script must not contain %q", forbid)
