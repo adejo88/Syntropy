@@ -989,6 +989,15 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 			return "", err
 		}
 	}
+	servers, err := api.talk([]string{"/ip/hotspot/print", "?name=hs-syntropy", "=.proplist=disabled"})
+	if err != nil {
+		return "", err
+	}
+	for _, sent := range servers {
+		if len(sent) > 0 && sent[0] == "!re" && sentenceAttr(sent, "disabled") == "yes" {
+			return "", fmt.Errorf("hotspot server hs-syntropy is disabled")
+		}
+	}
 	profiles, err := api.talk([]string{"/ip/hotspot/profile/print", "?name=syntropy-profile"})
 	if err != nil {
 		return "", err

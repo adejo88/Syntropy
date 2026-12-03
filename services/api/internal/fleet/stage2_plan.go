@@ -376,7 +376,8 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug string
 		addOp("/ip/hotspot/profile", profile),
 		// idle-timeout only reaps hosts that never logged in; keepalive none
 		// keeps a locked phone (no ping replies) from being logged out.
-		addOp("/ip/hotspot", map[string]string{"name": "hs-syntropy", "interface": iface, "address-pool": "syntropy-hs-pool", "profile": "syntropy-profile", "idle-timeout": "5m", "keepalive-timeout": "none"}),
+		addOp("/ip/hotspot", map[string]string{"name": "hs-syntropy", "interface": iface, "address-pool": "syntropy-hs-pool", "profile": "syntropy-profile", "idle-timeout": "5m", "keepalive-timeout": "none", "disabled": "no"}),
+		setOp("/ip/hotspot", map[string]string{"name": "hs-syntropy"}, map[string]string{"disabled": "no"}),
 	}
 	hsOps = append(hsOps, deviceTierProfileOps()...)
 	if macAuth != "" {
