@@ -47,6 +47,7 @@ type Stage2WizardView struct {
 	CanApply            bool              `json:"can_apply"`
 	CanApplyDryRun      bool              `json:"can_apply_dry_run"`
 	LastApply           *Stage2ApplyInfo  `json:"last_apply,omitempty"`
+	Health              *RouterHealth     `json:"health,omitempty"`
 	Day2                bool              `json:"day2"`
 	Sites               []SiteBrief       `json:"sites,omitempty"`
 	SiteName            string            `json:"site_name,omitempty"`
@@ -318,6 +319,10 @@ func (s *Service) GetStage2Wizard(ctx context.Context, orgID, routerID uuid.UUID
 		}
 	}
 	view.LastApply, _ = s.latestStage2Apply(ctx, orgID, routerID)
+	view.Health, _ = s.getRouterHealth(ctx, orgID, routerID)
+	if view.LastApply != nil && view.LastApply.Status == "configured_unverified" {
+		view.CanApply = false
+	}
 	return view, nil
 }
 

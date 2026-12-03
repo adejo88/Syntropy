@@ -18,6 +18,18 @@ func TestStage2SpecHashRedactsSecretsAndIsDeterministic(t *testing.T) {
 	}
 }
 
+func TestStage2FailurePolicy(t *testing.T) {
+	if got := stage2FailurePolicy("hotspot", "dial tcp: i/o timeout"); got != "retry" {
+		t.Fatalf("transient failure policy=%q", got)
+	}
+	if got := stage2FailurePolicy("wan", "permission denied"); got != "manual" {
+		t.Fatalf("WAN failure policy=%q", got)
+	}
+	if got := stage2FailurePolicy("verification", "portal verification failed"); got != "hold" {
+		t.Fatalf("verification failure policy=%q", got)
+	}
+}
+
 func TestStage2TransientErrorClassification(t *testing.T) {
 	for _, tc := range []struct {
 		msg       string

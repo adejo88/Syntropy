@@ -642,6 +642,7 @@ func main() {
 			r.Put("/routers/{routerId}/configuration", fleetH.PutStage2Spec)
 			r.Post("/routers/{routerId}/configuration/preview", fleetH.PreviewStage2)
 			r.Post("/routers/{routerId}/configuration/apply", fleetH.ApplyStage2Handler)
+			r.Post("/routers/{routerId}/configuration/guest-verification", fleetH.VerifyStage2Guest)
 
 			r.Get("/packages", pkgH.List)
 			r.Post("/packages", pkgH.Create)

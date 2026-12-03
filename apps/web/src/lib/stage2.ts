@@ -53,6 +53,19 @@ export async function previewStage2Spec(
   return (await res.json()) as Stage2Preview;
 }
 
+export async function verifyStage2Guest(
+  token: string,
+  routerId: string,
+  method: "android" | "ios" | "manual",
+): Promise<void> {
+  const res = await authFetch(`/v1/routers/${routerId}/configuration/guest-verification`, token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ method }),
+  });
+  if (!res.ok) throw new Error(await readError(res));
+}
+
 export async function applyStage2Spec(
   token: string,
   routerId: string,

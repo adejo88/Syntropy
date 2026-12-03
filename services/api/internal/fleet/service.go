@@ -590,6 +590,11 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 			return updated, e
 		}
 		updated += int(tag.RowsAffected())
+		var orgID, routerID uuid.UUID
+		if err := s.pool.QueryRow(ctx, `SELECT id, org_id FROM routers WHERE wg_public_key = $1`, p.PublicKey).Scan(&routerID, &orgID); err == nil {
+			online := status == "online"
+			_ = s.patchRouterHealth(ctx, orgID, routerID, routerHealthPatch{tunnel: boolPtr(online), degraded: !online})
+		}
 	}
 	// Online with no handshake for 3+ minutes → offline (keeps UI honest).
 	_, _ = s.pool.Exec(ctx, `
@@ -597,6 +602,8 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 		WHERE status = 'online'
 		  AND (last_handshake_at IS NULL OR last_handshake_at < NOW() - INTERVAL '3 minutes')
 	`)
+	s.degradeOfflineRouterHealth(ctx)
+	s.retainStage2Journal(ctx)
 	s.ensureCoASource(ctx)
 	s.queueStagedConnected(ctx)
 	s.reconcileEdgePolicies(ctx)

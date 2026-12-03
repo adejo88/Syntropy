@@ -119,6 +119,37 @@ func (h *Handler) ApplyStage2Handler(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
+// VerifyStage2Guest records an operator-attested portal test on a real guest.
+func (h *Handler) VerifyStage2Guest(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	var body struct {
+		Method string `json:"method"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := httpx.DecodeJSON(r, &body); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid json")
+			return
+		}
+	}
+	if body.Method == "" {
+		body.Method = "manual"
+	}
+	if err := h.svc.CompleteGuestVerification(r.Context(), c.OrgID, id, c.UserID, c.Role, body.Method); err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"verified": true, "method": body.Method})
+}
+
 func decodeOptionalSpec(r *http.Request) (*Stage2Spec, error) {
 	if r.Body == nil || r.ContentLength == 0 {
 		return nil, nil

@@ -101,6 +101,17 @@ export type Stage2ApplyInfo = {
   finished_at?: string | null;
 };
 
+export type RouterHealth = {
+  tunnel_online: boolean;
+  api_ready: boolean;
+  radius_ready: boolean;
+  portal_ready: boolean;
+  config_ready: boolean;
+  verified_ready_at?: string | null;
+  degraded_at?: string | null;
+  updated_at: string;
+};
+
 export type Stage2WizardView = {
   wizard_ready: boolean;
   wizard_blocked_reason?: string;
@@ -123,6 +134,7 @@ export type Stage2WizardView = {
   can_apply: boolean;
   can_apply_dry_run: boolean;
   last_apply?: Stage2ApplyInfo;
+  health?: RouterHealth;
   day2: boolean;
   sites?: SiteBrief[];
   site_name?: string;

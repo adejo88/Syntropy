@@ -25,6 +25,7 @@ import {
   previewStage2Spec,
   saveStage2Spec,
   serviceLabel,
+  verifyStage2Guest,
   type RouterIface,
   type Stage2Preview,
   type Stage2Service,
@@ -99,7 +100,7 @@ export function Stage2Wizard({
   useEffect(() => {
     if (!view) return;
     const waitEnroll = !view.wizard_ready;
-    const applying = view.provision_status === "configuring";
+    const applying = view.provision_status === "configuring" && view.last_apply?.status !== "configured_unverified";
     if (!waitEnroll && !applying) return;
     const t = window.setInterval(() => {
       void load().catch(() => undefined);
@@ -210,6 +211,21 @@ export function Stage2Wizard({
     }
   }
 
+  async function onGuestVerified(method: "android" | "ios" | "manual") {
+    setBusy(true);
+    setError(null);
+    try {
+      await verifyStage2Guest(token, routerId, method);
+      toast.success("Guest portal verification recorded");
+      await load();
+      onApplied?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Guest verification failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (loading && !view) {
     return <Skeleton className="h-72 w-full" />;
   }
@@ -267,6 +283,27 @@ export function Stage2Wizard({
           Accept defaults
         </Button>
       </div>
+
+      {view.last_apply?.status === "configured_unverified" ? (
+        <div className="space-y-3 rounded-none border border-amber-500/40 bg-amber-500/5 p-4">
+          <p className="text-xs font-semibold text-foreground">Configuration verified — guest test required</p>
+          <p className="text-xs text-muted-foreground">
+            Join the hotspot as an unauthenticated guest, open the portal, and complete a voucher login.
+            Record the result only after that real test passes.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" disabled={busy} onClick={() => void onGuestVerified("android")}>
+              Android verified
+            </Button>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void onGuestVerified("ios")}>
+              iOS verified
+            </Button>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void onGuestVerified("manual")}>
+              Manual verification
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {view.day2 ? (
         <p className="text-[11px] text-muted-foreground">
@@ -412,6 +449,8 @@ function StatusStrip({ view }: { view: Stage2WizardView }) {
     view.os_version ? `ROS ${view.os_version}` : null,
     view.day2 ? "day-2" : null,
     view.last_apply ? `apply ${view.last_apply.status}` : null,
+    view.health?.config_ready ? "config verified" : null,
+    view.health?.portal_ready ? "guest verified" : null,
   ].filter(Boolean);
   return (
     <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">

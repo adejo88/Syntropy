@@ -19,13 +19,16 @@ CREATE TABLE router_stage2_applies (
     spec_kms_key_id       text,
     spec_kms_key_version  integer,
     status                text NOT NULL DEFAULT 'queued'
-                          CHECK (status IN ('queued', 'running', 'failed', 'ready')),
+                          CHECK (status IN ('queued', 'running', 'failed', 'configured_unverified', 'ready')),
     current_step          integer NOT NULL DEFAULT 0,
     attempt               integer NOT NULL DEFAULT 0,
     last_error_class      text,
     last_error            text,
     lease_token           uuid,
     lease_expires_at      timestamptz,
+    guest_verified_by     uuid REFERENCES users(id) ON DELETE SET NULL,
+    guest_verification_method text,
+    guest_verified_at     timestamptz,
     created_at            timestamptz NOT NULL DEFAULT now(),
     started_at            timestamptz,
     finished_at           timestamptz
@@ -55,8 +58,24 @@ CREATE TABLE router_stage2_step_results (
 CREATE INDEX router_stage2_step_results_apply
     ON router_stage2_step_results (apply_id, step_index);
 
+CREATE TABLE router_health (
+    router_id          uuid PRIMARY KEY REFERENCES routers(id) ON DELETE CASCADE,
+    org_id             uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    tunnel_online      boolean NOT NULL DEFAULT false,
+    api_ready          boolean NOT NULL DEFAULT false,
+    radius_ready       boolean NOT NULL DEFAULT false,
+    portal_ready       boolean NOT NULL DEFAULT false,
+    config_ready       boolean NOT NULL DEFAULT false,
+    verified_ready_at  timestamptz,
+    degraded_at        timestamptz,
+    updated_at         timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX router_health_org ON router_health (org_id, updated_at DESC);
+
 ALTER TABLE router_stage2_applies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE router_stage2_step_results ENABLE ROW LEVEL SECURITY;
+ALTER TABLE router_health ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY syntropy_org ON router_stage2_applies TO syntropy_app
     USING (EXISTS (
@@ -84,7 +103,13 @@ CREATE POLICY syntropy_org ON router_stage2_step_results TO syntropy_app
           AND r.org_id = NULLIF(current_setting('syntropy.org_id', true), '')::uuid
     ));
 
+CREATE POLICY syntropy_org ON router_health TO syntropy_app
+    USING (org_id = NULLIF(current_setting('syntropy.org_id', true), '')::uuid)
+    WITH CHECK (org_id = NULLIF(current_setting('syntropy.org_id', true), '')::uuid);
+
 REVOKE ALL ON router_stage2_applies FROM PUBLIC;
 REVOKE ALL ON router_stage2_step_results FROM PUBLIC;
+REVOKE ALL ON router_health FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE, DELETE ON router_stage2_applies TO syntropy_app, syntropy_worker;
 GRANT SELECT, INSERT, UPDATE, DELETE ON router_stage2_step_results TO syntropy_app, syntropy_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON router_health TO syntropy_app, syntropy_worker;

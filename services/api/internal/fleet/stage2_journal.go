@@ -237,8 +237,20 @@ func (s *Service) updateStage2Cursor(ctx context.Context, routerID, applyID uuid
 	return nil
 }
 
+func stage2FailurePolicy(stepID, reason string) string {
+	if IsTransientStage2Error(reason) {
+		return "retry"
+	}
+	if stepID == "wan" {
+		return "manual"
+	}
+	// Hotspot/RADIUS/firewall verification failures hold by default. Destructive
+	// inverse plans stay disabled until each one is proven safe on hardware.
+	return "hold"
+}
+
 func (s *Service) failStage2WithApply(ctx context.Context, routerID, applyID uuid.UUID, stepIndex int, step Stage2Step, reason string) error {
-	_ = s.recordStage2Step(ctx, applyID, stepIndex, step.ID, nil, "failed", reason, "")
+	_ = s.recordStage2Step(ctx, applyID, stepIndex, step.ID, nil, "failed", reason, "failure_policy="+stage2FailurePolicy(step.ID, reason))
 	_ = s.finishStage2Apply(ctx, applyID, "failed", stage2ErrorClass(reason), reason)
 	return s.failStage2(ctx, routerID, step, reason)
 }

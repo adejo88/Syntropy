@@ -34,7 +34,7 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID, ap
 		if rec.RouterID != routerID {
 			return fmt.Errorf("%w: apply/router mismatch", ErrInvalidInput)
 		}
-		if rec.Status == "ready" {
+		if rec.Status == "ready" || rec.Status == "configured_unverified" {
 			return nil
 		}
 		applyRec = &rec
@@ -170,15 +170,19 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID, ap
 			provision_stage = CASE
 				WHEN stage_rank(provision_stage) < stage_rank('hardened') THEN 'hardened'
 				ELSE provision_stage END,
-			stage_detail = 'Configuration complete',
+			stage_detail = 'Configuration verified — awaiting a real guest portal test',
 			stage_updated_at = NOW(), hardening_pushed_at = COALESCE(hardening_pushed_at, NOW()),
 			updated_at = NOW()
 		WHERE id = $1
-	`, routerID, ProvisionStatusReady, cursor, applied)
+	`, routerID, ProvisionStatusConfiguring, cursor, applied)
 	if err != nil {
 		return err
 	}
-	return s.finishStage2Apply(ctx, applyID, "ready", "", "")
+	_ = s.patchRouterHealth(ctx, orgID, routerID, routerHealthPatch{
+		tunnel: boolPtr(true), api: boolPtr(true), radius: boolPtr(true),
+		portal: boolPtr(false), config: boolPtr(true),
+	})
+	return s.finishStage2Apply(ctx, applyID, "configured_unverified", "", "")
 }
 
 func (s *Service) failStage2(ctx context.Context, routerID uuid.UUID, step Stage2Step, reason string) error {
