@@ -88,6 +88,19 @@ export type RouterIface = {
 
 export type SiteBrief = { id: string; name: string; timezone: string };
 
+export type Stage2ApplyInfo = {
+  id: string;
+  spec_version: number;
+  spec_hash: string;
+  status: string;
+  current_step: number;
+  attempt: number;
+  last_error_class?: string;
+  last_error?: string;
+  created_at: string;
+  finished_at?: string | null;
+};
+
 export type Stage2WizardView = {
   wizard_ready: boolean;
   wizard_blocked_reason?: string;
@@ -109,6 +122,7 @@ export type Stage2WizardView = {
   warnings?: string[];
   can_apply: boolean;
   can_apply_dry_run: boolean;
+  last_apply?: Stage2ApplyInfo;
   day2: boolean;
   sites?: SiteBrief[];
   site_name?: string;
@@ -128,6 +142,7 @@ export type Stage2Preview = {
 export type Stage2ApplyResult = {
   dry_run: boolean;
   queued: boolean;
+  apply_id?: string;
   provision_status: string;
   plan: { steps: Stage2StepMeta[] };
   diff?: Stage2DiffLine[];

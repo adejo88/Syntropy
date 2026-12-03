@@ -121,6 +121,8 @@ func TestStage2PlanIgnoresUntestedPPPoEAndIPoE(t *testing.T) {
 func TestStage2PlanFirewallAndGuestRowsAreReplaced(t *testing.T) {
 	spec := Stage2Spec{
 		WANInterface: "ether1",
+		PortalHost:   "https://portal.example.com",
+		PortalSlug:   "demo-gate",
 		Services: []Stage2Service{{
 			Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"},
 			BridgeName:  GuestHotspotBridge,
@@ -129,11 +131,16 @@ func TestStage2PlanFirewallAndGuestRowsAreReplaced(t *testing.T) {
 		}},
 	}
 	_, all := flattenPlan(Stage2Plan(spec, "10.0.0.7", "10.0.0.1", "10.0.0.1", 1812, 1813, "s", "", "", ""))
-	for _, c := range []string{"syntropy-nat", "syntropy-fwd-est", "syntropy-fwd-hotspot", "syntropy-coa-in", "syntropy-hs-gw"} {
+	for _, c := range []string{"syntropy-nat", "syntropy-fwd-est", "syntropy-fwd-hotspot", "syntropy-hs-gw"} {
 		m := strings.Index(all, "match comment="+c+"\n")
 		a := strings.Index(all, "param comment="+c+"\n")
 		if m < 0 || a < 0 || m > a {
 			t.Fatalf("%s must be removed before it is added (match=%d param=%d):\n%s", c, m, a, all)
+		}
+	}
+	for _, want := range []string{"/radius ensure_coa_source", "match comment=syntropy-coa-in\n", "/ip/hotspot ensure_hotspot_html", "param base_url=https://portal.example.com", "param slug=demo-gate"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("plan missing %q:\n%s", want, all)
 		}
 	}
 	m := strings.Index(all, "match name=syntropy-hs-pool\n")
@@ -268,7 +275,7 @@ func TestStage2PlanHotspotSessionProfiles(t *testing.T) {
 		{"https", func(s Stage2Service) Stage2Service { s.HTTPS, s.Certificate = true, "portal-cert"; return s }, "", "https,http-pap,cookie,mac-cookie"},
 	}
 	for _, c := range cases {
-		step := planHotspotServer(c.svc(base), c.macAuth, "portal.example.com")
+		step := planHotspotServer(c.svc(base), c.macAuth, "https://portal.example.com", "demo-gate")
 		profile := lastProfileParams(step.Ops, "syntropy-profile")
 		if profile["login-by"] != c.loginBy {
 			t.Errorf("%s: login-by %q, want %q", c.name, profile["login-by"], c.loginBy)

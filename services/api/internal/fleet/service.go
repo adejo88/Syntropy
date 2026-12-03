@@ -599,6 +599,7 @@ func (s *Service) SyncHandshakes(ctx context.Context) (updated int, err error) {
 	`)
 	s.ensureCoASource(ctx)
 	s.queueStagedConnected(ctx)
+	s.reconcileEdgePolicies(ctx)
 	// RB-06 (HP-05 automatic): a bootstrapped router that is Online gets the
 	// hardening pack pushed over the tunnel. The tunnel being up is the
 	// lockout-safe precondition; the marker + pending-event guard keep this

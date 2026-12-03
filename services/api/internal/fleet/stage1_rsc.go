@@ -163,6 +163,8 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString("  }\n")
 	b.WriteString("} file=syntropy-connect-watchdog.txt } on-error={ :log warning \"SYNTROPY: could not arm the undo timer\" }\n\n")
 
+	b.WriteString(":global synStage1Result do={ :local stage $1; :do { /file remove [find name=syntropy-connect-result.txt] } on-error={}; :do { /file add type=file name=syntropy-connect-result.txt contents=(\"stage=\" . $stage . \"\\n\") } on-error={} }\n\n")
+
 	writeStep(&b, "WAN on "+wan+" (unbridge from factory bridge if needed, then DHCP)")
 	b.WriteString(":do { /interface list add name=WAN comment=syntropy-wan } on-error={}\n")
 	b.WriteString(":do { /interface list add name=LAN comment=syntropy-lan } on-error={}\n")
@@ -201,7 +203,7 @@ func RenderStage1RSC(p Stage1Params) string {
 	fmt.Fprintf(&b, "    :set synWanI %d\n", wanDHCPWaitSeconds)
 	b.WriteString("  } else={ :delay 1s; :set synWanI ($synWanI + 1) }\n")
 	b.WriteString("}\n")
-	b.WriteString(":if ($synWanBound) do={ :put \"SYNTROPY: WAN DHCP bound\" } else={ :log warning \"SYNTROPY: WAN DHCP not bound - continuing anyway\" }\n\n")
+	b.WriteString(":if ($synWanBound) do={ :put \"SYNTROPY: WAN DHCP bound\"; $synStage1Result \"wan_ready\" } else={ :log warning \"SYNTROPY: WAN DHCP not bound - continuing anyway\"; $synStage1Result \"wan_unbound\" }\n\n")
 
 	if caURL := strings.TrimSpace(p.EdgeCACertURL); caURL != "" {
 		b.WriteString("# Trust anchor (EN-01)\n")
@@ -248,7 +250,8 @@ func RenderStage1RSC(p Stage1Params) string {
 	}
 	fmt.Fprintf(&b, ":if ([:len $%s] = 0) do={ :log error (\"SYNTROPY: enrollment rejected - \" . $%s); :error \"SYNTROPY: enrollment rejected\" }\n", seedVarTunnelIP, seedVarBody)
 	fmt.Fprintf(&b, ":if ([:len $%s] > 0) do={ :log error (\"SYNTROPY: hub peer registration failed: \" . $%s); :error \"SYNTROPY: hub peer registration failed\" }\n", seedVarHubErr, seedVarHubErr)
-	fmt.Fprintf(&b, ":if ([:len $%s] = 0 || [:len $%s] = 0 || [:len $%s] = 0 || [:len $%s] = 0) do={ :log error \"SYNTROPY: enrollment response is missing the hub endpoint, key, or subnet\"; :error \"SYNTROPY: enrollment response incomplete\" }\n\n", seedVarSubnet, seedVarHubHost, seedVarHubPort, seedVarHubKey)
+	fmt.Fprintf(&b, ":if ([:len $%s] = 0 || [:len $%s] = 0 || [:len $%s] = 0 || [:len $%s] = 0) do={ :log error \"SYNTROPY: enrollment response is missing the hub endpoint, key, or subnet\"; :error \"SYNTROPY: enrollment response incomplete\" }\n", seedVarSubnet, seedVarHubHost, seedVarHubPort, seedVarHubKey)
+	b.WriteString("$synStage1Result \"enrolled\"\n\n")
 
 	writeStep(&b, "Adding the hub peer, tunnel address, and management route")
 	b.WriteString(":do { /ip address remove [find interface=wg-syntropy comment=syntropy-mgmt] } on-error={}\n")
@@ -281,6 +284,7 @@ func RenderStage1RSC(p Stage1Params) string {
 	fmt.Fprintf(&b, "    :do { /ip service set api address=$%s } on-error={ :do { /ip service set api available-from=$%s } on-error={ :log warning \"SYNTROPY: could not scope the API service to the tunnel subnet\" } }\n", seedVarSubnet, seedVarSubnet)
 	b.WriteString("  }\n")
 	b.WriteString("  :put \"SYNTROPY: edge API user ready\"\n")
+	b.WriteString("  $synStage1Result \"api_ready\"\n")
 	b.WriteString("}\n\n")
 
 	writeStep(&b, "Waiting for hub handshake confirm (cancels the undo timer)")
@@ -296,13 +300,14 @@ func RenderStage1RSC(p Stage1Params) string {
 	b.WriteString("      :set synStage1OK true\n")
 	fmt.Fprintf(&b, "      :set synConfirmI %d\n", stage1ConfirmTries)
 	b.WriteString("      :put \"SYNTROPY: hub confirmed the tunnel — undo cancelled\"\n")
+	b.WriteString("      $synStage1Result \"connected\"\n")
 	b.WriteString("      :log info \"SYNTROPY: connect confirmed — undo cancelled\"\n")
 	b.WriteString("    }\n")
 	b.WriteString("  }\n")
 	// Up to stage1ConfirmFastTries polls 2s apart, then the slow tail at 15s.
 	fmt.Fprintf(&b, "  :if ($synStage1OK != true) do={ :if ($synConfirmI < %d) do={ :delay %s } else={ :delay %s }; :set synConfirmI ($synConfirmI + 1) }\n", stage1ConfirmFastTries, stage1ConfirmFastDelay, stage1ConfirmDelay)
 	b.WriteString("}\n")
-	b.WriteString(":if ($synStage1OK != true) do={ :log warning \"SYNTROPY: confirm not received before poll ended — the undo timer will remove the tunnel objects\" }\n\n")
+	b.WriteString(":if ($synStage1OK != true) do={ :log warning \"SYNTROPY: confirm not received before poll ended — the undo timer will remove the tunnel objects\"; $synStage1Result \"confirm_pending\" }\n\n")
 
 	fmt.Fprintf(&b, "/system identity set name=\"%s\"\n", nasEsc)
 	writeMilestone(&b, "Connect complete — you can close this terminal; watch the portal for Connected, then Configuring")

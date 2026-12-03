@@ -17,6 +17,8 @@ const (
 	PurposeRouterAdmin = "router_admin"
 	// PurposeBootstrapArtifact seals bootstrap .rsc renders at rest (RB-12).
 	PurposeBootstrapArtifact = "bootstrap_artifact"
+	// PurposeStage2Spec seals an immutable Stage 2 apply snapshot.
+	PurposeStage2Spec = "stage2_spec"
 )
 
 // AAD is org_id||purpose. Decrypt fails if either field is swapped.

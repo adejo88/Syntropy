@@ -68,6 +68,9 @@ compose() { # release-dir tag sha args...
     --env-file "$ROOT/.env" -f "$rel/deploy/single-host/docker-compose.yml" "$@"
 }
 
+echo "== migration preflight"
+bash "$SH/preflight-migrations.sh" "$REL"
+
 echo "== build $TAG"
 compose "$REL" "$TAG" "$SHA" build --pull
 

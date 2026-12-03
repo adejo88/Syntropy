@@ -38,7 +38,11 @@ const (
 	OpActionDisconnectSession = "disconnect_session"
 	// OpActionEnsureCoASource mirrors ros.OpEnsureCoASource. It is the only
 	// push that may write /radius, and only to register the hub tunnel address.
-	OpActionEnsureCoASource = "ensure_coa_source"
+	OpActionEnsureCoASource    = "ensure_coa_source"
+	OpActionProbeCapabilities  = "probe_capabilities"
+	OpActionRepairEdgePolicy   = "repair_edge_policy"
+	OpActionEnsureHotspotHTML  = "ensure_hotspot_html"
+	OpActionVerifyHotspotReady = "verify_hotspot_ready"
 )
 
 func rmWhere(menu string, match map[string]string) ConfigOp {

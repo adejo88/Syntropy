@@ -532,6 +532,7 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 		}
 		var sp struct {
 			RouterID string `json:"router_id"`
+			ApplyID  string `json:"apply_id"`
 		}
 		if err := json.Unmarshal(payload, &sp); err != nil {
 			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'dead', last_error = $2 WHERE id = $1`, id, "bad router_stage2 payload")
@@ -542,8 +543,19 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'dead', last_error = $2 WHERE id = $1`, id, "bad router_id")
 			return true, nil
 		}
-		processErr = r.fleet.ApplyStage2(ctx, orgID, sid)
+		var applyID uuid.UUID
+		if sp.ApplyID != "" {
+			applyID, err = uuid.Parse(sp.ApplyID)
+			if err != nil {
+				_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'dead', last_error = $2 WHERE id = $1`, id, "bad apply_id")
+				return true, nil
+			}
+		}
+		processErr = r.fleet.ApplyStage2(ctx, orgID, sid, applyID)
 		if processErr != nil {
+			if fleet.IsTransientStage2Error(processErr.Error()) {
+				return true, processErr
+			}
 			_, _ = r.pool.Exec(ctx, `UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = $2 WHERE id = $1`, id, "stage2 deferred: "+processErr.Error())
 			return true, nil
 		}

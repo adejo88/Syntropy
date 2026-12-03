@@ -116,7 +116,7 @@ func Stage2Plan(spec Stage2Spec, tunnelIP, hubAddr, radiusHost string, radiusAut
 
 	if hasHS {
 		if hs := spec.FirstService(ServiceModeHotspot); hs != nil {
-			steps = append(steps, planHotspotServer(*hs, macAuth, spec.PortalHost))
+			steps = append(steps, planHotspotServer(*hs, macAuth, spec.PortalHost, spec.PortalSlug))
 		}
 	}
 
@@ -330,16 +330,13 @@ func planRADIUS(spec Stage2Spec, hasHS, hasPPP, hasIPOE bool, tunnelIP, hubAddr,
 		radiusOps[1].Params["src-address"] = strings.Split(tunnelIP, "/")[0]
 	}
 	if hubAddr != "" && radiusSecret != "" {
-		radiusOps = append(radiusOps,
-			rmWhere("/radius", map[string]string{"comment": "syntropy-coa-source"}),
-			addOp("/radius", map[string]string{"service": "login", "address": hubAddr, "secret": radiusSecret, "timeout": "1s", "comment": "syntropy-coa-source"}),
-		)
+		radiusOps = append(radiusOps, CoASourceOps(hubAddr, radiusSecret)...)
 	}
 	_ = spec
 	return Stage2Step{ID: "radius", Name: "RADIUS client and incoming CoA on UDP " + CoAIncomingPort, Ops: radiusOps}
 }
 
-func planHotspotServer(svc Stage2Service, macAuth, portalHost string) Stage2Step {
+func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug string) Stage2Step {
 	hsGW := svc.GatewayCIDR
 	if hsGW == "" {
 		hsGW = "10.20.0.1/24"
@@ -391,7 +388,18 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost string) Stage2Step
 			addOp("/ip/dns/static", map[string]string{"name": dnsName, "address": hsGWIP, "comment": "syntropy-hotspot-dns"}),
 		)
 	}
-	if host := strings.TrimSpace(portalHost); host != "" {
+	base := ""
+	if strings.TrimSpace(portalHost) != "" {
+		base = NormalizePortalBase(portalHost)
+	}
+	if base != "" && strings.TrimSpace(portalSlug) != "" {
+		hsOps = append(hsOps, ConfigOp{
+			Menu:   "/ip/hotspot",
+			Action: OpActionEnsureHotspotHTML,
+			Params: map[string]string{"base_url": base, "slug": strings.TrimSpace(portalSlug)},
+		})
+	}
+	if host := hostOnlyNoPort(portalHost); host != "" {
 		hsOps = append(hsOps,
 			rmWhere("/ip/hotspot/walled-garden", map[string]string{"comment": "syntropy-portal"}),
 			addOp("/ip/hotspot/walled-garden", map[string]string{"dst-host": host, "comment": "syntropy-portal", "action": "allow"}),
@@ -525,17 +533,10 @@ func planFirewall(spec Stage2Spec, wan, hubAddr string) Stage2Step {
 		iface := serviceIface(svc)
 		replace("/ip/firewall/filter", map[string]string{"chain": "forward", "action": "accept", "in-interface": iface, "comment": "syntropy-fwd-" + svc.Mode})
 	}
-	if hubAddr != "" {
-		replace("/ip/firewall/filter", map[string]string{
-			"chain": "input", "action": "accept", "protocol": "udp", "dst-port": CoAIncomingPort,
-			"in-interface": "wg-syntropy", "src-address": hubAddr, "comment": "syntropy-coa-in",
-		})
-	} else {
-		replace("/ip/firewall/filter", map[string]string{
-			"chain": "input", "action": "accept", "protocol": "udp", "dst-port": CoAIncomingPort,
-			"in-interface": "wg-syntropy", "comment": "syntropy-coa-in",
-		})
-	}
+	// CoA input placement is handled by CoASourceOps in the RADIUS step, which
+	// uses the hub's guarded ensure_coa_source action to place the accept
+	// before any terminal input drop.
+	_ = hubAddr
 	return Stage2Step{ID: "firewall", Name: "Additive NAT and filter rules (defconf kept; no FastTrack change)", Ops: fw}
 }
 

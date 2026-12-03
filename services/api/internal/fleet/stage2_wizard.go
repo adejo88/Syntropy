@@ -12,6 +12,19 @@ import (
 )
 
 // Stage2WizardView is GET /v1/routers/{id}/stage2.
+type Stage2ApplyInfo struct {
+	ID             string     `json:"id"`
+	SpecVersion    int64      `json:"spec_version"`
+	SpecHash       string     `json:"spec_hash"`
+	Status         string     `json:"status"`
+	CurrentStep    int        `json:"current_step"`
+	Attempt        int        `json:"attempt"`
+	LastErrorClass string     `json:"last_error_class,omitempty"`
+	LastError      string     `json:"last_error,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+}
+
 type Stage2WizardView struct {
 	WizardReady         bool              `json:"wizard_ready"`
 	WizardBlockedReason string            `json:"wizard_blocked_reason,omitempty"`
@@ -33,6 +46,7 @@ type Stage2WizardView struct {
 	Warnings            []string          `json:"warnings,omitempty"`
 	CanApply            bool              `json:"can_apply"`
 	CanApplyDryRun      bool              `json:"can_apply_dry_run"`
+	LastApply           *Stage2ApplyInfo  `json:"last_apply,omitempty"`
 	Day2                bool              `json:"day2"`
 	Sites               []SiteBrief       `json:"sites,omitempty"`
 	SiteName            string            `json:"site_name,omitempty"`
@@ -61,6 +75,7 @@ type Stage2Preview struct {
 type Stage2ApplyResult struct {
 	DryRun          bool             `json:"dry_run"`
 	Queued          bool             `json:"queued"`
+	ApplyID         string           `json:"apply_id,omitempty"`
 	ProvisionStatus string           `json:"provision_status"`
 	Plan            Stage2PlanMeta   `json:"plan"`
 	Diff            []Stage2DiffLine `json:"diff,omitempty"`
@@ -215,7 +230,7 @@ func (s *Service) GetStage2Wizard(ctx context.Context, orgID, routerID uuid.UUID
 		SiteName:      row.siteName,
 		SiteTimezone:  row.siteTZ,
 		PortalSlug:    r.PortalSlug,
-		PortalHost:    deref(r.HotspotLoginBaseURL),
+		PortalHost:    s.portalHost,
 		WANInterface:  firstNonEmpty(r.WANInterface, ""),
 		MgmtPort:      "",
 		Inventory:     inv,
@@ -302,6 +317,7 @@ func (s *Service) GetStage2Wizard(ctx context.Context, orgID, routerID uuid.UUID
 			view.Warnings = append(view.Warnings, iss.Message)
 		}
 	}
+	view.LastApply, _ = s.latestStage2Apply(ctx, orgID, routerID)
 	return view, nil
 }
 
@@ -564,13 +580,15 @@ func (s *Service) RequestStage2Apply(ctx context.Context, orgID, routerID uuid.U
 	`, routerID, orgID, reset, ProvisionStatusConfiguring); err != nil {
 		return Stage2ApplyResult{}, err
 	}
-	if err := s.QueueStage2Apply(ctx, orgID, routerID); err != nil {
+	applyID, err := s.QueueStage2Apply(ctx, orgID, routerID)
+	if err != nil {
 		return Stage2ApplyResult{}, err
 	}
 	_ = role
 	return Stage2ApplyResult{
 		DryRun:          false,
 		Queued:          true,
+		ApplyID:         applyID.String(),
 		ProvisionStatus: ProvisionStatusConfiguring,
 		Plan:            prev.Plan,
 		Diff:            prev.Diff,

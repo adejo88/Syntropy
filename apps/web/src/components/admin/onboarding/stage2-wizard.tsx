@@ -195,7 +195,7 @@ export function Stage2Wizard({
         spec,
         confirmWanChange: wanChanged && confirmWAN,
       });
-      setApplyMsg(result.message);
+      setApplyMsg(result.apply_id ? `${result.message} Apply ID: ${result.apply_id}` : result.message);
       toast.success("Configuration queued. Watch this page for Ready.");
       setConfirmWAN(false);
       const next = await load();
@@ -411,6 +411,7 @@ function StatusStrip({ view }: { view: Stage2WizardView }) {
     view.board_name,
     view.os_version ? `ROS ${view.os_version}` : null,
     view.day2 ? "day-2" : null,
+    view.last_apply ? `apply ${view.last_apply.status}` : null,
   ].filter(Boolean);
   return (
     <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">

@@ -3,6 +3,7 @@ package ros
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -40,6 +41,15 @@ const (
 	// tunnel address so RouterOS will answer CoA from that source, without
 	// opening the menu to arbitrary adds that could retarget hotspot auth.
 	OpEnsureCoASource = "ensure_coa_source"
+	// OpProbeCapabilities is read-only: edge policy, ROS/board, API service, uptime.
+	OpProbeCapabilities = "probe_capabilities"
+	// OpRepairEdgePolicy is a privileged action used only with the named full
+	// management credential. It repairs the canonical syntropy-edge policy.
+	OpRepairEdgePolicy = "repair_edge_policy"
+	// OpEnsureHotspotHTML downloads the versioned captive HTML bundle from the API.
+	OpEnsureHotspotHTML = "ensure_hotspot_html"
+	// OpVerifyHotspotReady is read-only configuration evidence before ready.
+	OpVerifyHotspotReady = "verify_hotspot_ready"
 )
 
 // Exec limits (plan §Wire): max 200 ops / 256 KiB body / 8s per-op timeout.
@@ -187,6 +197,30 @@ func ValidateOps(ops []Op) error {
 			}
 			continue
 		}
+		if op.Action == OpProbeCapabilities {
+			if op.Menu != "/system/resource" || len(op.Match) != 0 || len(op.Params) != 0 {
+				return fmt.Errorf("op %d: probe_capabilities takes no match/params", i)
+			}
+			continue
+		}
+		if op.Action == OpRepairEdgePolicy {
+			if op.Menu != "/user/group" || len(op.Match) != 0 || len(op.Params) != 0 {
+				return fmt.Errorf("op %d: repair_edge_policy takes no match/params", i)
+			}
+			continue
+		}
+		if op.Action == OpEnsureHotspotHTML {
+			if op.Menu != "/ip/hotspot" || len(op.Match) != 0 || len(op.Params) != 2 || op.Params["base_url"] == "" || op.Params["slug"] == "" {
+				return fmt.Errorf("op %d: ensure_hotspot_html requires base_url and slug", i)
+			}
+			continue
+		}
+		if op.Action == OpVerifyHotspotReady {
+			if op.Menu != "/ip/hotspot" || len(op.Match) != 0 || len(op.Params) != 2 || op.Params["slug"] == "" || op.Params["dns_name"] == "" {
+				return fmt.Errorf("op %d: verify_hotspot_ready requires slug and dns_name", i)
+			}
+			continue
+		}
 		if op.Menu == "/radius" {
 			if !radiusOpOwned(op) {
 				return fmt.Errorf("op %d: menu %q forbidden outside syntropy-owned rows", i, op.Menu)
@@ -314,7 +348,11 @@ func runOpsConn(api *apiConn, ops []Op) ([]OpResult, error) {
 	for i, op := range ops {
 		res := OpResult{Index: i, Menu: op.Menu, Action: op.Action, OK: true}
 		_ = api.conn.SetDeadline(time.Now().Add(opDeadline))
-		res.OK, res.Error, res.Note = execOp(api, op)
+		if op.Action == OpAdd && addAlreadyApplied(api, op) {
+			res.Note = "already exists; skipped"
+		} else {
+			res.OK, res.Error, res.Note = execOp(api, op)
+		}
 		// Resume after a dropped session: redial, log in again, and retry
 		// only this op. Every op is idempotent (remove_where/set converge;
 		// an add is checked for a landed copy first).
@@ -577,8 +615,7 @@ func ensureEdgeSecretPolicy(api *apiConn) (string, error) {
 		}
 	}
 	flags := policyFlags(current)
-	if policyGrants(current, "read") && policyGrants(current, "write") && policyGrants(current, "api") &&
-		policyGrants(current, "password") && policyGrants(current, "sensitive") {
+	if fullEdgePolicySatisfied(current) {
 		return "group=" + flags, nil
 	}
 	// Setting a group policy requires the policy bit. syntropy-edge is created
@@ -648,6 +685,262 @@ func policyGrants(list, name string) bool {
 	return false
 }
 
+func fullEdgePolicySatisfied(current string) bool {
+	for _, name := range []string{"read", "write", "api", "test", "reboot", "password", "sensitive", "policy"} {
+		if !policyGrants(current, name) {
+			return false
+		}
+	}
+	return true
+}
+
+func probeEdgeCapabilities(api *apiConn) (string, error) {
+	group := "group=unread"
+	replies, err := api.talk([]string{"/user/group/print", "?name=syntropy-edge"})
+	if err != nil {
+		return group, err
+	}
+	if trap := replyTrap(replies); trap != "" {
+		return group + "=trap:" + oneLine(trap), fmt.Errorf("%s", trap)
+	}
+	current := ""
+	for _, sent := range replies {
+		if len(sent) > 0 && sent[0] == "!re" {
+			current = sentenceAttr(sent, "policy")
+			break
+		}
+	}
+	group = "group=" + policyFlags(current)
+	resource, err := api.talk([]string{"/system/resource/print"})
+	if err != nil {
+		return group, err
+	}
+	version, board, uptime := "", "", ""
+	for _, sent := range resource {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		version = sentenceAttr(sent, "version")
+		board = sentenceAttr(sent, "board-name")
+		uptime = sentenceAttr(sent, "uptime")
+	}
+	service, err := api.talk([]string{"/ip/service/print", "?name=api"})
+	if err != nil {
+		return group, err
+	}
+	disabled, available := "", ""
+	for _, sent := range service {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		disabled = sentenceAttr(sent, "disabled")
+		available = sentenceAttr(sent, "available-from")
+		if available == "" {
+			available = sentenceAttr(sent, "address")
+		}
+	}
+	return group + "; api_disabled=" + disabled + "; api_available=" + available + "; uptime=" + uptime + "; ros=" + version + "; board=" + board, nil
+}
+
+func repairEdgePolicy(api *apiConn) (string, error) {
+	replies, err := api.talk([]string{"/user/group/print", "?name=syntropy-edge"})
+	if err != nil {
+		return "", err
+	}
+	if trap := replyTrap(replies); trap != "" {
+		return "", fmt.Errorf("%s", trap)
+	}
+	id := findRowID(replies)
+	if id == "" {
+		return "", fmt.Errorf("syntropy-edge group is missing")
+	}
+	current := ""
+	for _, sent := range replies {
+		if len(sent) > 0 && sent[0] == "!re" {
+			current = sentenceAttr(sent, "policy")
+			break
+		}
+	}
+	if fullEdgePolicySatisfied(current) {
+		return "group=" + policyFlags(current) + " already_canonical", nil
+	}
+	if err := expectDone(api, []string{"/user/group/set", "=.id=" + id, "=policy=" + edgeGroupPolicy}); err != nil {
+		return "", err
+	}
+	verify, err := api.talk([]string{"/user/group/print", "?name=syntropy-edge"})
+	if err != nil {
+		return "", err
+	}
+	for _, sent := range verify {
+		if len(sent) > 0 && sent[0] == "!re" && fullEdgePolicySatisfied(sentenceAttr(sent, "policy")) {
+			return "group=" + policyFlags(sentenceAttr(sent, "policy")) + " repaired", nil
+		}
+	}
+	return "", fmt.Errorf("edge policy verification failed after repair")
+}
+
+var hotspotHTMLFiles = []string{"login.html", "connect.html", "alogin.html", "error.html"}
+
+func removeFileByName(api *apiConn, name string) error {
+	rows, err := api.talk([]string{"/file/print", "?name=" + name})
+	if err != nil {
+		return err
+	}
+	ids := allRowIDs(rows)
+	for _, id := range ids {
+		if err := expectDone(api, []string{"/file/remove", "=.id=" + id}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureHotspotHTML(api *apiConn, op Op) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(op.Params["base_url"]), "/")
+	slug := strings.Trim(strings.TrimSpace(op.Params["slug"]), "/")
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", fmt.Errorf("invalid hotspot HTML base_url")
+	}
+	for _, ch := range slug {
+		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '-' {
+			return "", fmt.Errorf("invalid hotspot portal slug")
+		}
+	}
+	if slug == "" {
+		return "", fmt.Errorf("hotspot portal slug required")
+	}
+	for _, file := range hotspotHTMLFiles {
+		name := "hotspot/" + file
+		previous := name + ".syntropy-prev"
+		_ = removeFileByName(api, previous)
+		_, _ = api.talk([]string{"/file/copy", "=source=" + name, "=destination=" + previous})
+		_ = removeFileByName(api, name)
+		fetch := []string{
+			"/tool/fetch",
+			"=url=" + base + "/hotspot/" + slug + "/" + file,
+			"=mode=" + u.Scheme,
+			"=dst-path=" + name,
+		}
+		if err := expectDone(api, fetch); err != nil {
+			return "", fmt.Errorf("download %s failed: %w", file, err)
+		}
+		rows, err := api.talk([]string{"/file/print", "?name=" + name})
+		if err != nil {
+			return "", err
+		}
+		if trap := replyTrap(rows); trap != "" {
+			return "", fmt.Errorf("verify %s failed: %s", file, trap)
+		}
+		if len(allRowIDs(rows)) == 0 {
+			return "", fmt.Errorf("download %s produced no file", file)
+		}
+		if file == "login.html" {
+			contents, err := api.talk([]string{"/file/get", "=.id=" + findRowID(rows), "=contents"})
+			if err != nil {
+				return "", err
+			}
+			body := ""
+			for _, sent := range contents {
+				if len(sent) > 0 && sent[0] == "!re" {
+					body += sentenceAttr(sent, "contents")
+				}
+			}
+			if !strings.Contains(body, "/p/"+slug) {
+				return "", fmt.Errorf("hotspot login.html does not reference /p/%s", slug)
+			}
+		}
+	}
+	return "hotspot HTML bundle installed for /p/" + slug, nil
+}
+
+func requireROSRow(api *apiConn, words []string, label string) error {
+	rows, err := api.talk(words)
+	if err != nil {
+		return err
+	}
+	if trap := replyTrap(rows); trap != "" {
+		return fmt.Errorf("%s: %s", label, trap)
+	}
+	if len(allRowIDs(rows)) == 0 {
+		return fmt.Errorf("%s is missing", label)
+	}
+	return nil
+}
+
+func verifyHotspotReady(api *apiConn, op Op) (string, error) {
+	slug := strings.Trim(strings.TrimSpace(op.Params["slug"]), "/")
+	dnsName := strings.TrimSpace(op.Params["dns_name"])
+	checks := []struct {
+		words []string
+		label string
+	}{
+		{[]string{"/ip/hotspot/profile/print", "?name=syntropy-profile"}, "hotspot profile"},
+		{[]string{"/ip/hotspot/print", "?name=hs-syntropy"}, "hotspot server"},
+		{[]string{"/ip/hotspot/user/profile/print", "?name=syntropy-1dev"}, "device tier profile"},
+		{[]string{"/radius/print", "?comment=syntropy-radius"}, "RADIUS client"},
+		{[]string{"/ip/dns/static/print", "?name=" + dnsName}, "hotspot DNS static entry"},
+		{[]string{"/ip/hotspot/walled-garden/print", "?comment=syntropy-portal"}, "portal walled-garden"},
+		{[]string{"/file/print", "?name=hotspot/login.html"}, "hotspot login.html"},
+	}
+	for _, check := range checks {
+		if err := requireROSRow(api, check.words, check.label); err != nil {
+			return "", err
+		}
+	}
+	files, err := api.talk([]string{"/file/print", "?name=hotspot/login.html"})
+	if err != nil {
+		return "", err
+	}
+	contents, err := api.talk([]string{"/file/get", "=.id=" + findRowID(files), "=contents"})
+	if err != nil {
+		return "", err
+	}
+	body := ""
+	for _, sent := range contents {
+		if len(sent) > 0 && sent[0] == "!re" {
+			body += sentenceAttr(sent, "contents")
+		}
+	}
+	if !strings.Contains(body, "/p/"+slug) {
+		return "", fmt.Errorf("hotspot login.html does not reference /p/%s", slug)
+	}
+	incoming, err := api.talk([]string{"/radius/incoming/print"})
+	if err != nil {
+		return "", err
+	}
+	accept, port := "", ""
+	for _, sent := range incoming {
+		if len(sent) > 0 && sent[0] == "!re" {
+			accept = sentenceAttr(sent, "accept")
+			port = sentenceAttr(sent, "port")
+		}
+	}
+	if accept != "yes" || port != "3799" {
+		return "", fmt.Errorf("RADIUS incoming is not enabled on UDP 3799")
+	}
+	rules, err := api.talk([]string{"/ip/firewall/filter/print", "=.proplist=.id,chain,comment,dynamic"})
+	if err != nil {
+		return "", err
+	}
+	coaAt, dropAt := -1, -1
+	for i, sent := range rules {
+		if len(sent) == 0 || sent[0] != "!re" || sentenceAttr(sent, "chain") != "input" {
+			continue
+		}
+		switch sentenceAttr(sent, "comment") {
+		case "syntropy-coa-in":
+			coaAt = i
+		case "syntropy-input-final-drop":
+			dropAt = i
+		}
+	}
+	if dropAt >= 0 && coaAt > dropAt {
+		return "", fmt.Errorf("CoA accept is behind the terminal input drop")
+	}
+	return "hotspot configuration verified for /p/" + slug, nil
+}
+
 func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 	switch op.Action {
 	case OpDisconnectSession:
@@ -674,6 +967,30 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 			return false, err.Error(), ""
 		}
 		return true, "", fmt.Sprintf("removed %d session(s)", len(ids))
+	case OpProbeCapabilities:
+		note, err := probeEdgeCapabilities(api)
+		if err != nil {
+			return false, note, ""
+		}
+		return true, "", note
+	case OpRepairEdgePolicy:
+		note, err := repairEdgePolicy(api)
+		if err != nil {
+			return false, redact(err.Error(), ""), ""
+		}
+		return true, "", note
+	case OpEnsureHotspotHTML:
+		note, err := ensureHotspotHTML(api, op)
+		if err != nil {
+			return false, err.Error(), ""
+		}
+		return true, "", note
+	case OpVerifyHotspotReady:
+		note, err := verifyHotspotReady(api, op)
+		if err != nil {
+			return false, err.Error(), ""
+		}
+		return true, "", note
 	case OpEnsureCoASource:
 		addr := strings.TrimSpace(op.Params["address"])
 		secret := op.Params["secret"]

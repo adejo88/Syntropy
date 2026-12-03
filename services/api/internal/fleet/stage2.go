@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/salanium/syntropy/services/api/internal/auth"
@@ -12,13 +13,31 @@ import (
 
 // ApplyStage2 runs remaining Stage2Plan steps over the tunnel, persisting a
 // cursor so a retry resumes. Call only after a live handshake (Connected).
-func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID) error {
+func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID, applyIDs ...uuid.UUID) error {
 	if bootstrapFrozen(routerID) {
 		return ErrBootstrapFrozen
+	}
+	applyID := uuid.Nil
+	if len(applyIDs) > 0 {
+		applyID = applyIDs[0]
 	}
 	r, err := s.GetRouter(ctx, orgID, routerID)
 	if err != nil {
 		return err
+	}
+	var applyRec *stage2ApplyRecord
+	if applyID != uuid.Nil {
+		rec, err := s.loadStage2Apply(ctx, orgID, applyID)
+		if err != nil {
+			return err
+		}
+		if rec.RouterID != routerID {
+			return fmt.Errorf("%w: apply/router mismatch", ErrInvalidInput)
+		}
+		if rec.Status == "ready" {
+			return nil
+		}
+		applyRec = &rec
 	}
 	var (
 		status string
@@ -33,14 +52,19 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID) er
 	if err != nil {
 		return err
 	}
-	if status == ProvisionStatusReady {
+	if applyRec != nil {
+		cursor = applyRec.CurrentStep
+	}
+	if status == ProvisionStatusReady && applyRec == nil {
 		return nil
 	}
 	if status != ProvisionStatusConnected && status != ProvisionStatusConfiguring && status != ProvisionStatusFailed {
 		return fmt.Errorf("%w: Configuration requires connected status, have %q", ErrInvalidInput, status)
 	}
 	var spec Stage2Spec
-	if len(raw) > 0 {
+	if applyRec != nil {
+		spec = applyRec.Spec
+	} else if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &spec)
 	}
 	if spec.WANInterface == "" {
@@ -51,6 +75,9 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID) er
 	}
 	if spec.PortalSlug == "" {
 		spec.PortalSlug = r.PortalSlug
+	}
+	if strings.TrimSpace(spec.PortalHost) == "" {
+		spec.PortalHost = s.portalHost
 	}
 	if spec.HotspotDNSName == "" && r.HotspotDNSName != nil {
 		spec.HotspotDNSName = *r.HotspotDNSName
@@ -70,6 +97,12 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID) er
 	adminUser, _, _ := s.existingRouterAdmin(ctx, orgID, routerID)
 
 	steps := Stage2Plan(spec, tunnelIP, s.hubWGAddress(), radiusHost, authPort, acctPort, nc.orgSecret, edgeUser, macAuth, adminUser)
+	if err := ValidateStage2Plan(steps); err != nil {
+		return s.failStage2WithApply(ctx, routerID, applyID, -1, Stage2Step{ID: "plan_validation"}, err.Error())
+	}
+	if err := s.markStage2ApplyRunning(ctx, applyID); err != nil {
+		return err
+	}
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE routers SET provision_status = $2, stage_detail = $3, stage_updated_at = NOW(), updated_at = NOW()
 		WHERE id = $1
@@ -77,33 +110,44 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID) er
 		return err
 	}
 
+	if err := s.ensureStage2EdgePolicy(ctx, orgID, routerID); err != nil {
+		return s.failStage2WithApply(ctx, routerID, applyID, -1, Stage2Step{ID: "preflight"}, err.Error())
+	}
+
 	for i, step := range steps {
 		if cursor > i {
+			_ = s.recordStage2Step(ctx, applyID, i, step.ID, nil, "skipped", "", "already completed in a previous apply")
 			continue
 		}
 		if len(step.Ops) == 0 {
 			cursor = i + 1
+			if err := s.updateStage2Cursor(ctx, routerID, applyID, cursor, "completed "+step.ID); err != nil {
+				return err
+			}
+			_ = s.recordStage2Step(ctx, applyID, i, step.ID, nil, "skipped", "", "no operations required")
 			continue
 		}
 		out, perr := s.PushRouterOps(ctx, orgID, routerID, auth.RoleOwner, step.Ops)
 		if perr != nil {
-			return s.failStage2(ctx, routerID, step, perr.Error())
+			return s.failStage2WithApply(ctx, routerID, applyID, i, step, perr.Error())
 		}
 		if !out.Applied {
 			reason := out.Reason
 			if reason == "" {
 				reason = "not applied"
 			}
-			return s.failStage2(ctx, routerID, step, reason)
+			return s.failStage2WithApply(ctx, routerID, applyID, i, step, reason)
 		}
 		cursor = i + 1
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE routers SET stage2_cursor = $2, stage_detail = $3, stage_updated_at = NOW(), updated_at = NOW()
-			WHERE id = $1
-		`, routerID, cursor, "completed "+step.ID); err != nil {
+		if err := s.updateStage2Cursor(ctx, routerID, applyID, cursor, "completed "+step.ID); err != nil {
 			return err
 		}
-		slog.Info("stage2 step applied", "router_id", routerID, "step", step.ID, "component", "fleet")
+		_ = s.recordStage2Step(ctx, applyID, i, step.ID, nil, "applied", "", "")
+		slog.Info("stage2 step applied", "router_id", routerID, "step", step.ID, "apply_id", applyID, "component", "fleet")
+	}
+
+	if err := s.verifyStage2HotspotReady(ctx, orgID, routerID, spec); err != nil {
+		return s.failStage2WithApply(ctx, routerID, applyID, len(steps), Stage2Step{ID: "verification"}, err.Error())
 	}
 
 	// Telemetry over the tunnel (same as the legacy auto-hardening chain).
@@ -131,7 +175,10 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID) er
 			updated_at = NOW()
 		WHERE id = $1
 	`, routerID, ProvisionStatusReady, cursor, applied)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.finishStage2Apply(ctx, applyID, "ready", "", "")
 }
 
 func (s *Service) failStage2(ctx context.Context, routerID uuid.UUID, step Stage2Step, reason string) error {
@@ -165,16 +212,17 @@ func (s *Service) MarkStage1Connected(ctx context.Context, orgID, routerID uuid.
 
 // QueueStage2Apply enqueues a router_stage2 outbox event so the worker
 // runs ApplyStage2. The operator must have a saved, valid spec.
-func (s *Service) QueueStage2Apply(ctx context.Context, orgID, routerID uuid.UUID) error {
+func (s *Service) QueueStage2Apply(ctx context.Context, orgID, routerID uuid.UUID) (uuid.UUID, error) {
 	if bootstrapFrozen(routerID) {
-		return ErrBootstrapFrozen
+		return uuid.Nil, ErrBootstrapFrozen
 	}
-	// Cast $2 explicitly to uuid everywhere. A bare $2::text (for the
-	// payload) makes Postgres infer the parameter as text, then
-	// `aggregate_id = $2` fails with "operator does not exist: uuid = text".
-	_, err := s.pool.Exec(ctx, `
+	applyID, err := s.createStage2Apply(ctx, orgID, routerID, s.currentStage2SpecForQueue(ctx, orgID, routerID))
+	if err != nil {
+		return uuid.Nil, err
+	}
+	_, err = s.pool.Exec(ctx, `
 		INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
-		SELECT $1, 'router', $2::uuid, 'router_stage2', jsonb_build_object('router_id', ($2::uuid)::text)
+		SELECT $1, 'router', $2::uuid, 'router_stage2', jsonb_build_object('router_id', ($2::uuid)::text, 'apply_id', $3::text)
 		WHERE NOT EXISTS (
 			SELECT 1 FROM outbox o
 			WHERE o.event_type = 'router_stage2' AND o.aggregate_id = $2::uuid
@@ -183,10 +231,10 @@ func (s *Service) QueueStage2Apply(ctx context.Context, orgID, routerID uuid.UUI
 		AND EXISTS (
 			SELECT 1 FROM routers r
 			WHERE r.id = $2::uuid AND r.org_id = $1
-			  AND r.provision_status IN ($3, $4, $5)
+			  AND r.provision_status IN ($4, $5, $6)
 		)
-	`, orgID, routerID, ProvisionStatusConnected, ProvisionStatusConfiguring, ProvisionStatusFailed)
-	return err
+	`, orgID, routerID, applyID.String(), ProvisionStatusConnected, ProvisionStatusConfiguring, ProvisionStatusFailed)
+	return applyID, err
 }
 
 // queueStagedConnected promotes pending_paste routers that already have a

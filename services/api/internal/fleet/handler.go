@@ -382,7 +382,8 @@ func (h *Handler) ListInterfaces(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// ApplyNetworkConfig handles POST /v1/routers/{routerId}/network-config.
+// ApplyNetworkConfig is retired. The independent Phase-B plan produced
+// incomplete portal configuration; all writes now use the Stage 2 orchestrator.
 func (h *Handler) ApplyNetworkConfig(w http.ResponseWriter, r *http.Request) {
 	c, ok := middleware.Principal(r.Context())
 	if !ok {
@@ -394,17 +395,13 @@ func (h *Handler) ApplyNetworkConfig(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
 		return
 	}
-	var req NetworkConfigRequest
-	if err := httpx.DecodeJSON(r, &req); err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid json")
-		return
-	}
-	job, err := h.svc.ApplyNetworkConfig(r.Context(), c.OrgID, id, c.UserID, c.Role, req)
-	if err != nil {
-		writeFleetErr(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, job)
+	_ = c
+	httpx.WriteJSON(w, http.StatusGone, map[string]any{
+		"error": map[string]string{
+			"code":    "NETWORK_CONFIG_RETIRED",
+			"message": "Use POST /v1/routers/" + id.String() + "/configuration/apply (Stage 2) instead",
+		},
+	})
 }
 
 // GetConfigJob handles GET /v1/routers/{routerId}/network-config/jobs/{jobId}.
