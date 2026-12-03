@@ -902,11 +902,13 @@ func ensureHotspotHTML(api *apiConn, op Op) (string, error) {
 		_ = removeFileByName(api, previous)
 		_, _ = api.talk([]string{"/file/copy", "=source=" + name, "=destination=" + previous})
 		_ = removeFileByName(api, name)
+		_ = api.conn.SetDeadline(time.Now().Add(30 * time.Second))
 		fetch := []string{
 			"/tool/fetch",
 			"=url=" + base + "/hotspot/" + slug + "/" + file,
 			"=mode=" + u.Scheme,
 			"=dst-path=" + name,
+			"=duration=15s",
 		}
 		if err := expectDone(api, fetch); err != nil {
 			return "", fmt.Errorf("download %s failed: %w", file, err)
