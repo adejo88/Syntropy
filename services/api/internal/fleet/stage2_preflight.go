@@ -103,28 +103,49 @@ func (s *Service) probeStage2EdgePolicy(ctx context.Context, routerID uuid.UUID,
 
 func (s *Service) repairStage2EdgePolicy(ctx context.Context, orgID, routerID uuid.UUID, peer string) error {
 	adminUser, adminPass, adminErr := s.existingRouterAdmin(ctx, orgID, routerID)
-	if adminErr != nil || adminUser == "" || adminPass == "" {
-		if adminErr != nil {
-			return adminErr
+	var adminFailure error
+	if adminErr == nil && adminUser != "" && adminPass != "" {
+		results, err := s.hub.ApplyOps(ctx, peer, adminUser, adminPass, []ConfigOp{{
+			Menu: "/user/group", Action: OpActionRepairEdgePolicy,
+		}})
+		if err == nil && len(results) == 1 && results[0].OK {
+			return nil
 		}
-		return fmt.Errorf("named admin credential unavailable")
+		switch {
+		case err != nil:
+			adminFailure = err
+		case len(results) == 0:
+			adminFailure = fmt.Errorf("privileged policy repair returned no result")
+		default:
+			adminFailure = fmt.Errorf("%s", results[0].Error)
+		}
+	} else if adminErr != nil {
+		adminFailure = adminErr
+	} else {
+		adminFailure = fmt.Errorf("named admin credential unavailable")
 	}
-	results, err := s.hub.ApplyOps(ctx, peer, adminUser, adminPass, []ConfigOp{{
+
+	// A router whose group already has the policy bit can repair its own missing
+	// file permission. The executor reopens the session after the group change so
+	// the newly granted ftp policy applies. A group without policy still requires
+	// the named full-management account and fails closed.
+	edgeUser, edgePass, err := s.EnsureROSAPICredentials(ctx, routerID)
+	if err != nil || edgePass == "" {
+		return fmt.Errorf("named admin repair failed: %v; edge credentials unavailable", adminFailure)
+	}
+	results, err := s.hub.ApplyOps(ctx, peer, edgeUser, edgePass, []ConfigOp{{
 		Menu: "/user/group", Action: OpActionRepairEdgePolicy,
 	}})
-	if err != nil {
-		return err
-	}
-	if len(results) == 1 && results[0].OK {
+	if err == nil && len(results) == 1 && results[0].OK {
 		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("named admin repair failed: %v; edge self-repair failed: %w", adminFailure, err)
+	}
 	if len(results) == 0 {
-		return fmt.Errorf("privileged policy repair returned no result")
+		return fmt.Errorf("named admin repair failed: %v; edge self-repair returned no result", adminFailure)
 	}
-	if results[0].Error == "" {
-		return fmt.Errorf("privileged policy repair failed")
-	}
-	return fmt.Errorf("%s", results[0].Error)
+	return fmt.Errorf("named admin repair failed: %v; edge self-repair failed: %s", adminFailure, results[0].Error)
 }
 
 func (s *Service) verifyStage2HotspotReady(ctx context.Context, orgID, routerID uuid.UUID, spec Stage2Spec) error {

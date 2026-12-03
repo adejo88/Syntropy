@@ -37,7 +37,7 @@ func TestFullEdgePolicySatisfied(t *testing.T) {
 // could never satisfy preflight.
 func TestPolicyFlagsMatchThePreflightNote(t *testing.T) {
 	got := policyFlags(edgeGroupPolicy)
-	const want = "read|write|api|test|reboot|password|sensitive|policy"
+	const want = "read|write|api|test|reboot|password|sensitive|policy|ftp"
 	if got != want {
 		t.Fatalf("policyFlags(%q)=%q, want %q", edgeGroupPolicy, got, want)
 	}

@@ -632,7 +632,7 @@ func policyFlags(list string) string {
 	var have []string
 	// Order is the preflight contract: the API looks for
 	// group=read|write|api|test|reboot|password|sensitive|policy.
-	for _, name := range []string{"read", "write", "api", "test", "reboot", "password", "sensitive", "policy"} {
+	for _, name := range []string{"read", "write", "api", "test", "reboot", "password", "sensitive", "policy", "ftp"} {
 		if policyGrants(list, name) {
 			have = append(have, name)
 		}
@@ -690,7 +690,7 @@ func policyGrants(list, name string) bool {
 }
 
 func fullEdgePolicySatisfied(current string) bool {
-	for _, name := range []string{"read", "write", "api", "test", "reboot", "password", "sensitive", "policy"} {
+	for _, name := range []string{"read", "write", "api", "test", "reboot", "password", "sensitive", "policy", "ftp"} {
 		if !policyGrants(current, name) {
 			return false
 		}
@@ -777,6 +777,12 @@ func repairEdgePolicy(api *apiConn) (string, error) {
 	}
 	for _, sent := range verify {
 		if len(sent) > 0 && sent[0] == "!re" && fullEdgePolicySatisfied(sentenceAttr(sent, "policy")) {
+			// RouterOS applies group-policy changes only to new sessions.
+			if api.reopen != nil {
+				if err := api.reopen(); err != nil {
+					return "", fmt.Errorf("edge policy repaired but re-login failed: %w", err)
+				}
+			}
 			return "group=" + policyFlags(sentenceAttr(sent, "policy")) + " repaired", nil
 		}
 	}
