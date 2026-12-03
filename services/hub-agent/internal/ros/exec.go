@@ -392,7 +392,9 @@ func runOpsConn(api *apiConn, ops []Op) ([]OpResult, error) {
 
 // edgeGroupPolicy is the whole syntropy-edge policy list. RouterOS replaces
 // the property on set, so a shorter list would drop read, write, and api.
-const edgeGroupPolicy = "read,write,api,test,reboot,password,sensitive,policy,!local,!telnet,!ssh,!ftp,!web"
+// ftp is the file policy /tool/fetch and /file need to install hotspot HTML.
+// It does not enable the FTP service; Configure leaves that service disabled.
+const edgeGroupPolicy = "read,write,api,test,reboot,password,sensitive,policy,ftp,!local,!telnet,!ssh,!web"
 
 func placeCoAInputFirst(api *apiConn, addr string) (string, error) {
 	existing, err := api.talk([]string{"/ip/firewall/filter/print", "?comment=syntropy-coa-in"})
@@ -763,7 +765,7 @@ func repairEdgePolicy(api *apiConn) (string, error) {
 			break
 		}
 	}
-	if fullEdgePolicySatisfied(current) {
+	if fullEdgePolicySatisfied(current) && policyGrants(current, "ftp") {
 		return "group=" + policyFlags(current) + " already_canonical", nil
 	}
 	if err := expectDone(api, []string{"/user/group/set", "=.id=" + id, "=policy=" + edgeGroupPolicy}); err != nil {
@@ -782,6 +784,55 @@ func repairEdgePolicy(api *apiConn) (string, error) {
 }
 
 var hotspotHTMLFiles = []string{"login.html", "connect.html", "alogin.html", "error.html"}
+
+const hotspotHTMLDirectory = "hotspot-syntropy"
+
+func ensureHotspotHTMLDirectory(api *apiConn) error {
+	rows, err := api.talk([]string{"/file/print", "?name=" + hotspotHTMLDirectory})
+	if err != nil {
+		return err
+	}
+	if len(allRowIDs(rows)) > 0 {
+		return nil
+	}
+	if err := expectDone(api, []string{"/file/add", "=type=directory", "=name=" + hotspotHTMLDirectory}); err != nil {
+		return fmt.Errorf("create %s directory failed: %w", hotspotHTMLDirectory, err)
+	}
+	return nil
+}
+
+// ensureEdgeFilePolicy grants the ftp policy bit when this login is allowed
+// to rewrite the group. syntropy-edge created by an older Connect command
+// has !ftp, and /tool/fetch then returns "cannot open file: permission denied".
+// A login that does not itself hold ftp cannot grant it; Connect removes and
+// recreates the group as the pasting admin, which can.
+func ensureEdgeFilePolicy(api *apiConn) error {
+	replies, err := api.talk([]string{"/user/group/print", "?name=syntropy-edge"})
+	if err != nil {
+		return err
+	}
+	if trap := replyTrap(replies); trap != "" {
+		return fmt.Errorf("%s", trap)
+	}
+	id := findRowID(replies)
+	if id == "" {
+		return fmt.Errorf("syntropy-edge group is missing")
+	}
+	current := ""
+	for _, sent := range replies {
+		if len(sent) > 0 && sent[0] == "!re" {
+			current = sentenceAttr(sent, "policy")
+			break
+		}
+	}
+	if policyGrants(current, "ftp") {
+		return nil
+	}
+	if err := expectDone(api, []string{"/user/group/set", "=.id=" + id, "=policy=" + edgeGroupPolicy}); err != nil {
+		return fmt.Errorf("hotspot files need the ftp policy on group syntropy-edge, and this login cannot grant it (%s). Paste the Connect command again, then run Configure", oneLine(err.Error()))
+	}
+	return nil
+}
 
 func removeFileByName(api *apiConn, name string) error {
 	rows, err := api.talk([]string{"/file/print", "?name=" + name})
@@ -812,8 +863,14 @@ func ensureHotspotHTML(api *apiConn, op Op) (string, error) {
 	if slug == "" {
 		return "", fmt.Errorf("hotspot portal slug required")
 	}
+	if err := ensureEdgeFilePolicy(api); err != nil {
+		return "", err
+	}
+	if err := ensureHotspotHTMLDirectory(api); err != nil {
+		return "", err
+	}
 	for _, file := range hotspotHTMLFiles {
-		name := "hotspot/" + file
+		name := hotspotHTMLDirectory + "/" + file
 		previous := name + ".syntropy-prev"
 		_ = removeFileByName(api, previous)
 		_, _ = api.talk([]string{"/file/copy", "=source=" + name, "=destination=" + previous})
@@ -853,7 +910,18 @@ func ensureHotspotHTML(api *apiConn, op Op) (string, error) {
 			}
 		}
 	}
-	return "hotspot HTML bundle installed for /p/" + slug, nil
+	profiles, err := api.talk([]string{"/ip/hotspot/profile/print", "?name=syntropy-profile"})
+	if err != nil {
+		return "", err
+	}
+	profileID := findRowID(profiles)
+	if profileID == "" {
+		return "", fmt.Errorf("hotspot profile syntropy-profile is missing after HTML install")
+	}
+	if err := expectDone(api, []string{"/ip/hotspot/profile/set", "=.id=" + profileID, "=html-directory=" + hotspotHTMLDirectory}); err != nil {
+		return "", fmt.Errorf("point hotspot profile at %s failed: %w", hotspotHTMLDirectory, err)
+	}
+	return "hotspot HTML bundle installed in " + hotspotHTMLDirectory + " for /p/" + slug, nil
 }
 
 func requireROSRow(api *apiConn, words []string, label string) error {
@@ -883,14 +951,23 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 		{[]string{"/radius/print", "?comment=syntropy-radius"}, "RADIUS client"},
 		{[]string{"/ip/dns/static/print", "?name=" + dnsName}, "hotspot DNS static entry"},
 		{[]string{"/ip/hotspot/walled-garden/print", "?comment=syntropy-portal"}, "portal walled-garden"},
-		{[]string{"/file/print", "?name=hotspot/login.html"}, "hotspot login.html"},
+		{[]string{"/file/print", "?name=" + hotspotHTMLDirectory + "/login.html"}, "hotspot login.html"},
 	}
 	for _, check := range checks {
 		if err := requireROSRow(api, check.words, check.label); err != nil {
 			return "", err
 		}
 	}
-	files, err := api.talk([]string{"/file/print", "?name=hotspot/login.html"})
+	profiles, err := api.talk([]string{"/ip/hotspot/profile/print", "?name=syntropy-profile"})
+	if err != nil {
+		return "", err
+	}
+	for _, sent := range profiles {
+		if len(sent) > 0 && sent[0] == "!re" && sentenceAttr(sent, "html-directory") != hotspotHTMLDirectory {
+			return "", fmt.Errorf("hotspot profile html-directory is not %s", hotspotHTMLDirectory)
+		}
+	}
+	files, err := api.talk([]string{"/file/print", "?name=" + hotspotHTMLDirectory + "/login.html"})
 	if err != nil {
 		return "", err
 	}

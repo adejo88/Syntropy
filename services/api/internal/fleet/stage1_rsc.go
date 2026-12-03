@@ -338,7 +338,7 @@ func RenderStage1RSC(p Stage1Params) string {
 // inventory / wireless flag the stage-2 wizard needs.
 // stage1EdgeGroupPolicy is the syntropy-edge API group. Keep in sync with
 // hub-agent ros.edgeGroupPolicy.
-const stage1EdgeGroupPolicy = "read,write,api,test,reboot,password,sensitive,policy,!local,!telnet,!ssh,!ftp,!web"
+const stage1EdgeGroupPolicy = "read,write,api,test,reboot,password,sensitive,policy,ftp,!local,!telnet,!ssh,!web"
 
 func stage1EnrollJSONExpr() string {
 	bs := string(rune(92)) // backslash

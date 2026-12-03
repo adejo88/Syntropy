@@ -1043,8 +1043,8 @@ function IfaceChecks({
   return (
     <ul className="grid gap-2 sm:grid-cols-2">
       {inventory.map((i) => {
-        const reason = locked[i.name.toLowerCase()];
-        const checked = selected.includes(i.name);
+        const reason = customerPortLock(i.name, locked);
+        const checked = selected.includes(i.name) && !reason;
         return (
           <li key={i.name}>
             <label
@@ -1076,6 +1076,22 @@ function IfaceChecks({
       })}
     </ul>
   );
+}
+
+function customerPortLock(name: string, locked: Record<string, string>): string | undefined {
+  const n = name.toLowerCase();
+  if (locked[n]) return locked[n];
+  if (
+    n === "lo" ||
+    n.startsWith("bridge") ||
+    n.startsWith("vlan") ||
+    n.startsWith("wg") ||
+    n.startsWith("gre") ||
+    n.startsWith("ovpn")
+  ) {
+    return "not a customer port";
+  }
+  return undefined;
 }
 
 function lockedNames(spec: Stage2Spec | null): Record<string, string> {

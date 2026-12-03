@@ -249,6 +249,7 @@ func (s *Stage2Spec) Normalize() {
 		if svc.HTTPS && strings.TrimSpace(svc.Certificate) == "" {
 			svc.HTTPS = false
 		}
+		svc.Interfaces = filterBridgeablePorts(svc.Interfaces)
 	}
 	if hs := s.FirstService(ServiceModeHotspot); hs != nil {
 		s.HotspotDNSName = hs.DNSName

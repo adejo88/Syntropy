@@ -11,7 +11,7 @@ import (
 // stage2CanonicalEdgePolicyNote is the fragment probe_capabilities emits for a
 // group that already has every bit Configuration needs. It must stay aligned
 // with hub-agent policyFlags (read|write|api|test|reboot|password|sensitive|policy).
-const stage2CanonicalEdgePolicyNote = "group=read|write|api|test|reboot|password|sensitive|policy"
+const stage2CanonicalEdgePolicyNote = "group=read|write|api|test|reboot|password|sensitive|policy|ftp"
 
 func edgePolicyProven(note string) bool {
 	return strings.Contains(note, stage2CanonicalEdgePolicyNote)

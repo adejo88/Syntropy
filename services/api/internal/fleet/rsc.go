@@ -1569,6 +1569,43 @@ func hostOnlyNoPort(raw string) string {
 	return s
 }
 
+// bridgeableCustomerPort is an interface Configure may add to a customer bridge.
+// Loopback, bridges, VLANs, and tunnels are not bridge ports. RouterOS rejects
+// them with "input does not match any value of interface".
+func bridgeableCustomerPort(name string) bool {
+	p := strings.TrimSpace(name)
+	if p == "" || strings.ContainsAny(p, " \t\n\";\\") {
+		return false
+	}
+	low := strings.ToLower(p)
+	switch {
+	case low == "lo",
+		strings.HasPrefix(low, "bridge"),
+		strings.HasPrefix(low, "wg"),
+		strings.HasPrefix(low, "vlan"),
+		strings.HasPrefix(low, "gre"),
+		strings.HasPrefix(low, "ovpn"):
+		return false
+	default:
+		return true
+	}
+}
+
+// filterBridgeablePorts drops names that cannot be customer bridge ports.
+func filterBridgeablePorts(ports []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range ports {
+		p = strings.TrimSpace(p)
+		if !bridgeableCustomerPort(p) || seen[strings.ToLower(p)] {
+			continue
+		}
+		seen[strings.ToLower(p)] = true
+		out = append(out, p)
+	}
+	return out
+}
+
 // filterBridgePorts drops empty names, the WAN interface, and loopback/bridge/tunnel interfaces.
 func filterBridgePorts(ports []string, wan string) []string {
 	wan = strings.TrimSpace(wan)
@@ -1582,14 +1619,7 @@ func filterBridgePorts(ports []string, wan string) []string {
 		if p == "" || p == wan || seen[p] {
 			continue
 		}
-		pLower := strings.ToLower(p)
-		if pLower == "lo" || strings.HasPrefix(pLower, "bridge") ||
-			strings.HasPrefix(pLower, "wg") || strings.HasPrefix(pLower, "vlan") ||
-			strings.HasPrefix(pLower, "gre") || strings.HasPrefix(pLower, "ovpn") {
-			continue
-		}
-		// Basic RouterOS interface name safety
-		if strings.ContainsAny(p, " \t\n\";\\") {
+		if !bridgeableCustomerPort(p) {
 			continue
 		}
 		seen[p] = true

@@ -6,6 +6,41 @@ import (
 	"testing"
 )
 
+func TestStage2PlanSkipsLoopbackAndConfiguresWifiPackage(t *testing.T) {
+	spec := Stage2Spec{
+		WANInterface: "ether1",
+		MgmtPort:     "ether2",
+		Services: []Stage2Service{{
+			Mode:        ServiceModeHotspot,
+			Enabled:     true,
+			Interfaces:  []string{"ether3", "ether5", "ether7", "sfp1", "ether4", "ether6", "ether8", "lo", "wifi1"},
+			GatewayCIDR: "10.20.0.1/24",
+			PoolRanges:  "10.20.0.10-10.20.0.250",
+			DNSName:     "login.hotspot",
+		}},
+		Wifi: &Stage2Wifi{Enabled: true, SSID: "DANJENRE WiFi", Iface: "wifi1"},
+	}
+	_, all := flattenPlan(Stage2Plan(spec, "10.0.0.7", "10.0.0.1", "10.0.0.1", 1812, 1813, "sekret", "syntropy-edge", "", ""))
+	if strings.Contains(all, "interface=lo") {
+		t.Fatalf("loopback must not be a bridge port:\n%s", all)
+	}
+	if !strings.Contains(all, "guest_plane /interface/bridge/port add") || !strings.Contains(all, "param interface=wifi1") {
+		t.Fatalf("wifi1 should still join the guest bridge:\n%s", all)
+	}
+	if !strings.Contains(all, "wifi /interface/wifi/configuration add") || !strings.Contains(all, "param mode=ap") || !strings.Contains(all, "param ssid=DANJENRE WiFi") {
+		t.Fatalf("L009 wifi package configuration missing:\n%s", all)
+	}
+	if strings.Contains(all, "wifi /interface/wifi set") && strings.Contains(all, "param ssid=") {
+		// The configuration add carries ssid. A direct /interface/wifi set must
+		// assign the profile, not an ssid parameter the wifi package rejects.
+		for _, block := range strings.Split(all, "wifi /interface/wifi set") {
+			if strings.Contains(block, "param ssid=") && !strings.Contains(block, "/interface/wifi/configuration") {
+				t.Fatalf("direct wifi set must not pass ssid:\n%s", all)
+			}
+		}
+	}
+}
+
 func TestStage2PlanHotspotRADIUSAndSharedUsers(t *testing.T) {
 	spec := Stage2Spec{
 		WANInterface: "ether1",
@@ -285,6 +320,9 @@ func TestStage2PlanHotspotSessionProfiles(t *testing.T) {
 		}
 		if got := hotspotProfileParam(step.Ops, "http-cookie-lifetime"); got != "1d" {
 			t.Errorf("%s: http-cookie-lifetime %q, want 1d", c.name, got)
+		}
+		if got := hotspotProfileParam(step.Ops, "html-directory"); got != HotspotHTMLDirectory {
+			t.Errorf("%s: html-directory %q, want %q", c.name, got, HotspotHTMLDirectory)
 		}
 		server := opParams(step.Ops, "/ip/hotspot", "add", "hs-syntropy")
 		if server["idle-timeout"] != "5m" || server["keepalive-timeout"] != "none" {

@@ -3,7 +3,7 @@ package fleet
 import "testing"
 
 func TestEdgePolicyProven(t *testing.T) {
-	const canonical = "group=read|write|api|test|reboot|password|sensitive|policy; api_disabled=false"
+	const canonical = "group=read|write|api|test|reboot|password|sensitive|policy|ftp; api_disabled=false"
 	if !edgePolicyProven(canonical) {
 		t.Fatal("canonical probe note must prove the edge policy")
 	}

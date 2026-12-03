@@ -39,6 +39,10 @@ func NormalizePortalBase(portalBase string) string {
 	return strings.TrimRight(base, "/")
 }
 
+// HotspotHTMLDirectory is dedicated to the Syntropy bundle. It avoids
+// overwriting factory/admin-owned files in the default hotspot directory.
+const HotspotHTMLDirectory = "hotspot-syntropy"
+
 // HotspotHTMLFiles is the html-directory set bootstrap fetches onto the NAS.
 var HotspotHTMLFiles = []string{"login.html", "connect.html", "alogin.html", "error.html"}
 

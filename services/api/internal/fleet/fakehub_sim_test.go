@@ -255,7 +255,7 @@ func (h *fakeHub) exec(rt *fakeRouter, op ConfigOp) (bool, string) {
 		if !strings.Contains(","+rt.groupPolicy+",", ",policy,") {
 			return false, "not enough permissions (9)"
 		}
-		rt.groupPolicy = "read,write,api,test,reboot,password,sensitive,policy,!local,!telnet,!ssh,!ftp,!web"
+		rt.groupPolicy = "read,write,api,test,reboot,password,sensitive,policy,ftp,!local,!telnet,!ssh,!web"
 		return true, "group=" + fakePolicyFlags(rt.groupPolicy) + " repaired"
 	case OpActionDisableFactoryAdmin, OpActionDisconnectSession:
 		return true, ""

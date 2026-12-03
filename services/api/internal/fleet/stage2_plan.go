@@ -166,7 +166,7 @@ func customerPorts(spec Stage2Spec, wan string) []string {
 	add := func(list []string) {
 		for _, p := range list {
 			p = strings.TrimSpace(p)
-			if p == "" || p == wan || seen[p] {
+			if p == "" || p == wan || seen[p] || !bridgeableCustomerPort(p) {
 				continue
 			}
 			if reason, ok := isLockedIface(p, LockedInterfaceNames(spec)); ok {
@@ -212,7 +212,7 @@ func planCustomerPlane(svc Stage2Service, comment string) (iface string, ops []C
 	}
 	for _, p := range svc.Interfaces {
 		p = strings.TrimSpace(p)
-		if p == "" {
+		if !bridgeableCustomerPort(p) {
 			continue
 		}
 		ops = append(ops, addOp("/interface/bridge/port", map[string]string{"bridge": bridge, "interface": p, "comment": comment + "-port"}))
@@ -359,7 +359,7 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug string
 	profile := map[string]string{
 		"name": "syntropy-profile", "use-radius": "yes", "nas-port-type": "wireless-802.11",
 		"radius-accounting": "yes", "radius-interim-update": RadiusInterim,
-		"login-by": loginBy, "http-cookie-lifetime": "1d", "html-directory": "hotspot",
+		"login-by": loginBy, "http-cookie-lifetime": "1d", "html-directory": HotspotHTMLDirectory,
 		"hotspot-address": hsGWIP, "dns-name": dnsName,
 	}
 	if svc.HTTPS && strings.TrimSpace(svc.Certificate) != "" {
@@ -471,15 +471,43 @@ func planIPoEServer(svc Stage2Service) Stage2Step {
 }
 
 func planWifi(w Stage2Wifi) Stage2Step {
-	params := map[string]string{"ssid": w.SSID}
-	if w.Country != "" {
-		// Country is typically set on the wifi-cap or wifi channel; we
-		// also try the configuration. Unrecognized keys are ignored at
-		// apply if the radio package differs (wifiwave2 vs wireless).
-		params["country"] = w.Country
+	ssid := strings.TrimSpace(w.SSID)
+	if ssid == "" {
+		ssid = DefaultGuestSSID
+	}
+	iface := strings.TrimSpace(w.Iface)
+	country := strings.TrimSpace(w.Country)
+	if country == "" {
+		country = "Nigeria"
+	}
+	// The legacy wireless menu is not on an L009. Those ops are optional so a
+	// missing menu is a note. The wifi package (mode=ap, not ap-bridge) is
+	// what ax boards actually apply. Setting ssid directly on /interface/wifi
+	// is an unknown parameter there.
+	opt := func(op ConfigOp) ConfigOp {
+		op.Optional = true
+		return op
 	}
 	return Stage2Step{ID: "wifi", Name: "Wireless SSID", Ops: []ConfigOp{
-		setOp("/interface/wifi", map[string]string{"name": w.Iface}, params),
+		opt(rmWhere("/interface/wireless/security-profiles", map[string]string{"name": "syntropy-guest-open"})),
+		opt(addOp("/interface/wireless/security-profiles", map[string]string{"name": "syntropy-guest-open", "mode": "none"})),
+		opt(setOp("/interface/wireless", map[string]string{"default-name": iface}, map[string]string{
+			"mode": "ap-bridge", "ssid": ssid, "security-profile": "syntropy-guest-open",
+			"country": country, "disabled": "no", "band": "2ghz-b/g/n",
+		})),
+		opt(setOp("/interface/wireless", map[string]string{"name": iface}, map[string]string{
+			"mode": "ap-bridge", "ssid": ssid, "security-profile": "syntropy-guest-open", "disabled": "no",
+		})),
+		rmWhere("/interface/wifi/security", map[string]string{"name": "syntropy-guest-open"}),
+		addOp("/interface/wifi/security", map[string]string{"name": "syntropy-guest-open", "authentication-types": ""}),
+		rmWhere("/interface/wifi/configuration", map[string]string{"name": "syntropy-guest-cfg"}),
+		addOp("/interface/wifi/configuration", map[string]string{
+			"name": "syntropy-guest-cfg", "ssid": ssid, "country": country,
+			"security": "syntropy-guest-open", "mode": "ap",
+		}),
+		setOp("/interface/wifi", map[string]string{"name": iface}, map[string]string{
+			"configuration": "syntropy-guest-cfg", "disabled": "no", "comment": "syntropy-guest-ap",
+		}),
 	}}
 }
 

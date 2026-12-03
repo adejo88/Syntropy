@@ -139,8 +139,8 @@
 :if ([:len $synEdgePass] > 0) do={
   :global synEdgeUser
   :global synEdgePass
-  :do { /user group add name=syntropy-edge policy=read,write,api,test,reboot,password,sensitive,policy,!local,!telnet,!ssh,!ftp,!web } on-error={}
-  :do { /user group set [find name=syntropy-edge] policy=read,write,api,test,reboot,password,sensitive,policy,!local,!telnet,!ssh,!ftp,!web } on-error={}
+  :do { /user group add name=syntropy-edge policy=read,write,api,test,reboot,password,sensitive,policy,ftp,!local,!telnet,!ssh,!web } on-error={}
+  :do { /user group set [find name=syntropy-edge] policy=read,write,api,test,reboot,password,sensitive,policy,ftp,!local,!telnet,!ssh,!web } on-error={}
   :do { /user add name=$synEdgeUser password=$synEdgePass group=syntropy-edge comment=syntropy-metrics } on-error={
     :do { /user set [find name=$synEdgeUser] password=$synEdgePass } on-error={ :log error "SYNTROPY: edge API user was not created" }
   }
