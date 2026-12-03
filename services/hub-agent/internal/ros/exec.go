@@ -854,11 +854,11 @@ func removeFileByName(api *apiConn, name string) error {
 	return nil
 }
 
-func hotspotFileContents(api *apiConn, id string) (string, error) {
-	if id == "" {
-		return "", fmt.Errorf("hotspot file id is empty")
+func hotspotFileContents(api *apiConn, name string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("hotspot file name is empty")
 	}
-	contents, err := api.talk([]string{"/file/get", "=.id=" + id, "=contents"})
+	contents, err := api.talk([]string{"/file/print", "?name=" + name, "=.proplist=contents"})
 	if err != nil {
 		return "", err
 	}
@@ -922,7 +922,7 @@ func ensureHotspotHTML(api *apiConn, op Op) (string, error) {
 			return "", fmt.Errorf("download %s produced no file", file)
 		}
 		if file == "login.html" {
-			body, err := hotspotFileContents(api, findRowID(rows))
+			body, err := hotspotFileContents(api, name)
 			if err != nil {
 				return "", err
 			}
@@ -988,11 +988,11 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 			return "", fmt.Errorf("hotspot profile html-directory is not %s", hotspotHTMLDirectory)
 		}
 	}
-	files, err := api.talk([]string{"/file/print", "?name=" + hotspotHTMLDirectory + "/login.html"})
+	_, err = api.talk([]string{"/file/print", "?name=" + hotspotHTMLDirectory + "/login.html"})
 	if err != nil {
 		return "", err
 	}
-	body, err := hotspotFileContents(api, findRowID(files))
+	body, err := hotspotFileContents(api, hotspotHTMLDirectory+"/login.html")
 	if err != nil {
 		return "", err
 	}
