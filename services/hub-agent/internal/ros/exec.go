@@ -1001,7 +1001,7 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 	if !strings.Contains(body, "/p/"+slug) {
 		return "", fmt.Errorf("hotspot login.html does not reference /p/%s", slug)
 	}
-	incoming, err := api.talk([]string{"/radius/incoming/print"})
+	incoming, err := api.talk([]string{"/radius/incoming/print", "=.proplist=accept,port"})
 	if err != nil {
 		return "", err
 	}
