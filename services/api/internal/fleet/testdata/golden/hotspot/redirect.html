@@ -1,0 +1,6 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+$(if http-status == 302)Hotspot login required$(endif)
+$(if http-header == "Location")$(link-login-only)$(endif)
+<meta http-equiv="refresh" content="0;url=$(link-login-only)"><title>Syntropy — Wi-Fi Login</title></head>
+<body><p>Opening the Wi-Fi login page.</p><p><a href="$(link-login-only)">Continue</a></p></body></html>
