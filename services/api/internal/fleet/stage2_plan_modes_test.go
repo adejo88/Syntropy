@@ -173,7 +173,7 @@ func TestStage2PlanFirewallAndGuestRowsAreReplaced(t *testing.T) {
 			t.Fatalf("%s must be removed before it is added (match=%d param=%d):\n%s", c, m, a, all)
 		}
 	}
-	for _, want := range []string{"/radius ensure_coa_source", "match comment=syntropy-coa-in\n", "/ip/hotspot ensure_hotspot_html", "param base_url=https://portal.example.com", "param slug=demo-gate"} {
+	for _, want := range []string{"/radius ensure_coa_source", "match comment=syntropy-coa-in\n", "/ip/hotspot ensure_hotspot_html", "param base_url=https://portal.example.com", "param slug=demo-gate", "param dns-server=10.20.0.1", "/ip/dns set", "param allow-remote-requests=yes"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("plan missing %q:\n%s", want, all)
 		}

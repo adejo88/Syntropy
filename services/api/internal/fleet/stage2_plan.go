@@ -261,7 +261,7 @@ func planHotspotPlane(svc Stage2Service, wan string) Stage2Step {
 	ops = append(ops,
 		rmWhere("/ip/dhcp-server", map[string]string{"name": "syntropy-hs"}),
 		rmWhere("/ip/dhcp-server/network", map[string]string{"comment": "syntropy-hs"}),
-		addOp("/ip/dhcp-server/network", map[string]string{"address": hsNet, "gateway": hsGWIP, "comment": "syntropy-hs"}),
+		addOp("/ip/dhcp-server/network", map[string]string{"address": hsNet, "gateway": hsGWIP, "dns-server": hsGWIP, "domain": svc.DNSName, "comment": "syntropy-hs"}),
 		addOp("/ip/dhcp-server", map[string]string{"name": "syntropy-hs", "interface": iface, "address-pool": "syntropy-hs-pool", "comment": "syntropy-hs"}),
 	)
 	_ = iface
@@ -389,6 +389,7 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug string
 			addOp("/ip/dns/static", map[string]string{"name": dnsName, "address": hsGWIP, "comment": "syntropy-hotspot-dns"}),
 		)
 	}
+	hsOps = append(hsOps, setOp("/ip/dns", nil, map[string]string{"allow-remote-requests": "yes"}))
 	base := ""
 	if strings.TrimSpace(portalHost) != "" {
 		base = NormalizePortalBase(portalHost)
