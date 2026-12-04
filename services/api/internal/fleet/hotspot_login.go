@@ -44,11 +44,13 @@ func NormalizePortalBase(portalBase string) string {
 const HotspotHTMLDirectory = "hotspot-syntropy"
 
 // HotspotHTMLFiles is the html-directory set bootstrap fetches onto the NAS.
-var HotspotHTMLFiles = []string{"login.html", "connect.html", "alogin.html", "error.html"}
+var HotspotHTMLFiles = []string{"login.html", "redirect.html", "rlogin.html", "connect.html", "alogin.html", "error.html"}
 
 // HotspotHTML returns a named file from the captive html-directory set.
 func HotspotHTML(portalBase, slug, file string) string {
 	switch strings.ToLower(strings.TrimSpace(file)) {
+	case "redirect.html", "rlogin.html":
+		return HotspotRedirectHTML(portalBase, slug)
 	case "connect.html":
 		return HotspotConnectHTML(portalBase, slug)
 	case "alogin.html":
@@ -162,6 +164,18 @@ func HotspotLoginHTML(portalBase, slug string) string {
 </body>
 </html>
 `, redirect, gate, redirect)
+}
+
+// HotspotRedirectHTML handles the hotspot root/rlogin entry before login.html.
+// It emits RouterOS's 302 headers when requested and includes a no-JS fallback.
+func HotspotRedirectHTML(portalBase, slug string) string {
+	return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+$(if http-status == 302)Hotspot login required$(endif)
+$(if http-header == "Location")$(link-login-only)$(endif)
+<meta http-equiv="refresh" content="0;url=$(link-login-only)"><title>Syntropy — Wi-Fi Login</title></head>
+<body><p>Opening the Wi-Fi login page.</p><p><a href="$(link-login-only)">Continue</a></p></body></html>
+`
 }
 
 // HotspotConnectHTML is served from the NAS html-directory. Gate navigates here

@@ -798,7 +798,7 @@ func repairEdgePolicy(api *apiConn) (string, error) {
 	return "", fmt.Errorf("edge policy verification failed after repair")
 }
 
-var hotspotHTMLFiles = []string{"login.html", "connect.html", "alogin.html", "error.html"}
+var hotspotHTMLFiles = []string{"login.html", "redirect.html", "rlogin.html", "connect.html", "alogin.html", "error.html"}
 
 const hotspotHTMLDirectory = "hotspot-syntropy"
 
@@ -985,6 +985,8 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 		{[]string{"/ip/dns/static/print", "?name=" + dnsName}, "hotspot DNS static entry"},
 		{[]string{"/ip/hotspot/walled-garden/print", "?comment=syntropy-portal"}, "portal walled-garden"},
 		{[]string{"/file/print", "?name=" + hotspotHTMLDirectory + "/login.html"}, "hotspot login.html"},
+		{[]string{"/file/print", "?name=" + hotspotHTMLDirectory + "/redirect.html"}, "hotspot redirect.html"},
+		{[]string{"/file/print", "?name=" + hotspotHTMLDirectory + "/rlogin.html"}, "hotspot rlogin.html"},
 	}
 	for _, check := range checks {
 		if err := requireROSRow(api, check.words, check.label); err != nil {
