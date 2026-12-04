@@ -361,7 +361,7 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug string
 		"radius-accounting": "yes", "radius-interim-update": RadiusInterim,
 		"login-by": loginBy, "http-cookie-lifetime": "1d", "html-directory": HotspotHTMLDirectory,
 		"html-directory-override": HotspotHTMLDirectory,
-		"hotspot-address": hsGWIP, "dns-name": dnsName,
+		"hotspot-address":         hsGWIP, "dns-name": dnsName,
 	}
 	if svc.HTTPS && strings.TrimSpace(svc.Certificate) != "" {
 		profile["ssl-certificate"] = strings.TrimSpace(svc.Certificate)
