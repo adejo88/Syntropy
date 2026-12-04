@@ -1063,9 +1063,9 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 
 func inspectHotspotNetwork(api *apiConn) (string, error) {
 	parts := []string{
-		"bridge=" + observeRows(api, []string{"/interface/bridge/print", "?name=bridge-syntropy-hs"}, []string{"name", "disabled", "vlan-filtering"}, 1),
-		"ports=" + observeRows(api, []string{"/interface/bridge/port/print", "?comment=syntropy-hs-port"}, []string{"interface", "bridge", "disabled"}, 12),
-		"wifi=" + observeRows(api, []string{"/interface/wifi/print", "?name=wifi1"}, []string{"name", "ssid", "disabled", "running", "mode", "configuration"}, 2),
+		"bridge=" + observeRows(api, []string{"/interface/bridge/print", "?name=bridge-syntropy-hs"}, []string{"name", "disabled", "running", "vlan-filtering"}, 1),
+		"ports=" + observeRows(api, []string{"/interface/bridge/port/print", "?comment=syntropy-hs-port"}, []string{"interface", "bridge", "disabled", "running"}, 12),
+		"wifi=" + observeRows(api, []string{"/interface/wifi/print", "?name=wifi1"}, []string{"name", "ssid", "disabled", "running", "mode", "configuration", "configuration.ssid", "configuration.mode", "configuration.country", "security.authentication-types"}, 2),
 		"hotspot=" + observeRows(api, []string{"/ip/hotspot/print", "?name=hs-syntropy"}, []string{"name", "interface", "disabled", "profile", "addresses-per-mac"}, 1),
 		"profile=" + observeRows(api, []string{"/ip/hotspot/profile/print", "?name=syntropy-profile"}, []string{"use-radius", "html-directory", "dns-name", "hotspot-address"}, 1),
 		"gateway=" + observeRows(api, []string{"/ip/address/print", "?comment=syntropy-hs-gw"}, []string{"address", "interface"}, 1),
@@ -1073,6 +1073,8 @@ func inspectHotspotNetwork(api *apiConn) (string, error) {
 		"pool=" + observeRows(api, []string{"/ip/pool/print", "?name=syntropy-hs-pool"}, []string{"ranges"}, 1),
 		"dns=" + observeRows(api, []string{"/ip/dns/static/print", "?name=login.hotspot"}, []string{"name", "address"}, 1),
 		"nat=" + observeRows(api, []string{"/ip/firewall/nat/print", "?comment=syntropy-nat"}, []string{"action", "out-interface"}, 1),
+		"leases=" + observeRows(api, []string{"/ip/dhcp-server/lease/print"}, []string{"address", "mac-address", "status", "host-name", "server"}, 8),
+		"hotspot_hosts=" + observeRows(api, []string{"/ip/hotspot/hosts/print"}, []string{"mac-address", "address", "authorized", "bypassed"}, 4),
 	}
 	hosts, err := api.talk([]string{"/ip/hotspot/hosts/print"})
 	if err != nil {
