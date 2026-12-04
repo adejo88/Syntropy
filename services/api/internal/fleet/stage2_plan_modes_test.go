@@ -321,8 +321,8 @@ func TestStage2PlanHotspotSessionProfiles(t *testing.T) {
 		if got := hotspotProfileParam(step.Ops, "http-cookie-lifetime"); got != "1d" {
 			t.Errorf("%s: http-cookie-lifetime %q, want 1d", c.name, got)
 		}
-		if got := hotspotProfileParam(step.Ops, "html-directory"); got != HotspotHTMLDirectory {
-			t.Errorf("%s: html-directory %q, want %q", c.name, got, HotspotHTMLDirectory)
+		if got := hotspotProfileParam(step.Ops, "html-directory"); got != "hotspot" {
+			t.Errorf("%s: html-directory %q, want hotspot", c.name, got)
 		}
 		if got := hotspotProfileParam(step.Ops, "html-directory-override"); got != HotspotHTMLDirectory {
 			t.Errorf("%s: html-directory-override %q, want %q", c.name, got, HotspotHTMLDirectory)

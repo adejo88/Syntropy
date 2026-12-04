@@ -359,7 +359,7 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug string
 	profile := map[string]string{
 		"name": "syntropy-profile", "use-radius": "yes", "nas-port-type": "wireless-802.11",
 		"radius-accounting": "yes", "radius-interim-update": RadiusInterim,
-		"login-by": loginBy, "http-cookie-lifetime": "1d", "html-directory": HotspotHTMLDirectory,
+		"login-by": loginBy, "http-cookie-lifetime": "1d", "html-directory": "hotspot",
 		"html-directory-override": HotspotHTMLDirectory,
 		"hotspot-address":         hsGWIP, "dns-name": dnsName,
 	}
