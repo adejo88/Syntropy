@@ -1073,10 +1073,11 @@ func inspectHotspotNetwork(api *apiConn) (string, error) {
 		"pool=" + observeRows(api, []string{"/ip/pool/print", "?name=syntropy-hs-pool"}, []string{"ranges"}, 1),
 		"dns=" + observeRows(api, []string{"/ip/dns/static/print", "?name=login.hotspot"}, []string{"name", "address"}, 1),
 		"nat=" + observeRows(api, []string{"/ip/firewall/nat/print", "?comment=syntropy-nat"}, []string{"action", "out-interface"}, 1),
+		"input=" + observeRows(api, []string{"/ip/firewall/filter/print", "?chain=input"}, []string{"action", "comment", "protocol", "dst-port", "in-interface", "connection-state"}, 24),
 		"leases=" + observeRows(api, []string{"/ip/dhcp-server/lease/print"}, []string{"address", "mac-address", "status", "host-name", "server"}, 8),
-		"hotspot_hosts=" + observeRows(api, []string{"/ip/hotspot/hosts/print"}, []string{"mac-address", "address", "authorized", "bypassed"}, 4),
+		"hotspot_hosts=" + observeRows(api, []string{"/ip/hotspot/host/print"}, []string{"mac-address", "address", "authorized", "bypassed"}, 4),
 	}
-	hosts, err := api.talk([]string{"/ip/hotspot/hosts/print"})
+	hosts, err := api.talk([]string{"/ip/hotspot/host/print"})
 	if err != nil {
 		return "", err
 	}
