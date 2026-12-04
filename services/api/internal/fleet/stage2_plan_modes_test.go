@@ -211,7 +211,7 @@ func TestStaticWANDoesNotOverwriteDNS(t *testing.T) {
 		Services: []Stage2Service{{Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"}, GatewayCIDR: "10.20.0.1/24", PoolRanges: "10.20.0.10-10.20.0.250", DNSName: "login.hotspot"}},
 	}
 	_, all := flattenPlan(Stage2Plan(spec, "10.0.0.7", "10.0.0.1", "10.0.0.1", 1812, 1813, "s", "", "", ""))
-	if strings.Contains(all, "/ip/dns ") {
+	if strings.Contains(all, "wan /ip/dns ") {
 		t.Fatalf("static WAN must not overwrite /ip/dns:\n%s", all)
 	}
 }

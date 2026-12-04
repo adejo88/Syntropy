@@ -80,7 +80,7 @@ var allowedMenus = map[string]struct{}{
 	"/ip/firewall/nat":                      {},
 	"/ip/firewall/address-list":             {},
 	"/ip/firewall/mangle":                   {},
-	"/ip/dns":                              {},
+	"/ip/dns":                               {},
 	"/ip/dns/static":                        {},
 	"/interface/bridge":                     {},
 	"/interface/bridge/port":                {},
