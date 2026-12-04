@@ -1063,6 +1063,24 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 	return "hotspot configuration verified for /p/" + slug + incomingNote, nil
 }
 
+func probeHotspotLocalLogin(api *apiConn) string {
+	const name = "syntropy-local-login.html"
+	_ = removeFileByName(api, name)
+	_, err := api.talk([]string{"/tool/fetch", "=url=http://10.20.0.1/login", "=mode=http", "=dst-path=" + name, "=duration=10s"})
+	if err != nil {
+		return "local_login=" + oneLine(err.Error())
+	}
+	body, err := hotspotFileContents(api, name)
+	if err != nil {
+		return "local_login=" + oneLine(err.Error())
+	}
+	body = strings.Join(strings.Fields(body), " ")
+	if len(body) > 220 {
+		body = body[:220]
+	}
+	return "local_login=" + body
+}
+
 func inspectHotspotNetwork(api *apiConn) (string, error) {
 	parts := []string{
 		"bridge=" + observeRows(api, []string{"/interface/bridge/print", "?name=bridge-syntropy-hs"}, []string{"name", "disabled", "running", "vlan-filtering"}, 1),
@@ -1099,7 +1117,7 @@ func inspectHotspotNetwork(api *apiConn) (string, error) {
 			bypassed++
 		}
 	}
-	parts = append(parts, fmt.Sprintf("hosts=%d authorized=%d bypassed=%d active=%d", len(allRowIDs(hosts)), authorized, bypassed, len(allRowIDs(active))))
+	parts = append(parts, fmt.Sprintf("hosts=%d authorized=%d bypassed=%d active=%d", len(allRowIDs(hosts)), authorized, bypassed, len(allRowIDs(active))), probeHotspotLocalLogin(api))
 	return strings.Join(parts, "; "), nil
 }
 
