@@ -950,7 +950,7 @@ func ensureHotspotHTML(api *apiConn, op Op) (string, error) {
 	if profileID == "" {
 		return "", fmt.Errorf("hotspot profile syntropy-profile is missing after HTML install")
 	}
-	if err := expectDone(api, []string{"/ip/hotspot/profile/set", "=.id=" + profileID, "=html-directory=" + hotspotHTMLDirectory}); err != nil {
+	if err := expectDone(api, []string{"/ip/hotspot/profile/set", "=.id=" + profileID, "=html-directory=" + hotspotHTMLDirectory, "=html-directory-override=" + hotspotHTMLDirectory}); err != nil {
 		return "", fmt.Errorf("point hotspot profile at %s failed: %w", hotspotHTMLDirectory, err)
 	}
 	return "hotspot HTML bundle installed in " + hotspotHTMLDirectory + " for /p/" + slug, nil
@@ -1005,8 +1005,10 @@ func verifyHotspotReady(api *apiConn, op Op) (string, error) {
 		return "", err
 	}
 	for _, sent := range profiles {
-		if len(sent) > 0 && sent[0] == "!re" && sentenceAttr(sent, "html-directory") != hotspotHTMLDirectory {
-			return "", fmt.Errorf("hotspot profile html-directory is not %s", hotspotHTMLDirectory)
+		if len(sent) > 0 && sent[0] == "!re" {
+			if sentenceAttr(sent, "html-directory") != hotspotHTMLDirectory || sentenceAttr(sent, "html-directory-override") != hotspotHTMLDirectory {
+				return "", fmt.Errorf("hotspot profile is not using %s", hotspotHTMLDirectory)
+			}
 		}
 	}
 	_, err = api.talk([]string{"/file/print", "?name=" + hotspotHTMLDirectory + "/login.html"})

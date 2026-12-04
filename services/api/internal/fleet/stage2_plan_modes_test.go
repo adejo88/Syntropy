@@ -324,6 +324,9 @@ func TestStage2PlanHotspotSessionProfiles(t *testing.T) {
 		if got := hotspotProfileParam(step.Ops, "html-directory"); got != HotspotHTMLDirectory {
 			t.Errorf("%s: html-directory %q, want %q", c.name, got, HotspotHTMLDirectory)
 		}
+		if got := hotspotProfileParam(step.Ops, "html-directory-override"); got != HotspotHTMLDirectory {
+			t.Errorf("%s: html-directory-override %q, want %q", c.name, got, HotspotHTMLDirectory)
+		}
 		server := opParams(step.Ops, "/ip/hotspot", "add", "hs-syntropy")
 		if server["idle-timeout"] != "5m" || server["keepalive-timeout"] != "none" || server["disabled"] != "no" {
 			t.Errorf("%s: hotspot server idle=%q keepalive=%q disabled=%q", c.name, server["idle-timeout"], server["keepalive-timeout"], server["disabled"])
