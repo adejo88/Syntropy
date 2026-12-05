@@ -1,7 +1,7 @@
 # Hotspot Accounting, Session Truth, and Customer Recovery Plan
 
 - **Date:** 2026-12-04
-- **Status:** Software Phases 0–6 are implemented, including operator-approved `redeem_by` enforcement at first redeem. Production backup, accounting dry-run, RouterOS/phone acceptance, and `make deploy-single-host` remain open
+- **Status:** Software Phases 0–6 are deployed to production (`5a08a18`, schema 98). Accounting dry-run is attached; `--apply` was not run. RouterOS/phone acceptance is blocked on hardware (MAIN ROUTER offline, lab 192.168.1.55 unreachable).
 - **Scope:** MAIN ROUTER production evidence, RouterOS 7.25.2, FreeRADIUS 3.2/PostgreSQL, Go accounting/read paths, admin/customer UI, and support operations
 - **Companion research:** `docs/research/2026-12-04-wisp-accounting-support-practices.md`
 
@@ -21,7 +21,8 @@
 - Dual-approval policy (defaults: 24h time credit, 5 GiB data credit, ₦5,000 refund request, replacement opt-in) queues a pending approval; a second owner applies it. Same-actor approval is forbidden.
 - Refund requests record `awaiting_provider` evidence and never insert `finance_refunds` or cut access. Provider webhooks remain the money path.
 - All 18 complaint labels now have a recommended executable path on the case timeline (resume, provision retry, delivery retry, disconnect, reservation release, transfer, credit, replacement, refund request, or network diagnosis note).
-- Still pending: production backup, reconciliation dry-run (no `--apply`), RouterOS 7.25.2 phone acceptance, `make deploy-single-host`, and fleet rollout. Local2 is schema 98 with `redeem_by` enforced. Audited backfill waits until the new accounting path is proven.
+- Production (2026-12-05): verified backup `/opt/syntropy/backups/syntropy-20261205T163735+0100.dump`; `make deploy-single-host HOST=deploy@173.212.201.114` to `5a08a18`; schema `98|f`; all services healthy. `provision-admin accounting reconcile --dry-run` reports 3 mismatches (incident `8bfaade9` 0→104,857,727 would exhaust). `--apply` not run. `provision-admin` accounting uses the worker DSN so RLS does not hide entitlements.
+- Still pending: RouterOS 7.25.2 phone acceptance with a dedicated test voucher, audited backfill, and fleet rollout. MAIN ROUTER is offline; lab 192.168.1.55 is unreachable. Do not reuse voucher `4X****9N`.
 
 ## 1. Executive diagnosis and confidence
 
