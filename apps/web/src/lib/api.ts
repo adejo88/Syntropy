@@ -210,6 +210,7 @@ export type NetworkConfigJob = {
 
 export type LiveSession = {
   entitlement_id: string;
+  network_session_id?: string;
   radius_username: string;
   display_name?: string;
   package_name?: string;
@@ -221,6 +222,8 @@ export type LiveSession = {
   service_type?: string;
   source?: string;
   status: string;
+  network_state?: "online" | "accounting_delayed" | "plan_active" | "unknown" | string;
+  accounting_freshness?: "fresh" | "delayed" | "unknown" | string;
   expires_at?: string;
   bytes_used?: number;
   bytes_limit?: number | null;
@@ -232,6 +235,9 @@ export type LiveSession = {
   total_octets?: number;
   online?: boolean;
   acct_start_time?: string | null;
+  last_accounting_at?: string | null;
+  usage_as_of?: string | null;
+  usage_freshness?: "live" | "delayed" | "final" | "unavailable" | string;
 };
 
 export type OrgMembership = {
@@ -562,6 +568,19 @@ export async function fetchPaymentMethods(
 
 export type { CaptiveState };
 
+export type SessionGrant = {
+  entitlement_id: string;
+  plan_name?: string;
+  status: string;
+  expires_at?: string;
+  bytes_used?: number;
+  bytes_limit?: number | null;
+  network_state?: string;
+  online?: boolean;
+  usage_as_of?: string | null;
+  usage_freshness?: "live" | "delayed" | "final" | "unavailable" | string;
+};
+
 export type SessionStats = {
   connected: boolean;
   status?: "active" | "grace" | "expired" | "revoked" | string;
@@ -588,6 +607,11 @@ export type SessionStats = {
   output_octets?: number | null;
   total_octets?: number;
   online?: boolean;
+  network_state?: "online" | "accounting_delayed" | "plan_active" | "unknown" | string;
+  last_accounting_at?: string | null;
+  usage_as_of?: string | null;
+  usage_freshness?: "live" | "delayed" | "final" | "unavailable" | string;
+  grants?: SessionGrant[];
   router_name?: string;
   site_name?: string;
 };

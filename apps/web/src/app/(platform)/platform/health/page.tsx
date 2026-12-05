@@ -19,14 +19,25 @@ import { authFailed, formatWhen, getPlatformHealth, message, type PlatformHealth
 const expected = ["api", "worker", "outbox", "radius", "wireguard"];
 const INTERVAL_MS = 30_000;
 
+function alertText(detail: Record<string, unknown> | undefined): string {
+  const alerts = detail?.alerts;
+  if (!Array.isArray(alerts) || alerts.length === 0) return "";
+  return alerts.map((item) => {
+    const row = item as { id?: string; owner?: string; severity?: string; message?: string; count?: number };
+    return `${row.severity ?? "warning"} ${row.id ?? "alert"} (${row.owner ?? "unassigned"}): ${row.message ?? ""} [${row.count ?? 0}]`;
+  }).join(" · ");
+}
+
 function detailText(detail: Record<string, unknown> | undefined): string {
   if (!detail) return "—";
-  const parts = Object.entries(detail).map(([k, v]) => {
+  const alerts = alertText(detail);
+  const parts = Object.entries(detail).filter(([k]) => k !== "alerts").map(([k, v]) => {
     const label = k.replace(/_/g, " ");
     if (v == null) return `${label}: —`;
     if (typeof v === "string" && /^\d{4}-\d\d-\d\dT/.test(v)) return `${label}: ${formatWhen(v)}`;
     return `${label}: ${String(v)}`;
   });
+  if (alerts) parts.unshift(alerts);
   return parts.join(" · ") || "—";
 }
 
@@ -94,7 +105,7 @@ function HealthContent({ token, onForbidden }: { token: string; onForbidden: () 
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
-          Auto-refreshes every 30 seconds while this tab is visible.
+          Auto-refreshes every 30 seconds while this tab is visible. Worker detail includes accounting mismatch counts and degrades when they stay non-zero.
           {updated ? ` Last refreshed ${updated.toLocaleTimeString()}.` : ""}
         </p>
         <Button type="button" variant="outline" size="sm" onClick={load}>

@@ -928,20 +928,58 @@ func (s *Service) HotspotDisconnectByBinding(ctx context.Context, entID uuid.UUI
 	return out, &routerID
 }
 
-// HotspotDisconnectFallback removes a hotspot active session via the typed op
+// HotspotDisconnectSessionByBinding resolves an exact open accounting session
+// and its current NAS before removing it through the router API.
+func (s *Service) HotspotDisconnectSessionByBinding(ctx context.Context, entID uuid.UUID, acctUniqueID string) (PushOutcome, *uuid.UUID) {
+	if acctUniqueID == "" {
+		return PushOutcome{Reason: "accounting session required"}, nil
+	}
+	var orgID, routerID uuid.UUID
+	var username, sessionID string
+	err := s.pool.QueryRow(ctx, `
+		SELECT e.org_id, r.id, ra.username, ra.acctsessionid
+		FROM entitlements e
+		LEFT JOIN session_bindings sb ON sb.entitlement_id=e.id
+		JOIN radacct ra ON ra.username=COALESCE(sb.radius_username,e.radius_username)
+			AND ra.acctuniqueid=$2 AND ra.acctstoptime IS NULL
+		JOIN routers r ON r.org_id=e.org_id AND host(r.wg_allowed_ip)=host(ra.nasipaddress)
+		WHERE e.id=$1
+	`, entID, acctUniqueID).Scan(&orgID, &routerID, &username, &sessionID)
+	if err != nil || username == "" || sessionID == "" || routerID == uuid.Nil {
+		return PushOutcome{Reason: "exact session binding not resolvable"}, nil
+	}
+	out, err := s.HotspotDisconnectSessionFallback(ctx, orgID, routerID, username, sessionID)
+	if err != nil {
+		return PushOutcome{Reason: err.Error()}, &routerID
+	}
+	return out, &routerID
+}
+
+// HotspotDisconnectFallback removes hotspot active sessions via the typed op
 // push (RB bench fallback): used when RADIUS CoA Disconnect gets no ACK —
 // RouterOS 7.24 silently drops CoA for sessions whose acct-session-id it does
 // not recognize (device-verified 2026-10-05).
 func (s *Service) HotspotDisconnectFallback(ctx context.Context, orgID, routerID uuid.UUID, username string) (PushOutcome, error) {
+	return s.HotspotDisconnectSessionFallback(ctx, orgID, routerID, username, "")
+}
+
+// HotspotDisconnectSessionFallback restricts the fallback to one RouterOS
+// session-id when supplied. The legacy username-only form remains for revoke
+// and expiry operations whose scope is the entire entitlement.
+func (s *Service) HotspotDisconnectSessionFallback(ctx context.Context, orgID, routerID uuid.UUID, username, sessionID string) (PushOutcome, error) {
 	out := PushOutcome{}
 	if username == "" {
 		out.Reason = "no username"
 		return out, nil
 	}
+	params := map[string]string{"user": username}
+	if sessionID != "" {
+		params["session_id"] = sessionID
+	}
 	ops := []ConfigOp{{
 		Menu:   "/ip/hotspot/active",
 		Action: OpActionDisconnectSession,
-		Params: map[string]string{"user": username},
+		Params: params,
 	}}
 	return s.PushRouterOps(ctx, orgID, routerID, auth.RoleOwner, ops)
 }

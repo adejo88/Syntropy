@@ -35,3 +35,31 @@ func FoldedUsage(bytesClosed, newlyClosed, openOctets int64) (closed, used int64
 	used = closed + openOctets
 	return closed, used
 }
+
+// FoldCheckpoint returns the new billable delta and high-water checkpoint for
+// one accounting session. Counter regressions are reported, never subtracted.
+// CombinedOctets reconstructs RFC 2869 64-bit counters from 32-bit octets
+// plus Acct-*-Gigawords. FreeRADIUS already stores this in acctinputoctets;
+// the helper is the same fold for tests and any path that still sees split values.
+func CombinedOctets(lo, gigawords int64) int64 {
+	if lo < 0 {
+		lo = 0
+	}
+	if gigawords < 0 {
+		gigawords = 0
+	}
+	return gigawords<<32 + lo
+}
+
+func FoldCheckpoint(previous, current int64) (delta, next int64, regression bool) {
+	if previous < 0 {
+		previous = 0
+	}
+	if current < 0 {
+		current = 0
+	}
+	if current < previous {
+		return 0, previous, true
+	}
+	return current - previous, current, false
+}

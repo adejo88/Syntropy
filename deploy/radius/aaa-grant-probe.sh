@@ -27,6 +27,25 @@ probe_sql() {
   done
 }
 
+probe_write_sql() {
+  cat <<'SQL'
+BEGIN;
+INSERT INTO radpostauth (username, reply, authdate)
+  SELECT 'syntropy-health-probe', 'Probe', NOW() WHERE FALSE;
+INSERT INTO radacct (acctsessionid, acctuniqueid, username, acctstarttime)
+  SELECT 'syntropy-health-probe', 'syntropy-health-probe', 'syntropy-health-probe', NOW() WHERE FALSE;
+UPDATE radacct SET acctupdatetime = NOW() WHERE FALSE;
+INSERT INTO nasreload (nasipaddress, reloadtime)
+  SELECT '127.0.0.1', NOW() WHERE FALSE
+  ON CONFLICT (nasipaddress) DO UPDATE SET reloadtime = EXCLUDED.reloadtime;
+ROLLBACK;
+SQL
+}
+
+if [ "${1:-}" = "--print-write-sql" ]; then
+  probe_write_sql
+  exit 0
+fi
 if [ "${1:-}" = "--print-sql" ]; then
   probe_sql
   exit 0
@@ -48,6 +67,7 @@ out=$(PGPASSWORD="${SYNTROPY_RADIUS_DB_PASSWORD:-}" psql \
   -X -q -v ON_ERROR_STOP=1 <<SQL 2>&1
 \set ON_ERROR_STOP on
 $(probe_sql)
+$(probe_write_sql)
 SQL
 ) && rc=0 || rc=$?
 

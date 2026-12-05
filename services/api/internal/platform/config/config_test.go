@@ -1,6 +1,41 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+func TestAccountingWindowsDefault(t *testing.T) {
+	fresh, stale, err := ParseAccountingWindows("", "")
+	if err != nil || fresh != 150*time.Second || stale != 240*time.Second {
+		t.Fatalf("defaults: fresh=%v stale=%v err=%v", fresh, stale, err)
+	}
+}
+
+func TestAccountingWindowsCustom(t *testing.T) {
+	fresh, stale, err := ParseAccountingWindows("90s", "5m")
+	if err != nil || fresh != 90*time.Second || stale != 5*time.Minute {
+		t.Fatalf("custom: fresh=%v stale=%v err=%v", fresh, stale, err)
+	}
+}
+
+func TestAccountingWindowsRejectsStaleShorterThanFresh(t *testing.T) {
+	if _, _, err := ParseAccountingWindows("4m", "150s"); err == nil {
+		t.Fatal("stale shorter than fresh must fail")
+	}
+}
+
+func TestAccountingWindowsRejectsInvalidAndOutOfRange(t *testing.T) {
+	if _, _, err := ParseAccountingWindows("nope", "4m"); err == nil {
+		t.Fatal("invalid duration must fail")
+	}
+	if _, _, err := ParseAccountingWindows("1s", "2s"); err == nil {
+		t.Fatal("below minimum must fail")
+	}
+	if _, _, err := ParseAccountingWindows("150s", "2h"); err == nil {
+		t.Fatal("above maximum must fail")
+	}
+}
 
 func TestMockForbidden(t *testing.T) {
 	cases := []struct {

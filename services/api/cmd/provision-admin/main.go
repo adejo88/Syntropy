@@ -12,18 +12,27 @@
 //
 //	docker compose --profile tools run --rm provision-admin -email ops@example.com -org "Salanium"
 //	<then type the password at the prompt>
+//
+// Accounting reconciliation uses the same binary without changing tenant data:
+//
+//	provision-admin accounting reconcile --entitlement <uuid> --dry-run
+//	provision-admin accounting reconcile --entitlement <uuid> --apply --reason "late Stop" --idempotency-key <key>
 package main
 
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
 
+	"github.com/google/uuid"
+	"github.com/salanium/syntropy/services/api/internal/acctsync"
 	"github.com/salanium/syntropy/services/api/internal/auth"
 	"github.com/salanium/syntropy/services/api/internal/kms"
 	"github.com/salanium/syntropy/services/api/internal/onboard"
@@ -34,6 +43,14 @@ import (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	if len(os.Args) > 1 && os.Args[1] == "accounting" {
+		if err := runAccounting(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			slog.Error("accounting reconciliation", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var (
 		email    = flag.String("email", "", "owner email (required)")
 		orgName  = flag.String("org", "", "organization name (required)")
@@ -45,11 +62,65 @@ func main() {
 	)
 	flag.Parse()
 
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	if err := run(*email, *orgName, *owner, *phone, *site, *country, *currency); err != nil {
 		slog.Error("provision-admin", "error", err)
 		os.Exit(1)
 	}
+}
+
+func runAccounting(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] != "reconcile" {
+		return errors.New("usage: provision-admin accounting reconcile --entitlement <id> --dry-run")
+	}
+	flags := flag.NewFlagSet("accounting reconcile", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	entitlement := flags.String("entitlement", "", "entitlement UUID; omit for a fleet report")
+	dryRun := flags.Bool("dry-run", false, "read and report without changing commercial usage")
+	apply := flags.Bool("apply", false, "apply the reported reconciliation with an immutable audit")
+	reason := flags.String("reason", "", "required apply reason")
+	idempotencyKey := flags.String("idempotency-key", "", "required stable apply key")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
+	}
+	if *apply && *dryRun {
+		return errors.New("choose either --dry-run or --apply")
+	}
+	var entitlementID *uuid.UUID
+	if *entitlement != "" {
+		id, err := uuid.Parse(*entitlement)
+		if err != nil {
+			return fmt.Errorf("invalid entitlement UUID: %w", err)
+		}
+		entitlementID = &id
+	}
+	if *apply && (strings.TrimSpace(*reason) == "" || strings.TrimSpace(*idempotencyKey) == "") {
+		return errors.New("--apply requires --reason and --idempotency-key")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer pool.Close()
+	var report acctsync.ReconciliationReport
+	if *apply {
+		report, err = acctsync.ApplyUsageReconciliation(ctx, pool, entitlementID, *reason, *idempotencyKey)
+	} else {
+		report, err = acctsync.ReconcileUsage(ctx, pool, entitlementID)
+	}
+	if err != nil {
+		return fmt.Errorf("reconcile accounting: %w", err)
+	}
+	encoder := json.NewEncoder(stdout)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(report)
 }
 
 func run(email, orgName, owner, phone, site, country, currency string) error {

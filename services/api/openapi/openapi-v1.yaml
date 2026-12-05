@@ -2066,6 +2066,8 @@ paths:
                 hotspot_login: null
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          description: Unused code past redeem_by, or session expired
         "422":
           $ref: "#/components/responses/Unprocessable"
         "429":
@@ -2122,6 +2124,8 @@ paths:
                   hotspot_login: null
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          description: Unused code past redeem_by, or session expired
         "422":
           $ref: "#/components/responses/Unprocessable"
         "429":
@@ -2620,6 +2624,336 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PortalIntentStatus"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ---------------------------------------------------------------------------
+  # Customer support and audited recovery
+  # ---------------------------------------------------------------------------
+  /v1/support/cases:
+    get:
+      tags: [Entitlements]
+      operationId: listSupportCases
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [open, pending, resolved]}}
+      responses:
+        "200": {description: Tenant-scoped support cases}
+    post:
+      tags: [Entitlements]
+      operationId: createSupportCase
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [complaint, reported_at, customer_timezone]
+              properties:
+                complaint: {type: string}
+                details: {type: string}
+                severity: {type: string, enum: [low, normal, high, urgent]}
+                voucher_id: {type: string, format: uuid, nullable: true}
+                entitlement_id: {type: string, format: uuid, nullable: true}
+                payment_intent_id: {type: string, format: uuid, nullable: true}
+                reported_at: {type: string, format: date-time}
+                customer_timezone: {type: string, example: Africa/Lagos}
+      responses:
+        "201": {description: Case created with an atomic audit event}
+
+  /v1/support/cases/{caseId}:
+    get:
+      tags: [Entitlements]
+      operationId: getSupportTimeline
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Case, voucher, grants, sessions, and append-only events}
+        "404": {description: Case not found}
+
+  /v1/support/cases/{caseId}/events:
+    post:
+      tags: [Entitlements]
+      operationId: appendSupportCaseEvent
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                event_type: {type: string}
+                reason: {type: string}
+                resolution: {type: string}
+                status: {type: string, enum: [open, pending, resolved]}
+      responses:
+        "200": {description: Event and immutable audit appended}
+
+  /v1/support/cases/{caseId}/credits:
+    post:
+      tags: [Entitlements]
+      operationId: applySupportServiceCredit
+      description: Owner-only time/data credit. Separate from a financial refund. Commits entitlement, credit ledger, outbox, case event, and audit atomically.
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string}, description: Stable operation key; may instead be supplied as idempotency_key in the JSON body.}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entitlement_id, kind, amount, reason]
+              properties:
+                entitlement_id: {type: string, format: uuid}
+                kind: {type: string, enum: [time_seconds, data_bytes]}
+                amount: {type: integer, format: int64, minimum: 1}
+                reason: {type: string}
+                idempotency_key: {type: string}
+      responses:
+        "200": {description: Credit applied or original idempotent result returned}
+
+  /v1/support/cases/{caseId}/retry-provision:
+    post:
+      tags: [Entitlements]
+      operationId: retrySupportProvision
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string}, description: Stable operation key; may instead be supplied as idempotency_key in the JSON body.}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entitlement_id]
+              properties:
+                entitlement_id: {type: string, format: uuid}
+                idempotency_key: {type: string}
+      responses:
+        "200": {description: Provision outbox queued atomically with case audit}
+
+  /v1/support/cases/{caseId}/disconnect:
+    post:
+      tags: [Entitlements]
+      operationId: queueSupportSessionDisconnect
+      description: Queue an exact-session disconnect while preserving the entitlement and other devices. The case event, outbox job, action result, and immutable audit commit atomically.
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string}, description: Stable operation key; may instead be supplied as idempotency_key in the JSON body.}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entitlement_id, acct_unique_id, reason]
+              properties:
+                entitlement_id: {type: string, format: uuid}
+                acct_unique_id: {type: string}
+                reason: {type: string}
+                idempotency_key: {type: string}
+      responses:
+        "200": {description: Exact-session disconnect queued or original idempotent result returned}
+        "404": {description: Case, entitlement, or open accounting session not found}
+
+  /v1/support/cases/{caseId}/release-reservation:
+    post:
+      tags: [Entitlements]
+      operationId: releaseSupportReservation
+      description: Release one stale authorization reservation. Fresh accounting for the same slot is not closed.
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservation_id, reason]
+              properties:
+                reservation_id: {type: string, format: uuid}
+                reason: {type: string}
+                idempotency_key: {type: string}
+      responses:
+        "200": {description: Reservation released or original idempotent result returned}
+        "409": {description: Reservation is still fresh or does not belong to the case}
+
+  /v1/support/cases/{caseId}/transfer-device:
+    post:
+      tags: [Entitlements]
+      operationId: transferSupportDevice
+      description: Move a verified grant onto a new MAC using the existing takeover kick. Credentials are not rotated or returned.
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entitlement_id, new_mac, reason]
+              properties:
+                entitlement_id: {type: string, format: uuid}
+                new_mac: {type: string}
+                reason: {type: string}
+                idempotency_key: {type: string}
+      responses:
+        "200": {description: Device transfer queued or original idempotent result returned}
+
+  /v1/support/cases/{caseId}/retry-delivery:
+    post:
+      tags: [Entitlements]
+      operationId: retrySupportDelivery
+      description: Resend already-authorized reconnect instructions for the same entitlement and payment. Does not charge, issue a voucher, rotate credentials, or put secrets in the case timeline.
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entitlement_id, reason]
+              properties:
+                entitlement_id: {type: string, format: uuid}
+                reason: {type: string}
+                idempotency_key: {type: string}
+      responses:
+        "200": {description: Delivery retry queued or original idempotent result returned}
+        "409": {description: Entitlement is not yet provisioned or the payment is not authorized}
+
+  /v1/support/cases/{caseId}/replace-voucher:
+    post:
+      tags: [Entitlements]
+      operationId: replaceSupportVoucher
+      description: Owner-only access replacement. Voids an unused or unused-in-practice voucher and issues a linked unused replacement of the same package. Material usage is rejected. The plaintext code is never returned. Dual approval applies when the org policy requires it.
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [voucher_id, reason]
+              properties:
+                voucher_id: {type: string, format: uuid}
+                reason: {type: string}
+                idempotency_key: {type: string}
+      responses:
+        "200": {description: Replacement issued, pending dual approval, or original idempotent result returned}
+        "409": {description: Voucher has material usage, is already void, or is not linked to the case}
+
+  /v1/support/cases/{caseId}/refund-request:
+    post:
+      tags: [Entitlements]
+      operationId: requestSupportRefund
+      description: Owner-only finance request against an existing payment. Does not insert finance_refunds, charge, or cut access. Provider evidence still posts the money. Dual approval applies above the org kobo threshold.
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [payment_intent_id, amount_kobo, reason]
+              properties:
+                payment_intent_id: {type: string, format: uuid}
+                amount_kobo: {type: integer, format: int64, minimum: 1}
+                reason: {type: string}
+                idempotency_key: {type: string}
+      responses:
+        "200": {description: Refund request recorded as awaiting_provider or pending_approval}
+        "409": {description: Payment is not linked to the case}
+
+  /v1/support/cases/{caseId}/approvals:
+    post:
+      tags: [Entitlements]
+      operationId: approveSupportAction
+      description: Second owner applies a pending credit, replacement, or refund request. The requester cannot approve their own request.
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approval_id, reason]
+              properties:
+                approval_id: {type: string, format: uuid}
+                reason: {type: string}
+                idempotency_key: {type: string}
+      responses:
+        "200": {description: Pending action applied or original idempotent result returned}
+        "403": {description: Approver is not a different owner}
+
+  # ---------------------------------------------------------------------------
+  # Network sessions admin
+  # ---------------------------------------------------------------------------
+  /v1/sessions:
+    get:
+      tags: [Entitlements]
+      operationId: listNetworkSessions
+      summary: List network sessions and valid plans
+      description: One item per open AcctUniqueId, plus valid entitlements without an open session. Online requires accounting no older than the configured live-session window (default 150 seconds). bytes_used is the entitlement aggregate of closed bytes and every open session.
+      parameters:
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageCursor"
+      responses:
+        "200":
+          description: Session page and uncapped organization summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NetworkSession"
+                  summary:
+                    type: object
+                    properties:
+                      online_sessions: {type: integer}
+                      open_sessions: {type: integer}
+                      active_entitlements: {type: integer}
+                      stale_open_sessions: {type: integer}
+                      usage_mismatches: {type: integer}
+                  next_cursor:
+                    type: string
+                    nullable: true
+        "400":
+          description: Invalid limit or cursor
+
+  /v1/sessions/{entitlementId}/kick:
+    post:
+      tags: [Entitlements]
+      operationId: disconnectNetworkSession
+      summary: Disconnect one exact network session
+      parameters:
+        - $ref: "#/components/parameters/EntitlementId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: {type: string}
+                acct_unique_id:
+                  type: string
+                  description: AcctUniqueId from the session row. Supply this for targeted disconnects; omission is retained for one-release legacy compatibility.
+      responses:
+        "200":
+          description: Disconnect queued; it is not a NAS acknowledgement
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entitlement_id: {type: string, format: uuid}
+                  status: {type: string, example: kick_enqueued}
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -5267,6 +5601,63 @@ components:
         mac_address:
           type: string
       description: Provide restore_token OR phone+otp
+
+    NetworkSession:
+      type: object
+      properties:
+        entitlement_id: {type: string, format: uuid}
+        network_session_id:
+          type: string
+          description: RADIUS AcctUniqueId; empty only for a plan without an open network session.
+        radius_username: {type: string}
+        display_name: {type: string}
+        package_name: {type: string}
+        mac_address: {type: string, nullable: true}
+        framed_ip: {type: string, nullable: true}
+        nas_identifier: {type: string, nullable: true}
+        acct_session_id: {type: string, nullable: true}
+        phone: {type: string, nullable: true}
+        service_type: {type: string}
+        source: {type: string}
+        status:
+          type: string
+          description: Commercial entitlement state, independent of network freshness.
+        network_state:
+          type: string
+          enum: [online, accounting_delayed, plan_active, unknown]
+        accounting_freshness:
+          type: string
+          enum: [fresh, delayed, unknown]
+        expires_at: {type: string, format: date-time}
+        bytes_used:
+          type: integer
+          format: int64
+          description: Closed usage plus all open sessions for this entitlement.
+        bytes_limit: {type: integer, format: int64, nullable: true}
+        router_name: {type: string, nullable: true}
+        site_name: {type: string, nullable: true}
+        site_id: {type: string, format: uuid, nullable: true}
+        session_time_sec: {type: integer, format: int64, nullable: true}
+        input_octets: {type: integer, format: int64, nullable: true}
+        output_octets: {type: integer, format: int64, nullable: true}
+        total_octets:
+          type: integer
+          format: int64
+          description: This network session's counters, or final entitlement usage when no session is open.
+        online:
+          type: boolean
+          description: Compatibility alias for network_state=online.
+        acct_start_time: {type: string, format: date-time, nullable: true}
+        last_accounting_at: {type: string, format: date-time, nullable: true}
+        usage_as_of: {type: string, format: date-time, nullable: true}
+        usage_freshness:
+          type: string
+          enum: [live, delayed, final, unavailable]
+          description: Independent freshness of the usage projection; unavailable must not be rendered as zero usage.
+        voucher_code:
+          type: string
+          nullable: true
+          description: Masked voucher hint, never a full voucher code.
 
     Entitlement:
       type: object

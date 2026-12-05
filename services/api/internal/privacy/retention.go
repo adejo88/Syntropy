@@ -22,7 +22,9 @@ const DefaultRetentionDays = 90
 const stoppedRadacctBatch = 1000
 
 // deleteStoppedRadacctSQL removes stopped rows older than 90 days. Open rows
-// (acctstoptime IS NULL) stay. This statement does not touch radcheck.
+// (acctstoptime IS NULL) stay. Durable commercial usage remains in
+// entitlement_usage_sessions and entitlements.bytes_closed. This statement does
+// not touch radcheck.
 const deleteStoppedRadacctSQL = `
 DELETE FROM radacct
 WHERE ctid IN (

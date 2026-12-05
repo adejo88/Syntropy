@@ -29,6 +29,7 @@ npm-debug.log*
 
 # Go
 services/api/bin/
+services/hub-agent/bin/
 *.test
 coverage.out
 vendor/

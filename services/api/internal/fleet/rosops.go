@@ -34,7 +34,8 @@ const (
 	OpActionDisableFactoryAdmin = "disable_factory_admin"
 	// OpActionDisconnectSession is the CoA-fallback guarded action: removes the
 	// hotspot active session for Params["user"] via the ROS API channel when
-	// RADIUS CoA gets no ACK (device-verified 2026-10-05).
+	// RADIUS CoA gets no ACK (device-verified 2026-10-05). Params["session_id"]
+	// restricts the removal to one accounting session.
 	OpActionDisconnectSession = "disconnect_session"
 	// OpActionEnsureCoASource mirrors ros.OpEnsureCoASource. It is the only
 	// push that may write /radius, and only to register the hub tunnel address.

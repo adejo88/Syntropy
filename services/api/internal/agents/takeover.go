@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -28,6 +29,27 @@ const (
 	// sessionLiveWindow matches the FreeRADIUS simultaneous-use window.
 	sessionLiveWindow = "150 seconds"
 )
+
+func (s *Service) liveWindow() string {
+	if s != nil && s.freshAfter > 0 {
+		return fmt.Sprintf("%d seconds", int(s.freshAfter.Seconds()))
+	}
+	return sessionLiveWindow
+}
+
+// WithFreshAfter sets the live-session window used to decide whether a phone
+// is still online during takeover.
+func (s *Service) WithFreshAfter(d time.Duration) *Service {
+	if d > 0 {
+		s.freshAfter = d
+	}
+	return s
+}
+
+// ClaimDevice records a verified MAC as the current device of a grant.
+func ClaimDevice(ctx context.Context, q execQuerier, entID uuid.UUID, mac string, routerID *uuid.UUID, reason, prevMAC string) error {
+	return claimDevice(ctx, q, entID, mac, routerID, reason, prevMAC)
+}
 
 // takeoverKicker ends the old phone's session (outbox.TakeoverKicker).
 type takeoverKicker interface {
@@ -90,7 +112,7 @@ func (s *Service) takeoverGrant(ctx context.Context, tx pgx.Tx, voucherID, orgID
 		return deny("VOUCHER_TAKEOVER_LIMIT", ErrTakeoverLimit)
 	}
 
-	cands, err := takeoverCandidates(ctx, tx, voucherID, orgID, routerID)
+	cands, err := takeoverCandidates(ctx, tx, voucherID, orgID, routerID, s.liveWindow())
 	if err != nil {
 		return out, err
 	}
@@ -175,7 +197,10 @@ func (s *Service) takeoverGrant(ctx context.Context, tx pgx.Tx, voucherID, orgID
 // takeoverCandidates are this voucher's live grants in routerID's site, each with
 // whether a phone is online on it now (an open session updated inside the
 // simultaneous-use window).
-func takeoverCandidates(ctx context.Context, tx pgx.Tx, voucherID, orgID, routerID uuid.UUID) ([]takeoverCandidate, error) {
+func takeoverCandidates(ctx context.Context, tx pgx.Tx, voucherID, orgID, routerID uuid.UUID, liveWindow string) ([]takeoverCandidate, error) {
+	if liveWindow == "" {
+		liveWindow = sessionLiveWindow
+	}
 	rows, err := tx.Query(ctx, `
 		SELECT e.id, e.status, e.source, e.expires_at, e.bytes_used, e.bytes_limit,
 		       COALESCE(NULLIF(sb.radius_username, ''), e.radius_username, ''),
@@ -224,7 +249,7 @@ func takeoverCandidates(ctx context.Context, tx pgx.Tx, voucherID, orgID, router
 			       COALESCE(acctupdatetime, acctstarttime) > NOW() - $2::interval
 			FROM radacct WHERE username = $1 AND acctstoptime IS NULL
 			ORDER BY acctstarttime DESC LIMIT 1
-		`, out[i].username, sessionLiveWindow).Scan(&sess, &calling, &live)
+		`, out[i].username, liveWindow).Scan(&sess, &calling, &live)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}

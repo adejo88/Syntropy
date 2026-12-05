@@ -41,6 +41,7 @@ type Voucher = {
 const AGENT_TOKEN_KEY = "syntropy_agent_token";
 const AGENT_ID_KEY = "syntropy_agent_id";
 const AGENT_BALANCE_KEY = "syntropy_agent_balance";
+const AGENT_ORG_NAME_KEY = "syntropy_agent_org_name";
 
 function subscribeStorage(onStoreChange: () => void) {
   window.addEventListener("storage", onStoreChange);
@@ -51,13 +52,15 @@ function getAgentSnapshot() {
   const token = localStorage.getItem(AGENT_TOKEN_KEY) ?? "";
   const agentId = localStorage.getItem(AGENT_ID_KEY) ?? "";
   const bal = localStorage.getItem(AGENT_BALANCE_KEY);
+  const orgName = localStorage.getItem(AGENT_ORG_NAME_KEY) ?? "";
   if (!token || !agentId) {
-    return JSON.stringify({ token: "", agentId: "", balance: null });
+    return JSON.stringify({ token: "", agentId: "", balance: null, orgName: "" });
   }
   return JSON.stringify({
     token,
     agentId,
     balance: bal != null ? Number(bal) : null,
+    orgName,
   });
 }
 
@@ -65,21 +68,24 @@ export default function AgentConsole() {
   const stored = useSyncExternalStore(
     subscribeStorage,
     getAgentSnapshot,
-    () => JSON.stringify({ token: "", agentId: "", balance: null }),
+    () => JSON.stringify({ token: "", agentId: "", balance: null, orgName: "" }),
   );
   const parsed = JSON.parse(stored) as {
     token: string;
     agentId: string;
     balance: number | null;
+    orgName?: string;
   };
   const [session, setSession] = useState<{
     token: string;
     agentId: string;
     balance: number | null;
+    orgName: string;
   } | null>(null);
   const token = session?.token ?? parsed.token;
   const agentId = session?.agentId ?? parsed.agentId;
   const balance = session?.balance ?? parsed.balance;
+  const orgName = session?.orgName ?? parsed.orgName ?? "";
 
   const [phone, setPhone] = useState("");
   const [pin, setPin] = useState("");
@@ -111,16 +117,24 @@ export default function AgentConsole() {
         return;
       }
       const data = await res.json();
+      const signedInOrg =
+        typeof data.agent?.org_name === "string" ? data.agent.org_name.trim() : "";
       localStorage.setItem(AGENT_TOKEN_KEY, data.access_token);
       localStorage.setItem(AGENT_ID_KEY, data.agent.id);
       localStorage.setItem(
         AGENT_BALANCE_KEY,
         String(data.agent.wallet_balance_kobo),
       );
+      if (signedInOrg) {
+        localStorage.setItem(AGENT_ORG_NAME_KEY, signedInOrg);
+      } else {
+        localStorage.removeItem(AGENT_ORG_NAME_KEY);
+      }
       setSession({
         token: data.access_token,
         agentId: data.agent.id,
         balance: data.agent.wallet_balance_kobo,
+        orgName: signedInOrg,
       });
       setCodes([]);
       toast.success("Signed in");
@@ -176,6 +190,7 @@ export default function AgentConsole() {
           token: prev?.token ?? token,
           agentId: prev?.agentId ?? agentId,
           balance: data.agent.wallet_balance_kobo,
+          orgName: prev?.orgName ?? orgName,
         }));
       }
       toast.success(`Issued ${data.vouchers?.length ?? 0} vouchers`);
@@ -190,7 +205,8 @@ export default function AgentConsole() {
     localStorage.removeItem(AGENT_TOKEN_KEY);
     localStorage.removeItem(AGENT_ID_KEY);
     localStorage.removeItem(AGENT_BALANCE_KEY);
-    setSession({ token: "", agentId: "", balance: null });
+    localStorage.removeItem(AGENT_ORG_NAME_KEY);
+    setSession({ token: "", agentId: "", balance: null, orgName: "" });
     setCodes([]);
     setPrintLines([]);
     setError(null);
@@ -206,7 +222,7 @@ export default function AgentConsole() {
           package_name: "Wi‑Fi access",
           expires_label: "90 days",
         })),
-        { layout: "a4-compact-24", showQr: true, showPrice: true,
+        { brand: orgName, layout: "a4-compact-24", showQr: true, showPrice: true,
           // Agent sessions carry no site context (org-scoped resellers), and a
           // portal QR without the /p/<slug> path encodes a URL nothing serves.
           // Encode the bare code — it scans to text the guest can type.
@@ -221,10 +237,11 @@ export default function AgentConsole() {
       const { buildVoucherEscPos, printThermalEscPos } = await import(
         "@/lib/ble-thermal"
       );
+      const issuer = orgName.trim() || "Syntropy";
       const payload = buildVoucherEscPos({
-        title: "Syntropy Voucher",
+        title: `${issuer} Voucher`,
         codes: codes.map((c) => c.code),
-        footer: "Syntropy POS",
+        footer: `${issuer} POS`,
       });
       const result = await printThermalEscPos(payload);
       if (result.written) {

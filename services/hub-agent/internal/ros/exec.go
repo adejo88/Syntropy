@@ -32,8 +32,9 @@ const (
 	// other /user op. Mirrors fleet.OpActionDisableFactoryAdmin.
 	OpDisableFactoryAdmin = "disable_factory_admin"
 	// OpDisconnectSession is a guarded special action (CoA fallback): hub-agent
-	// removes the hotspot active session for Params["user"] — used when RADIUS
-	// CoA Disconnect gets no ACK (device-verified 2026-10-05: RouterOS 7.24
+	// removes the hotspot active session for Params["user"], optionally narrowed
+	// by Params["session_id"] — used when RADIUS CoA Disconnect gets no ACK
+	// (device-verified 2026-10-05: RouterOS 7.24
 	// silently drops CoA for sessions whose acct-session-id it does not
 	// recognize). Mirrors fleet.OpActionDisconnectSession.
 	OpDisconnectSession = "disconnect_session"
@@ -181,8 +182,11 @@ func ValidateOps(ops []Op) error {
 		if op.Action == OpDisconnectSession {
 			// CoA fallback (RB bench): the ONLY way to touch
 			// /ip/hotspot/active through the push plane.
-			if op.Menu != "/ip/hotspot/active" || len(op.Params) != 1 || op.Params["user"] == "" {
-				return fmt.Errorf("op %d: disconnect_session requires params.user", i)
+			if op.Menu != "/ip/hotspot/active" || op.Params["user"] == "" || len(op.Params) > 2 {
+				return fmt.Errorf("op %d: disconnect_session requires params.user and optional params.session_id", i)
+			}
+			if len(op.Params) == 2 && op.Params["session_id"] == "" {
+				return fmt.Errorf("op %d: disconnect_session session_id must not be empty", i)
 			}
 			continue
 		}
@@ -1132,7 +1136,11 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 		if user == "" {
 			return false, "disconnect_session requires params.user", ""
 		}
-		replies, err := api.talk([]string{"/ip/hotspot/active/print", "?user=" + user})
+		query := []string{"/ip/hotspot/active/print", "?user=" + user}
+		if sessionID := op.Params["session_id"]; sessionID != "" {
+			query = append(query, "?session-id="+sessionID)
+		}
+		replies, err := api.talk(query)
 		if err != nil {
 			return false, err.Error(), ""
 		}
@@ -1141,7 +1149,7 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 		}
 		ids := allRowIDs(replies)
 		if len(ids) == 0 {
-			return true, "", "no active session for user; skipped"
+			return true, "", "no matching active session; skipped"
 		}
 		words := []string{"/ip/hotspot/active/remove"}
 		for _, id := range ids {

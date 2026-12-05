@@ -63,6 +63,32 @@ func syncAppPermissions(databaseURL string) error {
 				GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO syntropy_app;
 				ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO syntropy_app;
 				ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO syntropy_app;
+				-- Later GRANT ALL TABLES migrations (000089 and earlier) reopen
+				-- these. Restore the 000047–000049 restrictions every startup.
+				IF to_regclass('public.finance_journals') IS NOT NULL THEN
+					REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON finance_accounts, finance_journals, finance_lines FROM syntropy_app;
+					GRANT SELECT ON finance_accounts, finance_journals, finance_lines TO syntropy_app;
+				END IF;
+				IF to_regclass('public.finance_contracts') IS NOT NULL THEN
+					REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON finance_contracts FROM syntropy_app;
+					GRANT SELECT ON finance_contracts TO syntropy_app;
+				END IF;
+				IF to_regclass('public.payments') IS NOT NULL THEN
+					REVOKE UPDATE, DELETE, TRUNCATE ON payments FROM syntropy_app;
+				END IF;
+				IF to_regclass('public.customer_wallet_txns') IS NOT NULL THEN
+					REVOKE UPDATE, DELETE, TRUNCATE ON customer_wallet_txns FROM syntropy_app;
+				END IF;
+				IF to_regclass('public.wallet_ledger') IS NOT NULL THEN
+					REVOKE UPDATE, DELETE, TRUNCATE ON wallet_ledger FROM syntropy_app;
+				END IF;
+				IF to_regclass('public.audit_logs') IS NOT NULL THEN
+					REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM syntropy_app;
+				END IF;
+				IF to_regclass('public.platform_plans') IS NOT NULL THEN
+					REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON platform_plans FROM syntropy_app;
+					GRANT SELECT ON platform_plans TO syntropy_app;
+				END IF;
 			END IF;
 		END $$;
 		DO $$

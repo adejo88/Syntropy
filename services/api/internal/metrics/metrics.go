@@ -32,6 +32,64 @@ func AddRadacctRowsDeleted(n int64) {
 	}
 }
 
+var AccountingSyncSuccessNanos atomic.Int64
+var AccountingSyncDurationNanos atomic.Int64
+var AccountingSyncFailures atomic.Int64
+var AccountingMissingStarts atomic.Int64
+var AccountingStaleOpen atomic.Int64
+var AccountingUsageMismatches atomic.Int64
+var AccountingCounterRegressions atomic.Int64
+var AccountingFreshClosedSessions atomic.Int64
+var AccountingStaleClosed atomic.Int64
+var AccountingCoAACKs atomic.Int64
+var AccountingCoANAKs atomic.Int64
+var AccountingCoAFailures atomic.Int64
+var AccountingCoARouterFallbacks atomic.Int64
+var AccountingMismatchStreak atomic.Int64
+
+func NoteAccountingSyncDuration(d time.Duration) {
+	if d >= 0 {
+		AccountingSyncDurationNanos.Store(int64(d))
+	}
+}
+
+func NoteCoAResponse(respCode string, accepted bool, err error) {
+	if err != nil {
+		AccountingCoAFailures.Add(1)
+	}
+	if accepted {
+		AccountingCoAACKs.Add(1)
+	} else if respCode != "" {
+		AccountingCoANAKs.Add(1)
+	}
+}
+
+func NoteCoARouterFallback() {
+	AccountingCoARouterFallbacks.Add(1)
+}
+
+func NoteAccountingSync(err error) {
+	if err != nil {
+		AccountingSyncFailures.Add(1)
+		return
+	}
+	AccountingSyncSuccessNanos.Store(time.Now().UnixNano())
+}
+
+func SetAccountingHealth(missingStarts, staleOpen, usageMismatches, counterRegressions, freshClosedSessions int) {
+	AccountingMissingStarts.Store(int64(missingStarts))
+	AccountingStaleOpen.Store(int64(staleOpen))
+	AccountingUsageMismatches.Store(int64(usageMismatches))
+	AccountingCounterRegressions.Store(int64(counterRegressions))
+	AccountingFreshClosedSessions.Store(int64(freshClosedSessions))
+}
+
+func AddAccountingStaleClosed(n int) {
+	if n > 0 {
+		AccountingStaleClosed.Add(int64(n))
+	}
+}
+
 // rate-limit denials are process-local, same as the limiter. A line is
 // written at most once a minute per route and scope while denies continue.
 var rateDenies sync.Map

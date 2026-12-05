@@ -24,4 +24,17 @@ void main() {
     expect(planLength(86400), '1 day');
     expect(planLength(7200), '2 hours');
   });
+
+  test('voucherIssuerName uses the organisation name and falls back to Syntropy', () {
+    expect(voucherIssuerName('UCL Bauchi Park'), 'UCL Bauchi Park');
+    expect(voucherIssuerName('  Cafe WiFi  '), 'Cafe WiFi');
+    expect(voucherIssuerName(null), 'Syntropy');
+    expect(voucherIssuerName(''), 'Syntropy');
+    expect(voucherIssuerName('   '), 'Syntropy');
+  });
+
+  test('voucherIssuerMark uppercases the organisation for print cards', () {
+    expect(voucherIssuerMark('UCL Bauchi Park'), 'UCL BAUCHI PARK');
+    expect(voucherIssuerMark(''), 'SYNTROPY');
+  });
 }

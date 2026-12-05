@@ -43,6 +43,9 @@ var (
 	ErrDeviceLocked = errors.New("voucher bound to another device")
 	// ErrWrongSite: a real code redeemed at a hotspot its grant was not bought on.
 	ErrWrongSite = errors.New("voucher belongs to another location")
+	// ErrRedeemByPassed: unused code whose vouchers.redeem_by shelf life has elapsed.
+	// Existing grants keep entitlements.expires_at.
+	ErrRedeemByPassed = errors.New("voucher shelf life has passed")
 )
 
 // restoreIssuer issues a one-time restore token for an active entitlement.
@@ -61,6 +64,7 @@ type Service struct {
 	platformBilling bool
 	takeover        bool
 	kicker          takeoverKicker
+	freshAfter      time.Duration
 }
 
 // NewService constructs agents Service.
@@ -422,10 +426,10 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 		}
 		err = tx.QueryRow(ctx, `
 			INSERT INTO vouchers (
-				org_id, code_hash, code_hash_keyed, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at,
+				org_id, code_hash, code_hash_keyed, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at, redeem_by,
 				code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version
 			)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8, NOW() + interval '90 days', $9,$10,$11,$12)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8, NOW() + interval '90 days', NOW() + interval '90 days', $9,$10,$11,$12)
 			RETURNING id
 		`, orgID, sum, true, hint, snap, unitPrice, agentID, batchID,
 			nullBytes(env.Ciphertext), nullBytes(env.DEKWrapped), nullStr(env.KeyID), nullInt(env.KeyVersion),
@@ -517,6 +521,7 @@ type VoucherListItem struct {
 	RateLimit   string          `json:"rate_limit,omitempty"`
 	BatchID     *uuid.UUID      `json:"batch_id,omitempty"`
 	ExpiresAt   *time.Time      `json:"expires_at,omitempty"`
+	RedeemBy    *time.Time      `json:"redeem_by,omitempty"`
 	RedeemedAt  *time.Time      `json:"redeemed_at,omitempty"`
 	CreatedAt   time.Time       `json:"created_at"`
 	Reprintable bool            `json:"reprintable"`
@@ -530,7 +535,7 @@ func (s *Service) ListVouchers(ctx context.Context, orgID uuid.UUID, status stri
 	}
 	q := `
 		SELECT id, COALESCE(code_hint,''), status, price_kobo, package_snapshot,
-		       batch_id, expires_at, redeemed_at, created_at,
+		       batch_id, expires_at, redeem_by, redeemed_at, created_at,
 		       (code_ciphertext IS NOT NULL AND octet_length(code_ciphertext) > 0)
 		FROM vouchers WHERE org_id = $1`
 	args := []any{orgID}
@@ -552,7 +557,7 @@ func (s *Service) ListVouchers(ctx context.Context, orgID uuid.UUID, status stri
 	for rows.Next() {
 		var it VoucherListItem
 		if err := rows.Scan(&it.ID, &it.CodeHint, &it.Status, &it.PriceKobo, &it.Snapshot,
-			&it.BatchID, &it.ExpiresAt, &it.RedeemedAt, &it.CreatedAt, &it.Reprintable); err != nil {
+			&it.BatchID, &it.ExpiresAt, &it.RedeemBy, &it.RedeemedAt, &it.CreatedAt, &it.Reprintable); err != nil {
 			return nil, err
 		}
 		var m map[string]any
@@ -671,13 +676,14 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 		snap      json.RawMessage
 		price     int64
 		keyedHash bool
+		redeemBy  *time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT id, status, package_snapshot, price_kobo, code_hash_keyed
+		SELECT id, status, package_snapshot, price_kobo, code_hash_keyed, redeem_by
 		FROM vouchers
 		WHERE org_id = $1 AND code_hash IN ($2, $3)
 		FOR UPDATE
-	`, orgID, keyed, voucherhash.LegacyHash(code)).Scan(&vID, &status, &snap, &price, &keyedHash)
+	`, orgID, keyed, voucherhash.LegacyHash(code)).Scan(&vID, &status, &snap, &price, &keyedHash, &redeemBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeFailure, "VOUCHER_NOT_FOUND", code, routerSlug, mac, nil)
 		return out, ErrNotFound
@@ -700,10 +706,15 @@ func (s *Service) RedeemVoucher(ctx context.Context, code, routerSlug, mac strin
 	if status != "unused" {
 		return s.resumeRedeemed(ctx, tx, vID, orgID, grouped, routerSlug, mac)
 	}
+
 	if resumed, ok, err := s.resumeMatchingGrant(ctx, tx, vID, orgID, routerID, grouped, mac, routerSlug); err != nil {
 		return out, err
 	} else if ok {
 		return resumed, nil
+	}
+	if redeemBy != nil && !redeemBy.After(time.Now().UTC()) {
+		s.auditRedeemAttempt(ctx, &orgID, auditlog.OutcomeDenied, "VOUCHER_REDEEM_BY", code, routerSlug, mac, &vID)
+		return out, ErrRedeemByPassed
 	}
 
 	var m map[string]any
@@ -1286,9 +1297,9 @@ func (s *Service) InsertPaidVoucher(ctx context.Context, tx pgx.Tx, orgID, packa
 	var id uuid.UUID
 	err = tx.QueryRow(ctx, `
 		INSERT INTO vouchers (
-			org_id, code_hash, code_hash_keyed, code_hint, package_snapshot, price_kobo, batch_id, expires_at,
+			org_id, code_hash, code_hash_keyed, code_hint, package_snapshot, price_kobo, batch_id, expires_at, redeem_by,
 			code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version
-		) VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + interval '90 days', $8,$9,$10,$11)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + interval '90 days', NOW() + interval '90 days', $8,$9,$10,$11)
 		RETURNING id
 	`, orgID, sum, true, hint, snap, price, batchID,
 		nullBytes(env.Ciphertext), nullBytes(env.DEKWrapped), nullStr(env.KeyID), nullInt(env.KeyVersion),

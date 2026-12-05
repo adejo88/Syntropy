@@ -80,6 +80,7 @@ func TestRedeemErrorsCountOnlyWrongCodes(t *testing.T) {
 		{ErrWrongSite, http.StatusForbidden, "VOUCHER_WRONG_SITE", false},
 		{ErrVoucherUsed, http.StatusConflict, "VOUCHER_USED", false},
 		{ErrSessionExpired, http.StatusGone, "SESSION_EXPIRED", false},
+		{ErrRedeemByPassed, http.StatusGone, "VOUCHER_REDEEM_BY", false},
 		{ErrRateLimited, http.StatusTooManyRequests, "RATE_LIMITED", false},
 	}
 	for _, c := range cases {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"github.com/salanium/syntropy/services/api/internal/orgpurge"
 	"github.com/salanium/syntropy/services/api/internal/platformhealth"
 	"github.com/salanium/syntropy/services/api/internal/platformmail"
@@ -21,6 +22,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/gateway"
 	"github.com/salanium/syntropy/services/api/internal/grace"
 	"github.com/salanium/syntropy/services/api/internal/kms"
+	"github.com/salanium/syntropy/services/api/internal/metrics"
 	"github.com/salanium/syntropy/services/api/internal/monnify"
 	"github.com/salanium/syntropy/services/api/internal/nomba"
 	"github.com/salanium/syntropy/services/api/internal/opay"
@@ -100,7 +102,8 @@ func main() {
 	paySvc := payments.NewService(pool, fleetSvc, pkgSvc, credSvc, psClient, cfg.PublicPortalBase).WithGateways(gwReg)
 	runner := outbox.NewRunner(pool, prov, hub, cm, gr).WithFleet(fleetSvc).WithPayments(paySvc).WithRadiusSecret(cfg.RadiusSecret).
 		WithCompensation(comp).
-		WithRetention(retention.NewService(pool, cm))
+		WithRetention(retention.NewService(pool, cm)).
+		WithAccountingWindows(cfg.AccountingFreshAfter, cfg.AccountingStaleAfter)
 	if cfg.PlatformBilling {
 		runner = runner.WithPlatformSweep(cfg.PlatformPastDueDays)
 	}
@@ -115,7 +118,9 @@ func main() {
 	go serveWorkerHealth(cfg.WorkerHealthAddr)
 
 	// FR-52: worker, outbox, radius and wireguard heartbeats from DB data only.
-	go platformhealth.Loop(ctx, "worker", func(c context.Context) error { return platformhealth.ReportWorker(c, pool) })
+	go platformhealth.Loop(ctx, "worker", func(c context.Context) error {
+		return platformhealth.ReportWorkerAccounting(c, pool, cfg.AccountingFreshAfter)
+	})
 
 	// FR-66: platform email (owner invites, reset links) through Resend.
 	// FR-76: purge orgs deleted more than 30 days ago (hourly).
@@ -157,6 +162,23 @@ func serveWorkerHealth(addr string) {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok","component":"worker"}`))
+	})
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		fmt.Fprintf(w, "syntropy_accounting_sync_success_timestamp_seconds %d\n", metrics.AccountingSyncSuccessNanos.Load()/int64(time.Second))
+		fmt.Fprintf(w, "syntropy_accounting_sync_duration_seconds %g\n", float64(metrics.AccountingSyncDurationNanos.Load())/float64(time.Second))
+		fmt.Fprintf(w, "syntropy_accounting_sync_failures_total %d\n", metrics.AccountingSyncFailures.Load())
+		fmt.Fprintf(w, "syntropy_accounting_missing_starts %d\n", metrics.AccountingMissingStarts.Load())
+		fmt.Fprintf(w, "syntropy_accounting_stale_open %d\n", metrics.AccountingStaleOpen.Load())
+		fmt.Fprintf(w, "syntropy_accounting_usage_mismatches %d\n", metrics.AccountingUsageMismatches.Load())
+		fmt.Fprintf(w, "syntropy_accounting_counter_regressions %d\n", metrics.AccountingCounterRegressions.Load())
+		fmt.Fprintf(w, "syntropy_accounting_fresh_closed_sessions %d\n", metrics.AccountingFreshClosedSessions.Load())
+		fmt.Fprintf(w, "syntropy_accounting_stale_closed_total %d\n", metrics.AccountingStaleClosed.Load())
+		fmt.Fprintf(w, "syntropy_accounting_coa_acks_total %d\n", metrics.AccountingCoAACKs.Load())
+		fmt.Fprintf(w, "syntropy_accounting_coa_naks_total %d\n", metrics.AccountingCoANAKs.Load())
+		fmt.Fprintf(w, "syntropy_accounting_coa_failures_total %d\n", metrics.AccountingCoAFailures.Load())
+		fmt.Fprintf(w, "syntropy_accounting_coa_router_fallbacks_total %d\n", metrics.AccountingCoARouterFallbacks.Load())
+		fmt.Fprintf(w, "syntropy_accounting_mismatch_streak %d\n", metrics.AccountingMismatchStreak.Load())
 	})
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 3 * time.Second}
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

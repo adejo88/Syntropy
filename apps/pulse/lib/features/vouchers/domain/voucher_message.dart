@@ -31,6 +31,17 @@ String deviceCountLabel(int count) {
   return n == 1 ? '1 device' : '$n devices';
 }
 
+const kDefaultVoucherIssuer = 'Syntropy';
+
+/// Tenant organisation on the voucher. Blank names fall back to the platform.
+String voucherIssuerName(String? name) {
+  final trimmed = name?.trim() ?? '';
+  return trimmed.isEmpty ? kDefaultVoucherIssuer : trimmed;
+}
+
+/// Print/share mark. Thermal, A4, and the digital pass already uppercase the brand.
+String voucherIssuerMark(String? name) => voucherIssuerName(name).toUpperCase();
+
 /// Customer-facing copy. Core stores WhatsApp and Telegram credentials for the
 /// org's own ops channel, not for handing a code to one customer, so the phone
 /// sends this text through the operator's apps.
@@ -52,12 +63,13 @@ String formatTicketMessage({
   int durationSec = 0,
   int sharedUsers = 1,
   String portalUrl = 'https://connect.syntropy.com.ng',
+  String? orgName,
 }) {
   final code = voucher.code;
   final price = formatNaira(voucher.priceKobo);
   final dur = durationSec > 0 ? planLength(durationSec) : 'Active on login';
   final plan = planName.isEmpty ? 'Wi-Fi Access' : planName;
-  return '🎟️ SYNTROPY WI-FI ACCESS PASS\n'
+  return '🎟️ ${voucherIssuerMark(orgName)} WI-FI ACCESS PASS\n'
       '━━━━━━━━━━━━━━━━━━━━\n'
       'Plan: $plan\n'
       'Price: $price\n'

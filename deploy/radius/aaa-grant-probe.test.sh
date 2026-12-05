@@ -97,6 +97,21 @@ out=$(env -i PATH="$tmp/nopsql" HOME="$tmp" SYNTROPY_RADIUS_DB_HOST=postgres SYN
 printf '%s' "$out" | grep -qi 'unverified\|cannot run' \
   || fail "without psql the probe must warn that grants are unverified"
 
+# --- accounting write grants are health-gated with zero-row statements -------
+write_sql=$("$PROBE" --print-write-sql)
+printf '%s' "$write_sql" | grep -q '^BEGIN;$' || fail "write probe must start a transaction"
+printf '%s' "$write_sql" | grep -q 'INSERT INTO radacct' || fail "write probe must prove radacct INSERT"
+printf '%s' "$write_sql" | grep -q 'UPDATE radacct' || fail "write probe must prove radacct UPDATE"
+printf '%s' "$write_sql" | grep -q 'INSERT INTO radpostauth' || fail "write probe must prove radpostauth INSERT"
+printf '%s' "$write_sql" | grep -q '^ROLLBACK;$' || fail "write probe must roll back every synthetic statement"
+printf '%s' "$write_sql" | grep -q 'WHERE FALSE' || fail "write probe must use zero-row writes"
+if printf '%s' "$write_sql" | grep -q 'VALUES'; then
+  fail "write probe must not insert literal customer rows"
+fi
+if printf '%s' "$write_sql" | grep -q 'COMMIT'; then
+  fail "write probe must never commit synthetic accounting"
+fi
+
 # --- healthcheck wiring: the probe must actually gate readiness -------------
 grep -q 'aaa-grant-probe.sh' healthcheck.sh || fail "healthcheck must run the AAA grant probe"
 grep -q 'UNHEALTHY' healthcheck.sh || fail "healthcheck must report unhealthy on probe failure"

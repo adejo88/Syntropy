@@ -2066,6 +2066,8 @@ paths:
                 hotspot_login: null
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          description: Unused code past redeem_by, or session expired
         "422":
           $ref: "#/components/responses/Unprocessable"
         "429":
@@ -2122,6 +2124,8 @@ paths:
                   hotspot_login: null
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          description: Unused code past redeem_by, or session expired
         "422":
           $ref: "#/components/responses/Unprocessable"
         "429":
@@ -3977,6 +3981,153 @@ paths:
                   recovery_token: {type: string}
         '403': {description: Owner/admin required}
         '404': {description: Account not found in operator organization}
+
+  /v1/support/cases:
+    get:
+      tags: [Entitlements]
+      operationId: listSupportCases
+      responses:
+        "200": {description: Tenant-scoped support cases}
+    post:
+      tags: [Entitlements]
+      operationId: createSupportCase
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [complaint, reported_at, customer_timezone]
+              properties:
+                complaint: {type: string}
+                details: {type: string}
+                severity: {type: string, enum: [low, normal, high, urgent]}
+                voucher_id: {type: string, format: uuid, nullable: true}
+                entitlement_id: {type: string, format: uuid, nullable: true}
+                payment_intent_id: {type: string, format: uuid, nullable: true}
+                reported_at: {type: string, format: date-time}
+                customer_timezone: {type: string, example: Africa/Lagos}
+      responses:
+        "201": {description: Case created with an atomic audit event}
+
+  /v1/support/cases/{caseId}:
+    get:
+      tags: [Entitlements]
+      operationId: getSupportTimeline
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Case timeline, customer-safe statement, and recommended recovery}
+
+  /v1/support/cases/{caseId}/events:
+    post:
+      tags: [Entitlements]
+      operationId: appendSupportCaseEvent
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Event and immutable audit appended}
+
+  /v1/support/cases/{caseId}/credits:
+    post:
+      tags: [Entitlements]
+      operationId: applySupportServiceCredit
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Credit applied, queued for dual approval, or original idempotent result}
+
+  /v1/support/cases/{caseId}/retry-provision:
+    post:
+      tags: [Entitlements]
+      operationId: retrySupportProvision
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Provision outbox queued atomically with case audit}
+
+  /v1/support/cases/{caseId}/disconnect:
+    post:
+      tags: [Entitlements]
+      operationId: queueSupportSessionDisconnect
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Exact-session disconnect queued}
+
+  /v1/support/cases/{caseId}/release-reservation:
+    post:
+      tags: [Entitlements]
+      operationId: releaseSupportReservation
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Stale reservation released}
+
+  /v1/support/cases/{caseId}/transfer-device:
+    post:
+      tags: [Entitlements]
+      operationId: transferSupportDevice
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Device transfer queued}
+
+  /v1/support/cases/{caseId}/retry-delivery:
+    post:
+      tags: [Entitlements]
+      operationId: retrySupportDelivery
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Delivery retry queued}
+
+  /v1/support/cases/{caseId}/replace-voucher:
+    post:
+      tags: [Entitlements]
+      operationId: replaceSupportVoucher
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Linked unused replacement issued or pending dual approval}
+
+  /v1/support/cases/{caseId}/refund-request:
+    post:
+      tags: [Entitlements]
+      operationId: requestSupportRefund
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Refund request recorded; never posts finance_refunds}
+
+  /v1/support/cases/{caseId}/approvals:
+    post:
+      tags: [Entitlements]
+      operationId: approveSupportAction
+      parameters:
+        - {name: caseId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Second owner applied the pending action}
+
+  /v1/sessions:
+    get:
+      tags: [Entitlements]
+      operationId: listNetworkSessions
+      parameters:
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageCursor"
+      responses:
+        "200":
+          description: Session page and organization summary including stale_open_sessions and usage_mismatches
+
+  /v1/sessions/{entitlementId}/kick:
+    post:
+      tags: [Entitlements]
+      operationId: disconnectNetworkSession
+      parameters:
+        - $ref: "#/components/parameters/EntitlementId"
+      responses:
+        "200": {description: Exact-session disconnect queued}
 
 components:
   securitySchemes:

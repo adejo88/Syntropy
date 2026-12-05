@@ -50,3 +50,34 @@ func TestFoldedUsageIgnoresNegative(t *testing.T) {
 		t.Fatalf("closed=%d used=%d", closed, used)
 	}
 }
+
+func TestFoldCheckpointAcceptsLateFinalCountersOnce(t *testing.T) {
+	delta, next, regression := FoldCheckpoint(0, 104_857_727)
+	if delta != 104_857_727 || next != 104_857_727 || regression {
+		t.Fatalf("late final: delta=%d next=%d regression=%v", delta, next, regression)
+	}
+	delta, next, regression = FoldCheckpoint(next, 104_857_727)
+	if delta != 0 || next != 104_857_727 || regression {
+		t.Fatalf("duplicate final: delta=%d next=%d regression=%v", delta, next, regression)
+	}
+}
+
+func TestCombinedOctetsFoldsGigawordsPast4GiB(t *testing.T) {
+	if got := CombinedOctets(1, 1); got != (1<<32)+1 {
+		t.Fatalf("4GiB+1 = %d", got)
+	}
+	if got := CombinedOctets(-3, -1); got != 0 {
+		t.Fatalf("negatives = %d", got)
+	}
+	delta, next, regression := FoldCheckpoint(0, CombinedOctets(0, 1)+100)
+	if regression || delta != (1<<32)+100 || next != delta {
+		t.Fatalf("late >4GiB fold delta=%d next=%d regression=%v", delta, next, regression)
+	}
+}
+
+func TestFoldCheckpointFlagsCounterRegressionWithoutSubtracting(t *testing.T) {
+	delta, next, regression := FoldCheckpoint(100, 90)
+	if delta != 0 || next != 100 || !regression {
+		t.Fatalf("delta=%d next=%d regression=%v", delta, next, regression)
+	}
+}

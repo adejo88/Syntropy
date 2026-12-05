@@ -56,14 +56,16 @@ export default function AdminAgentsPage() {
   const [issuedCodes, setIssuedCodes] = useState<string[]>([]);
   const [issuedPackageName, setIssuedPackageName] = useState("");
   const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
+  const [orgName, setOrgName] = useState("");
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [aRes, pRes] = await Promise.all([
+      const [aRes, pRes, oRes] = await Promise.all([
         authFetch("/v1/agents", token),
         authFetch("/v1/packages", token),
+        authFetch("/v1/orgs/me", token),
       ]);
 
       if (aRes.ok) {
@@ -73,6 +75,10 @@ export default function AdminAgentsPage() {
       if (pRes.ok) {
         const pBody = await pRes.json();
         setPackages(pBody.items ?? pBody ?? []);
+      }
+      if (oRes.ok) {
+        const oBody = await oRes.json();
+        if (typeof oBody.name === "string") setOrgName(oBody.name);
       }
     } catch {
       setError("Could not load agent data.");
@@ -401,8 +407,9 @@ export default function AdminAgentsPage() {
                       variant="outline"
                       onClick={async () => {
                         try {
+                          const issuer = orgName.trim() || "Syntropy";
                           const payload = buildVoucherEscPos({
-                            title: "Syntropy Voucher",
+                            title: `${issuer} Voucher`,
                             packageName: issuedPackageName,
                             codes: issuedCodes,
                             footer: "Thank you",
@@ -432,6 +439,7 @@ export default function AdminAgentsPage() {
                 <VoucherPrintGrid
                   codes={issuedCodes}
                   packageName={issuedPackageName}
+                  orgName={orgName.trim() || "Syntropy"}
                 />
               </div>
             )}

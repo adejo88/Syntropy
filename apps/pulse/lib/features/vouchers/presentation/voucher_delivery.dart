@@ -111,8 +111,10 @@ pw.Document buildVouchersDocument(
   bool thermal = false,
   String portalBaseUrl = 'https://connect.syntropy.com.ng',
   String? slug,
+  String? orgName,
 }) {
   final doc = pw.Document();
+  final issuer = voucherIssuerMark(orgName);
   final base = portalBaseUrl.replaceAll(RegExp(r'/+$'), '');
   final path = (slug != null && slug.isNotEmpty) ? '/p/$slug' : '';
 
@@ -171,7 +173,7 @@ pw.Document buildVouchersDocument(
                                 pw.MainAxisAlignment.spaceBetween,
                             children: [
                               pw.Text(
-                                'SYNTROPY',
+                                issuer,
                                 style: pw.TextStyle(
                                   fontSize: 6.8,
                                   fontWeight: pw.FontWeight.bold,
@@ -307,6 +309,7 @@ pw.Document buildVouchersDocument(
                               voucher: voucher,
                               planName: issue.planName,
                               sharedUsers: issue.sharedUsers,
+                              issuer: issuer,
                               qrPayload:
                                   '$base$path?code=${voucher.code.toUpperCase().replaceAll(RegExp('[^A-Z0-9]'), '')}',
                             );
@@ -333,6 +336,7 @@ pw.Widget _buildA4CompactCell({
   required String planName,
   required int sharedUsers,
   required String qrPayload,
+  required String issuer,
 }) {
   return pw.Container(
     height: 35 * PdfPageFormat.mm,
@@ -350,7 +354,7 @@ pw.Widget _buildA4CompactCell({
           crossAxisAlignment: pw.CrossAxisAlignment.center,
           children: [
             pw.Text(
-              'SYNTROPY',
+              issuer,
               style: pw.TextStyle(
                 fontSize: 7.5,
                 fontWeight: pw.FontWeight.bold,
@@ -472,6 +476,7 @@ Future<void> shareVoucherPdf(
   bool thermal = false,
   String portalBaseUrl = 'https://connect.syntropy.com.ng',
   String? slug,
+  String? orgName,
   String? text,
 }) async {
   final doc = buildVouchersDocument(
@@ -479,6 +484,7 @@ Future<void> shareVoucherPdf(
     thermal: thermal,
     portalBaseUrl: portalBaseUrl,
     slug: slug,
+    orgName: orgName,
   );
   final bytes = await doc.save();
   final file = await writeVoucherXFile(
@@ -498,6 +504,7 @@ Future<void> shareVoucherSheetImages(
   bool thermal = false,
   String portalBaseUrl = 'https://connect.syntropy.com.ng',
   String? slug,
+  String? orgName,
   String? text,
 }) async {
   final doc = buildVouchersDocument(
@@ -505,6 +512,7 @@ Future<void> shareVoucherSheetImages(
     thermal: thermal,
     portalBaseUrl: portalBaseUrl,
     slug: slug,
+    orgName: orgName,
   );
   final pdf = await doc.save();
   final pngs = <Uint8List>[];

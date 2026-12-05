@@ -71,6 +71,7 @@ type CodeFormat = {
 
 type VoucherUsage = {
   entitlement_id?: string;
+  network_session_id?: string;
   phone?: string | null;
   customer_id?: string | null;
   router_name?: string | null;
@@ -79,6 +80,8 @@ type VoucherUsage = {
   entitlement_status?: string;
   mac_address?: string | null;
   redeemed_at?: string | null;
+  open_sessions?: number;
+  usage_as_of?: string | null;
 };
 
 type VoucherDetail = {
@@ -94,11 +97,13 @@ type VoucherDetail = {
   max_redemptions: number;
   redemptions_used: number;
   expires_at?: string | null;
+  redeem_by?: string | null;
   redeemed_at?: string | null;
   created_at: string;
   reprintable?: boolean;
   format?: CodeFormat;
   usage?: VoucherUsage;
+  grants?: VoucherUsage[];
 };
 
 const CHARSET_LABELS: Record<string, string> = {
@@ -119,6 +124,7 @@ export default function VoucherDetailPage() {
   const [confirmVoid, setConfirmVoid] = useState(false);
   const [confirmKick, setConfirmKick] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [orgName, setOrgName] = useState("");
 
   const role = token ? getTokenClaims(token)?.role : undefined;
   const canWrite = role === "owner" || role === "admin";
@@ -127,7 +133,10 @@ export default function VoucherDetailPage() {
     if (!id) return;
     setError(null);
     try {
-      const res = await authFetch(`/v1/vouchers/${id}`, token);
+      const [res, orgRes] = await Promise.all([
+        authFetch(`/v1/vouchers/${id}`, token),
+        authFetch("/v1/orgs/me", token),
+      ]);
       if (!res.ok) {
         setError("Voucher not found.");
         setItem(null);
@@ -135,6 +144,10 @@ export default function VoucherDetailPage() {
       }
       setItem((await res.json()) as VoucherDetail);
       setCheckedAt(Date.now());
+      if (orgRes.ok) {
+        const body = await orgRes.json();
+        if (typeof body.name === "string") setOrgName(body.name);
+      }
     } catch {
       setError("Could not load voucher details.");
     } finally {
@@ -188,7 +201,10 @@ export default function VoucherDetailPage() {
     try {
       const res = await authFetch(`/v1/sessions/${entitlementId}/kick`, token, {
         method: "POST",
-        body: JSON.stringify({ reason: "admin_voucher_detail" }),
+        body: JSON.stringify({
+          reason: "admin_voucher_detail",
+          acct_unique_id: item.usage?.network_session_id || undefined,
+        }),
       });
       if (!res.ok) {
         toast.error("Could not enqueue disconnect.");
@@ -237,14 +253,21 @@ export default function VoucherDetailPage() {
             duration_label: snap?.duration_sec
               ? formatDuration(snap.duration_sec)
               : undefined,
-            expires_label: item.expires_at
-              ? new Date(item.expires_at).toLocaleDateString()
+            expires_label: (item.redeem_by ?? item.expires_at)
+              ? new Date((item.redeem_by ?? item.expires_at) as string).toLocaleDateString()
               : undefined,
             shared_users: snap?.shared_users,
             max_redemptions: item.max_redemptions,
           },
         ],
-        { layout: "a4-compact-24", showPrice: true, showQr: true, showBarcode: false, copies: 1 },
+        {
+          brand: orgName,
+          layout: "a4-compact-24",
+          showPrice: true,
+          showQr: true,
+          showBarcode: false,
+          copies: 1,
+        },
       );
       if (!opened) toast.error("The browser blocked the print pop-up window.");
     } finally {
@@ -262,8 +285,8 @@ export default function VoucherDetailPage() {
   const seatsLeft = (item?.max_redemptions ?? 1) - (item?.redemptions_used ?? 0);
   const pastExpiry =
     item?.status === "unused" &&
-    !!item?.expires_at &&
-    new Date(item.expires_at).getTime() < checkedAt;
+    !!(item?.redeem_by ?? item?.expires_at) &&
+    new Date((item.redeem_by ?? item.expires_at) as string).getTime() < checkedAt;
   const canPrint =
     canWrite &&
     item?.status === "unused" &&
@@ -440,7 +463,7 @@ export default function VoucherDetailPage() {
                   Expired Unused
                 </AlertTitle>
                 <AlertDescription className="text-xs text-muted-foreground">
-                  This code expired {relativeFromNow(item.expires_at, checkedAt) ?? "earlier"} and was not redeemed. Under standard captive portal posture, it can still grant access unless voided.
+                  Redeem-by {relativeFromNow(item.redeem_by ?? item.expires_at, checkedAt) ?? "has passed"}. This unused code can no longer grant access. Existing grants keep their access expiry.
                 </AlertDescription>
               </Alert>
             ) : null}
@@ -604,6 +627,20 @@ export default function VoucherDetailPage() {
                           </div>
                         </Row>
 
+                        <Row label="Open Network Sessions">
+                          <span className="font-mono text-xs">
+                            {item.usage.open_sessions ?? 0}
+                          </span>
+                        </Row>
+
+                        <Row label="Usage Last Updated">
+                          {item.usage.usage_as_of ? (
+                            <TimeDisplay iso={item.usage.usage_as_of} now={checkedAt} />
+                          ) : (
+                            "No accounting observations"
+                          )}
+                        </Row>
+
                         <Row label="Redeemed At">
                           {item.usage.redeemed_at ? (
                             <TimeDisplay
@@ -647,7 +684,7 @@ export default function VoucherDetailPage() {
                             <span>Entitlements</span>
                           </Link>
 
-                          {canWrite ? (
+                          {canWrite && item.usage.network_session_id ? (
                             <Button
                               type="button"
                               variant="outline"
@@ -673,6 +710,44 @@ export default function VoucherDetailPage() {
                     )}
                   </CardContent>
                 </Card>
+
+                {(item.grants?.length ?? 0) > 0 && (
+                  <Card size="sm">
+                    <CardHeader className="border-b border-border/50 pb-3">
+                      <CardTitle className="text-base font-semibold normal-case tracking-tight">
+                        Grants ({item.grants?.length})
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        Every redemption remains visible with its own commercial quota and network usage.
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="divide-y divide-border/40 px-4">
+                      {item.grants?.map((grant) => (
+                        <div key={grant.entitlement_id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                          <div>
+                            <p className="font-semibold text-foreground">
+                              {grant.phone || grant.router_name || grant.entitlement_id?.slice(0, 8)}
+                            </p>
+                            <p className="mt-0.5 text-muted-foreground">
+                              {grant.entitlement_status || "unknown"} · {grant.open_sessions ?? 0} open sessions
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="font-mono font-semibold">
+                              {formatBytes(grant.bytes_used ?? 0)}
+                              {grant.bytes_limit ? ` / ${formatBytes(grant.bytes_limit)}` : ""}
+                            </p>
+                            <p className="mt-0.5 text-muted-foreground">
+                              {grant.usage_as_of
+                                ? `Usage as of ${new Date(grant.usage_as_of).toLocaleString()}`
+                                : "Usage timestamp unavailable"}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </CardContent>
+                  </Card>
+                )}
 
                 {/* Voucher Specifications Card */}
                 <Card size="sm">
@@ -772,16 +847,19 @@ export default function VoucherDetailPage() {
                       <TimeDisplay iso={item.created_at} now={checkedAt} />
                     </Row>
 
-                    <Row label="Expires">
-                      {item.expires_at ? (
+                    <Row label="Redeem-by (shelf life)">
+                      {(item.redeem_by ?? item.expires_at) ? (
                         <TimeDisplay
-                          iso={item.expires_at}
+                          iso={(item.redeem_by ?? item.expires_at) as string}
                           now={checkedAt}
                           dateOnly
                         />
                       ) : (
-                        "No expiry set"
+                        "No shelf life set"
                       )}
+                      <span className="ml-1.5 text-xs text-muted-foreground">
+                        Enforced at first redeem
+                      </span>
                     </Row>
 
                     <Row label="Redemptions">

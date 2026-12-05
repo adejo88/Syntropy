@@ -36,6 +36,8 @@ export function sessionErrorMessage(code?: string, fallback?: string): string {
       return "Your session ended. Enter your voucher code again, or buy a plan.";
     case "VOUCHER_USED":
       return "That code has already been used. Ask the attendant for a new one, or buy a plan.";
+    case "VOUCHER_REDEEM_BY":
+      return "This code expired before first use. Ask the attendant for a new one, or buy a plan.";
     case "VOUCHER_NOT_FOUND":
       return "We can't find that code. Check it against the ticket — O and 0, I and 1 are easy to mix.";
     case "VOUCHER_DEVICE_LOCKED":

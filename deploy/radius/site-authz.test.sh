@@ -19,6 +19,8 @@ grep -q 'syntropy_site_authorize' "$policy" || fail "policy must call syntropy_s
 grep -q 'syntropy_note_client_seen' "$policy" || fail "policy must call syntropy_note_client_seen"
 grep -q 'syntropy_accounting_on_specific' "$policy" || fail "policy must call syntropy_accounting_on_specific"
 grep -q 'syntropy_accounting_on_legacy' "$policy" || fail "policy must call syntropy_accounting_on_legacy"
+grep -q 'syntropy_reserve_session' "$policy" || fail "authorize must reserve a device slot before Start"
+grep -q 'syntropy_reconcile_reservation' "$policy" || fail "Start/Stop must reconcile reservations"
 grep -q 'syntropy-site-authz-action' "$policy" || fail "enforce marker missing"
 grep -q 'site_authz_would_reject' "$policy" || fail "shadow linelog call missing"
 if grep -Eq '^[[:space:]]*reject[[:space:]]*$' "$policy"; then

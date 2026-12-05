@@ -136,6 +136,7 @@ class VoucherTallCard extends StatelessWidget {
     super.key,
     this.durationSec = 0,
     this.sharedUsers = 1,
+    this.orgName,
     this.portalBaseUrl,
     this.slug,
     this.onCopy,
@@ -145,6 +146,7 @@ class VoucherTallCard extends StatelessWidget {
   final String planName;
   final int durationSec;
   final int sharedUsers;
+  final String? orgName;
   final String? portalBaseUrl;
   final String? slug;
   final VoidCallback? onCopy;
@@ -203,28 +205,33 @@ class VoucherTallCard extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(4.5),
-                      decoration: const BoxDecoration(
-                        color: Color(0x140069A8),
-                        borderRadius: BorderRadius.zero,
+                Expanded(
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(4.5),
+                        decoration: const BoxDecoration(
+                          color: Color(0x140069A8),
+                          borderRadius: BorderRadius.zero,
+                        ),
+                        child: const SyntropyPulseIcon(size: 16),
                       ),
-                      child: const SyntropyPulseIcon(size: 16),
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'SYNTROPY',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.4,
-                        color: Color(0xFF0069A8),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          voucherIssuerMark(orgName),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.4,
+                            color: Color(0xFF0069A8),
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 Text(
                   formatNaira(voucher.priceKobo),

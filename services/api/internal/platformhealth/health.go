@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/salanium/syntropy/services/api/internal/acctsync"
 )
 
 // Interval is how often a component reports.
@@ -33,7 +34,29 @@ func ReportAPI(ctx context.Context, pool *pgxpool.Pool) error {
 // ReportWorker writes the worker, outbox, radius and wireguard rows from data
 // already in the database.
 func ReportWorker(ctx context.Context, pool *pgxpool.Pool) error {
-	if err := Report(ctx, pool, "worker", "ok", nil, Interval); err != nil {
+	return ReportWorkerAccounting(ctx, pool, 0)
+}
+
+// ReportWorkerAccounting includes an accounting health snapshot in the worker
+// heartbeat. freshAfter 0 uses the 150-second default.
+func ReportWorkerAccounting(ctx context.Context, pool *pgxpool.Pool, freshAfter time.Duration) error {
+	workerStatus := "ok"
+	workerDetail := map[string]any{}
+	if snap, err := acctsync.ReadSnapshot(ctx, pool, freshAfter); err == nil {
+		workerDetail["missing_starts"] = snap.MissingStarts
+		workerDetail["stale_open_sessions"] = snap.StaleOpenSessions
+		workerDetail["usage_mismatches"] = snap.UsageMismatches
+		workerDetail["counter_regressions"] = snap.CounterRegressions
+		workerDetail["fresh_closed_sessions"] = snap.FreshClosedSessions
+		workerDetail["dead_accounting_jobs"] = snap.DeadAccountingJobs
+		workerDetail["sync_lag_seconds"] = snap.SyncLagSeconds
+		alerts := acctsync.Evaluate(snap)
+		if len(alerts) > 0 {
+			workerDetail["alerts"] = alerts
+			workerStatus = "degraded"
+		}
+	}
+	if err := Report(ctx, pool, "worker", workerStatus, workerDetail, Interval); err != nil {
 		return err
 	}
 	var pending, dead int64

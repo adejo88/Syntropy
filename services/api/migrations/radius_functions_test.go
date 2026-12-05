@@ -2,9 +2,11 @@ package migrations
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -142,6 +144,7 @@ func TestRadiusSiteAuthorizeShadow(t *testing.T) {
 		('10.0.0.4', $4, 'sib-secret', $2, $5),
 		('10.0.0.3', $6, 'org-b-secret', $7, $8)`,
 		nasA, orgA, routerA, nasSibling, routerSibling, nasB, orgB, routerB)
+	exec(`UPDATE entitlements SET bytes_used = 0, bytes_closed = 0`)
 
 	mustBool := func(q string, args ...any) bool {
 		t.Helper()
@@ -211,6 +214,69 @@ func TestRadiusSiteAuthorizeShadow(t *testing.T) {
 		t.Fatalf("syntropy_site_authorize changed radius_client_seen: %d", got)
 	}
 
+	reserve := func(mac string) bool {
+		t.Helper()
+		return mustBool(`SELECT syntropy_reserve_session($1,$2,$3,90)`, userA, nasA, mac)
+	}
+	if !reserve("aa:bb:cc:00:00:01") || !reserve("AA-BB-CC-00-00-01") {
+		t.Fatal("first authorization and same-device retry must reserve exactly one slot")
+	}
+	if got := mustInt(t, p, ctx, `SELECT count(*) FROM authorization_session_reservations WHERE status='pending'`); got != 1 {
+		t.Fatalf("same-device retries created %d reservations", got)
+	}
+	if reserve("aa:bb:cc:00:00:02") {
+		t.Fatal("second device exceeded the pre-Start device limit")
+	}
+	if mustBool(`SELECT syntropy_reserve_session($1,$2,$3,90)`, userA, nasB, "aa:bb:cc:00:00:03") {
+		t.Fatal("another tenant NAS acquired a reservation")
+	}
+	if !mustBool(`SELECT syntropy_reconcile_reservation($1,$2,'Start','reservation-a',$3)`, userA, nasA, "aa:bb:cc:00:00:01") {
+		t.Fatal("Start reconciliation failed")
+	}
+	exec(`INSERT INTO radacct (acctsessionid,acctuniqueid,username,nasipaddress,acctstarttime,callingstationid)
+		VALUES ('reservation-a','reservation-a',$1,'10.0.0.2',NOW(),'aa:bb:cc:00:00:01')`, userA)
+	exec(`UPDATE radacct SET acctstoptime=NOW() WHERE acctuniqueid='reservation-a'`)
+	if !reserve("aa:bb:cc:00:00:01") {
+		t.Fatal("same-device retry collided with its previous started reservation")
+	}
+	if !mustBool(`SELECT syntropy_reconcile_reservation($1,$2,'Start','reservation-a',$3)`, userA, nasA, "aa:bb:cc:00:00:01") {
+		t.Fatal("retry Start reconciliation failed")
+	}
+	if !mustBool(`SELECT syntropy_reconcile_reservation($1,$2,'Stop','reservation-a',$3)`, userA, nasA, "aa:bb:cc:00:00:01") || !reserve("aa:bb:cc:00:00:02") {
+		t.Fatal("Stop did not release the device slot")
+	}
+	exec(`UPDATE authorization_session_reservations SET status='released',released_at=NOW(),release_reason='test_cleanup' WHERE status IN ('pending','started')`)
+	startRace := make(chan struct{})
+	raceResults := make(chan bool, 2)
+	var raceWG sync.WaitGroup
+	for _, mac := range []string{"aa:bb:cc:00:00:03", "aa:bb:cc:00:00:04"} {
+		raceWG.Add(1)
+		go func() {
+			defer raceWG.Done()
+			<-startRace
+			var allowed bool
+			if err := p.QueryRow(ctx, `SELECT syntropy_reserve_session($1,$2,$3,90)`, userA, nasA, mac).Scan(&allowed); err != nil {
+				t.Error(err)
+				return
+			}
+			raceResults <- allowed
+		}()
+	}
+	close(startRace)
+	raceWG.Wait()
+	close(raceResults)
+	allowedCount := 0
+	for allowed := range raceResults {
+		if allowed {
+			allowedCount++
+		}
+	}
+	if allowedCount != 1 {
+		t.Fatalf("concurrent pre-Start authorizations allowed %d devices, want exactly one", allowedCount)
+	}
+	exec(`UPDATE authorization_session_reservations SET status='released',released_at=NOW(),release_reason='test_cleanup' WHERE status IN ('pending','started')`)
+	exec(`DELETE FROM radacct WHERE acctuniqueid='reservation-a'`)
+
 	open := func(user, id string) {
 		t.Helper()
 		exec(`INSERT INTO radacct (acctsessionid, acctuniqueid, username, nasipaddress, acctstarttime)
@@ -219,35 +285,63 @@ func TestRadiusSiteAuthorizeShadow(t *testing.T) {
 	open(userA, "acct-a")
 	open(userSibling, "acct-sib")
 	open(userB, "acct-b")
-	if !mustBool(`SELECT syntropy_accounting_on_specific('10.0.0.2'::inet)`) {
-		t.Fatal("specific accounting-on must report the tunnel router handled")
+	if !mustBool(`SELECT syntropy_accounting_on_specific('10.0.0.2'::inet, 'Accounting-On')`) {
+		t.Fatal("specific accounting-on must record the tunnel router event")
 	}
-	if mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, userA) != 0 {
-		t.Fatal("specific accounting-on must close the tunnel router's entitlement")
+	for label, user := range map[string]string{"tunnel router": userA, "sibling router": userSibling, "other org": userB} {
+		if mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, user) != 1 {
+			t.Fatalf("Accounting-On must not close the %s fresh session", label)
+		}
 	}
-	if mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, userSibling) != 1 {
-		t.Fatal("specific accounting-on must leave the sibling router open")
+	if got := mustInt(t, p, ctx, `SELECT count(*) FROM nas_accounting_events WHERE event_type='Accounting-On'`); got != 1 {
+		t.Fatalf("Accounting-On events = %d, want 1", got)
 	}
-	if mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, userB) != 1 {
-		t.Fatal("specific accounting-on must leave the other org open")
+	for i := 0; i < 16; i++ {
+		start := make(chan struct{})
+		errCh := make(chan error, 2)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := p.Exec(ctx, `SELECT syntropy_accounting_on_specific('10.0.0.2'::inet, 'Accounting-On')`)
+			errCh <- err
+		}()
+		uniqueID := fmt.Sprintf("acct-race-%d", i)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := p.Exec(ctx, `INSERT INTO radacct (acctsessionid,acctuniqueid,username,nasipaddress,acctstarttime)
+				VALUES ($1,$1,$2,'10.0.0.2',NOW())`, uniqueID, userA)
+			errCh <- err
+		}()
+		close(start)
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE acctuniqueid=$1 AND acctstoptime IS NULL`, uniqueID); got != 1 {
+			t.Fatalf("concurrent Accounting-On closed fresh Start %s", uniqueID)
+		}
 	}
-	exec(`UPDATE radacct SET acctstoptime = NULL, acctterminatecause = NULL WHERE username = $1`, userA)
-	if !mustBool(`SELECT syntropy_accounting_on_legacy($1)`, nasA) {
-		t.Fatal("legacy accounting-on must run while the catch-all row exists")
+	legacyUsers := map[string]string{"tunnel router": userA, "sibling router": userSibling, "other org": userB}
+	legacyOpenBefore := make(map[string]int, len(legacyUsers))
+	for label, user := range legacyUsers {
+		legacyOpenBefore[label] = mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, user)
 	}
-	if mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, userA) != 0 ||
-		mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, userSibling) != 0 {
-		t.Fatal("legacy accounting-on must close the NAS site")
+	if !mustBool(`SELECT syntropy_accounting_on_legacy($1, 'Accounting-On')`, nasA) {
+		t.Fatal("legacy accounting-on must record while the catch-all row exists")
 	}
-	if mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, userB) != 1 {
-		t.Fatal("legacy accounting-on must leave the other org open")
+	for label, user := range legacyUsers {
+		if got := mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, user); got != legacyOpenBefore[label] {
+			t.Fatalf("legacy Accounting-On changed %s open sessions from %d to %d", label, legacyOpenBefore[label], got)
+		}
 	}
-	exec(`UPDATE radacct SET acctstoptime = NULL, acctterminatecause = NULL WHERE username = $1`, userA)
-	if mustBool(`SELECT syntropy_accounting_on_legacy($1)`, nasTwelve) {
-		t.Fatal("12-digit NAS identifier must not run legacy accounting-on")
-	}
-	if mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, userA) != 1 {
-		t.Fatal("12-digit legacy accounting-on must close nothing")
+	if mustBool(`SELECT syntropy_accounting_on_legacy($1, 'Accounting-On')`, nasTwelve) {
+		t.Fatal("12-digit NAS identifier must not record an event")
 	}
 
 	if !mustBool(`SELECT syntropy_radius_client('10.0.0.2'::inet) = secret FROM nas WHERE shortname = $1`, nasA) {
@@ -285,11 +379,17 @@ func TestRadiusSiteAuthorizeShadow(t *testing.T) {
 	if !mustBool(`SELECT syntropy_site_authorize($1, $2, $3::inet)`, userA, nasA, "10.0.0.2") {
 		t.Fatal("tunnel arm must stay true without the catch-all row")
 	}
+	openWithoutCatchall := make(map[string]int, len(legacyUsers))
+	for label, user := range legacyUsers {
+		openWithoutCatchall[label] = mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, user)
+	}
 	if mustBool(`SELECT syntropy_accounting_on_legacy($1)`, nasA) {
 		t.Fatal("legacy accounting-on must not run without the catch-all row")
 	}
-	if mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, userA) != 1 {
-		t.Fatal("legacy accounting-on without the catch-all must close nothing")
+	for label, user := range legacyUsers {
+		if got := mustInt(t, p, ctx, `SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`, user); got != openWithoutCatchall[label] {
+			t.Fatalf("legacy Accounting-On without catch-all closed %s sessions: before=%d after=%d", label, openWithoutCatchall[label], got)
+		}
 	}
 
 	execOK := func(role, signature string, want bool) {
@@ -303,6 +403,12 @@ func TestRadiusSiteAuthorizeShadow(t *testing.T) {
 	execOK("syntropy_radius", "syntropy_radius_client(inet)", true)
 	execOK("syntropy_radius", "syntropy_accounting_on_specific(inet)", true)
 	execOK("syntropy_radius", "syntropy_accounting_on_legacy(text)", true)
+	execOK("syntropy_radius", "syntropy_accounting_on_specific(inet,text)", true)
+	execOK("syntropy_radius", "syntropy_accounting_on_legacy(text,text)", true)
+	execOK("syntropy_radius", "syntropy_reserve_session(text,text,text,integer)", true)
+	execOK("syntropy_radius", "syntropy_reconcile_reservation(text,text,text,text,text)", true)
+	execOK(nobody, "syntropy_accounting_on_specific(inet,text)", false)
+	execOK(nobody, "syntropy_accounting_on_legacy(text,text)", false)
 	execOK("syntropy_radius", "syntropy_coa_secret(text)", false)
 	execOK("syntropy_worker", "syntropy_coa_secret(text)", true)
 	execOK("syntropy_worker", "syntropy_site_authorize(text,text,inet)", false)

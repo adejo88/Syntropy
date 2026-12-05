@@ -39,9 +39,11 @@ void main() {
         voucher: voucher,
         durationSec: 86400,
         portalUrl: 'https://connect.syntropy.com.ng',
+        orgName: 'UCL Bauchi Park',
       );
 
-      expect(msg, contains('SYNTROPY WI-FI ACCESS PASS'));
+      expect(msg, contains('UCL BAUCHI PARK WI-FI ACCESS PASS'));
+      expect(msg, isNot(contains('SYNTROPY WI-FI ACCESS PASS')));
       expect(msg, contains('1-Day Unlimited'));
       expect(msg, contains('₦500'));
       expect(msg, contains('1 day'));
@@ -65,6 +67,20 @@ void main() {
       expect(deviceCountLabel(1), '1 device');
       expect(deviceCountLabel(4), '4 devices');
     });
+
+    test('falls back to Syntropy when organisation name is blank', () {
+      const voucher = IssuedVoucher(
+        id: 'v1',
+        code: 'B7K49MP2X5',
+        priceKobo: 50000,
+      );
+      final msg = formatTicketMessage(
+        planName: 'Daily',
+        voucher: voucher,
+        orgName: '   ',
+      );
+      expect(msg, contains('SYNTROPY WI-FI ACCESS PASS'));
+    });
   });
 
   group('VoucherTallCard Widget', () {
@@ -86,6 +102,7 @@ void main() {
                   voucher: voucher,
                   planName: '1-Day Unlimited',
                   durationSec: 86400,
+                  orgName: 'UCL Bauchi Park',
                   onCopy: () => copied = true,
                 ),
               ),
@@ -93,7 +110,8 @@ void main() {
           ),
         );
 
-        expect(find.text('SYNTROPY'), findsOneWidget);
+        expect(find.text('UCL BAUCHI PARK'), findsOneWidget);
+        expect(find.text('SYNTROPY'), findsNothing);
         expect(find.text('SECURE PASS'), findsNothing);
         expect(find.text('1-DAY UNLIMITED'), findsOneWidget);
         expect(find.text('₦500'), findsOneWidget);

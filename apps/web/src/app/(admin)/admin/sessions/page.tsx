@@ -9,6 +9,7 @@ import {
   Wifi,
 } from "lucide-react";
 import { toast } from "sonner";
+import { sessionStateLabel } from "@/lib/session-state";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAdminSession } from "@/components/admin/use-admin-session";
 import {
@@ -17,7 +18,6 @@ import {
   type LiveSession,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
@@ -47,27 +47,54 @@ function formatUptime(sec?: number | null): string {
   return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
 }
 
+function networkLabel(session: LiveSession): string {
+  return sessionStateLabel(session.network_state, session.online);
+}
+
+function formatAccountingTime(session: LiveSession): string {
+  if (session.last_accounting_at) {
+    return `Accounting updated ${new Date(session.last_accounting_at).toLocaleTimeString()}`;
+  }
+  if (session.usage_as_of) {
+    return `Final usage ${new Date(session.usage_as_of).toLocaleTimeString()}`;
+  }
+  return "Accounting telemetry unknown";
+}
+
 export default function AdminSessionsPage() {
   const { token, logout } = useAdminSession();
   const [items, setItems] = useState<LiveSession[]>([]);
+  const [summary, setSummary] = useState<{ online_sessions: number; open_sessions: number; active_entitlements: number; stale_open_sessions?: number; usage_mismatches?: number } | null>(null);
+  const [nextCursor, setNextCursor] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [kicking, setKicking] = useState<string | null>(null);
   const [kickTarget, setKickTarget] = useState<LiveSession | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (cursor = "", append = false) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await authFetch("/v1/sessions", token);
+      const query = new URLSearchParams({ limit: "200" });
+      if (cursor) query.set("cursor", cursor);
+      const res = await authFetch(`/v1/sessions?${query}`, token);
       if (!res.ok) {
         setError(await res.text());
+        setItems([]);
+        setSummary(null);
+        setNextCursor("");
         return;
       }
       const body = await res.json();
-      setItems(body.items ?? []);
+      const incoming = (body.items ?? []) as LiveSession[];
+      setItems((current) => append ? [...current, ...incoming] : incoming);
+      setSummary(body.summary ?? null);
+      setNextCursor(body.next_cursor ?? "");
     } catch {
-      setError("Could not load live sessions.");
+      setError("Could not load live sessions. Accounting state is unknown.");
+      setItems([]);
+      setSummary(null);
+      setNextCursor("");
     } finally {
       setLoading(false);
     }
@@ -82,15 +109,18 @@ export default function AdminSessionsPage() {
     };
   }, [load]);
 
-  const kick = async (entitlementId: string) => {
-    setKicking(entitlementId);
+  const kick = async (target: LiveSession) => {
+    setKicking(target.network_session_id || target.entitlement_id);
     try {
       const res = await authFetch(
-        `/v1/sessions/${entitlementId}/kick`,
+        `/v1/sessions/${target.entitlement_id}/kick`,
         token,
         {
           method: "POST",
-          body: JSON.stringify({ reason: "admin_coa_kick" }),
+          body: JSON.stringify({
+            reason: "admin_coa_kick",
+            acct_unique_id: target.network_session_id || undefined,
+          }),
         },
       );
       if (!res.ok) {
@@ -98,7 +128,7 @@ export default function AdminSessionsPage() {
         toast.error(body.error?.message || "Kick failed");
         return;
       }
-      toast.success("User disconnected");
+      toast.success("Disconnect queued");
       setKickTarget(null);
       void load();
     } catch {
@@ -108,7 +138,15 @@ export default function AdminSessionsPage() {
     }
   };
 
-  const onlineCount = items.filter((s) => s.online).length;
+  const onlineCount = summary?.online_sessions ?? 0;
+  const usageByEntitlement = new Map<string, number>();
+  for (const session of items) {
+    if (typeof session.bytes_used === "number") {
+      usageByEntitlement.set(session.entitlement_id, session.bytes_used);
+    }
+  }
+  const usageKnown = summary !== null && items.every((session) => typeof session.bytes_used === "number");
+  const dataUsed = [...usageByEntitlement.values()].reduce((total, used) => total + used, 0);
 
   return (
     <AdminShell
@@ -123,8 +161,8 @@ export default function AdminSessionsPage() {
               Concurrent sessions
             </h2>
             <p className="text-sm text-muted-foreground">
-              <strong className="text-primary font-mono">{onlineCount}</strong>{" "}
-              online in radacct · {items.length} active entitlements
+              <strong className="text-primary font-mono">{summary ? onlineCount : "—"}</strong>{" "}
+              online with fresh accounting · {summary?.open_sessions ?? "—"} open sessions · {summary?.active_entitlements ?? "—"} active entitlements
             </p>
           </div>
           <Button
@@ -151,13 +189,23 @@ export default function AdminSessionsPage() {
             </AlertDescription>
           </Alert>
         )}
+        {summary && ((summary.stale_open_sessions ?? 0) > 0 || (summary.usage_mismatches ?? 0) > 0) && (
+          <Alert>
+            <AlertTitle>Accounting needs attention</AlertTitle>
+            <AlertDescription>
+              {summary.stale_open_sessions ?? 0} open sessions are past the live window
+              {(summary.usage_mismatches ?? 0) > 0 ? ` · ${summary.usage_mismatches} usage mismatches versus RADIUS` : ""}.
+              Worker heartbeats degrade until these return to zero.
+            </AlertDescription>
+          </Alert>
+        )}
 
         <div className="grid gap-3 sm:grid-cols-3">
           <Card size="sm">
             <CardHeader className="pb-2">
               <CardDescription>Online now</CardDescription>
               <CardTitle className="font-mono text-2xl normal-case">
-                {onlineCount}
+                {summary ? onlineCount : "—"}
               </CardTitle>
             </CardHeader>
           </Card>
@@ -165,7 +213,7 @@ export default function AdminSessionsPage() {
             <CardHeader className="pb-2">
               <CardDescription>In this list</CardDescription>
               <CardTitle className="font-mono text-2xl normal-case">
-                {items.length}
+                {summary ? items.length : "—"}
               </CardTitle>
             </CardHeader>
           </Card>
@@ -173,12 +221,7 @@ export default function AdminSessionsPage() {
             <CardHeader className="pb-2">
               <CardDescription>Data used</CardDescription>
               <CardTitle className="font-mono text-2xl normal-case">
-                {formatBytes(
-                  items.reduce(
-                    (a, s) => a + (s.total_octets ?? s.bytes_used ?? 0),
-                    0,
-                  ),
-                )}
+                {usageKnown ? formatBytes(dataUsed) : "Unknown"}
               </CardTitle>
             </CardHeader>
           </Card>
@@ -267,21 +310,28 @@ export default function AdminSessionsPage() {
                     </span>
                   ),
                 }),
-                sessionCols.accessor("online", {
+                sessionCols.accessor("network_state", {
                   header: ({ column }) => (
                     <DataTableColumnHeader column={column} title="Status" />
                   ),
                   cell: ({ row }) => (
-                    <span className="inline-flex items-center gap-1.5 text-sm">
-                      <span
-                        className={
-                          row.original.online
-                            ? "size-2 rounded-full bg-emerald-500"
-                            : "size-2 rounded-full bg-zinc-400"
-                        }
-                      />
-                      {row.original.online ? "Online" : "Idle"}
-                    </span>
+                    <div className="space-y-1">
+                      <span className="inline-flex items-center gap-1.5 text-sm">
+                        <span
+                          className={
+                            row.original.online
+                              ? "size-2 rounded-full bg-emerald-500"
+                              : row.original.network_state === "accounting_delayed"
+                                ? "size-2 rounded-full bg-amber-500"
+                                : "size-2 rounded-full bg-zinc-400"
+                          }
+                        />
+                        {networkLabel(row.original)}
+                      </span>
+                      <p className="text-xs text-muted-foreground">
+                        {formatAccountingTime(row.original)}
+                      </p>
+                    </div>
                   ),
                 }),
                 sessionCols.display({
@@ -296,6 +346,7 @@ export default function AdminSessionsPage() {
                         variant="outline"
                         size="sm"
                         className="min-h-10"
+                        disabled={!row.original.network_session_id}
                         onClick={() => setKickTarget(row.original)}
                       >
                         <ShieldOff className="size-3.5" />
@@ -311,17 +362,32 @@ export default function AdminSessionsPage() {
               searchPlaceholder="Search name, phone, MAC, site…"
               facets={[
                 {
-                  columnId: "online",
+                  columnId: "network_state",
                   title: "Status",
                   options: [
-                    { label: "Online", value: "true" },
-                    { label: "Idle", value: "false" },
+                    { label: "Online", value: "online" },
+                    { label: "Accounting delayed", value: "accounting_delayed" },
+                    { label: "Plan active", value: "plan_active" },
                   ],
                 },
               ]}
-              getRowId={(s) => s.entitlement_id}
-              emptyMessage="No one is online."
+              getRowId={(s) => s.network_session_id || s.entitlement_id}
+              emptyMessage="No sessions or active entitlements match."
             />
+            {nextCursor && (
+              <div className="mt-4 flex justify-center">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loading}
+                  onClick={() => void load(nextCursor, true)}
+                >
+                  {loading ? <Loader2 className="size-4 animate-spin" /> : null}
+                  Load more sessions
+                </Button>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -342,7 +408,7 @@ export default function AdminSessionsPage() {
             <DialogTitle>Disconnect this user?</DialogTitle>
             <DialogDescription>
               {kickTarget?.display_name || kickTarget?.phone || "This guest"}{" "}
-              will lose Wi‑Fi until they pay or redeem again.
+              will be disconnected from this network session. Any remaining valid plan can be resumed afterward.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -352,8 +418,8 @@ export default function AdminSessionsPage() {
             <Button
               type="button"
               variant="destructive"
-              disabled={!kickTarget || kicking === kickTarget.entitlement_id}
-              onClick={() => kickTarget && void kick(kickTarget.entitlement_id)}
+              disabled={!kickTarget || kicking === (kickTarget.network_session_id || kickTarget.entitlement_id)}
+              onClick={() => kickTarget && void kick(kickTarget)}
             >
               Disconnect
             </Button>

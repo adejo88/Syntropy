@@ -6,6 +6,7 @@ import {
   groupVoucherCode,
   resolveQrPayload,
   voucherFootnote,
+  voucherIssuerName,
 } from "./voucher-print.ts";
 
 test("formatCompactExpiry converts verbose strings to compact non-wrapping labels", () => {
@@ -144,4 +145,40 @@ test("copies parameter multiplies cards correctly", () => {
   );
   const count = (html.match(/class="card card-compact-24"/g) || []).length;
   assert.equal(count, 3);
+});
+
+test("voucherIssuerName uses the organisation name and falls back to Syntropy", () => {
+  assert.equal(voucherIssuerName("UCL Bauchi Park"), "UCL Bauchi Park");
+  assert.equal(voucherIssuerName("  Cafe WiFi  "), "Cafe WiFi");
+  assert.equal(voucherIssuerName(undefined), "Syntropy");
+  assert.equal(voucherIssuerName(""), "Syntropy");
+  assert.equal(voucherIssuerName("   "), "Syntropy");
+});
+
+test("printed card shows the organisation name as issuer, not the SaaS brand", () => {
+  const html = buildPremiumVoucherPrintHTML(
+    [
+      {
+        code: "B7K49MP2X5",
+        price_kobo: 50000,
+      },
+    ],
+    { brand: "UCL Bauchi Park" },
+  );
+  assert.ok(html.includes("UCL Bauchi Park"));
+  assert.equal((html.match(/class="c-brand">UCL Bauchi Park</g) || []).length, 1);
+  assert.equal((html.match(/class="c-brand">Syntropy</g) || []).length, 0);
+});
+
+test("printed card falls back to Syntropy when organisation name is blank", () => {
+  const html = buildPremiumVoucherPrintHTML(
+    [
+      {
+        code: "B7K49MP2X5",
+        price_kobo: 50000,
+      },
+    ],
+    { brand: "   " },
+  );
+  assert.ok(html.includes('class="c-brand">Syntropy<'));
 });

@@ -15,10 +15,10 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 )
 
-// CoAReasonTakeover moves a voucher grant to a new phone. Unlike every other
-// coa_disconnect reason it keeps radcheck and the entitlement: only the old
-// phone's session is ended, so the new phone can log in with the same
-// credentials.
+// CoAReasonTakeover moves a voucher grant to a new phone. It keeps radcheck and
+// the entitlement: only the old phone's session is ended, so the new phone can
+// log in with the same credentials. Explicit admin session kicks use the same
+// preservation rule through preserve_entitlement.
 const CoAReasonTakeover = "takeover"
 
 // takeoverStaleAfter matches the FreeRADIUS simultaneous-use window: a row
@@ -47,15 +47,20 @@ type sessionRemover interface {
 // API calls it synchronously (short timeout) before returning credentials;
 // the worker retries it from the outbox through the same code.
 type TakeoverKicker struct {
-	pool   *pgxpool.Pool
-	coa    coaSender
-	ros    sessionRemover
-	secret func(ctx context.Context, host string) string
+	pool       *pgxpool.Pool
+	coa        coaSender
+	ros        sessionRemover
+	secret     func(ctx context.Context, host string) string
+	staleAfter time.Duration
 }
 
 // TakeoverKicker builds the kicker on this runner's CoA and router-API planes.
 func (r *Runner) TakeoverKicker() *TakeoverKicker {
-	k := &TakeoverKicker{pool: r.pool, secret: r.secretForNAS}
+	stale := r.acctFreshAfter
+	if stale <= 0 {
+		stale = takeoverStaleAfter
+	}
+	k := &TakeoverKicker{pool: r.pool, secret: r.secretForNAS, staleAfter: stale}
 	if r.hub != nil {
 		k.coa = r.hub
 	}
@@ -163,7 +168,11 @@ func (k *TakeoverKicker) Kick(ctx context.Context, orgID uuid.UUID, payload json
 		out, err := k.ros.HotspotDisconnectFallback(ctx, orgID, routerID, p.Username)
 		kicked, how = err == nil && out.Applied, "router_api"
 	}
-	stale := time.Since(old.updated) > takeoverStaleAfter
+	window := k.staleAfter
+	if window <= 0 {
+		window = takeoverStaleAfter
+	}
+	stale := time.Since(old.updated) > window
 	if kicked || stale {
 		if _, err := k.pool.Exec(ctx, `
 			UPDATE radacct SET acctstoptime = NOW(), acctterminatecause = 'Admin-Reset'

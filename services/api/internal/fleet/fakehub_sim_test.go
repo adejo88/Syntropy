@@ -187,6 +187,9 @@ func (h *fakeHub) handleExec(w http.ResponseWriter, r *http.Request) {
 			ok, res.Note = true, "optional op failed: "+msg
 		}
 		res.OK = ok
+		if ok && res.Note == "" {
+			res.Note = msg
+		}
 		if !ok {
 			res.Error = msg
 		}
@@ -328,7 +331,7 @@ func (h *fakeHub) exec(rt *fakeRouter, op ConfigOp) (bool, string) {
 // fakePolicyFlags matches hub-agent policyFlags, including test and reboot.
 func fakePolicyFlags(list string) string {
 	var have []string
-	for _, name := range []string{"read", "write", "api", "test", "reboot", "password", "sensitive", "policy"} {
+	for _, name := range []string{"read", "write", "api", "test", "reboot", "password", "sensitive", "policy", "ftp"} {
 		if strings.Contains(","+list+",", ","+name+",") {
 			have = append(have, name)
 		}

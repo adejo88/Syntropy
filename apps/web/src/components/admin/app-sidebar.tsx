@@ -9,6 +9,7 @@ import {
   History,
   KeyRound,
   LayoutDashboard,
+  LifeBuoy,
   Package,
   Radio,
   Receipt,
@@ -40,6 +41,7 @@ const navGroups = [
       { href: "/admin", label: "Overview", icon: LayoutDashboard, exact: true },
       { href: "/admin/sites", label: "Sites & routers", icon: Radio },
       { href: "/admin/sessions", label: "Live sessions", icon: Activity },
+      { href: "/admin/support", label: "Support cases", icon: LifeBuoy },
     ],
   },
   {

@@ -82,6 +82,7 @@ type VoucherRow = {
   duration_sec?: number;
   rate_limit?: string;
   expires_at?: string | null;
+  redeem_by?: string | null;
   redeemed_at?: string | null;
   created_at: string;
   batch_id?: string | null;
@@ -131,15 +132,17 @@ export default function AdminVouchersPage() {
   // org-scoped, so the operator picks which hotspot's portal the card opens.
   const [routers, setRouters] = useState<Router[]>([]);
   const [printSlug, setPrintSlug] = useState("");
+  const [orgName, setOrgName] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [vRes, pRes, rRes] = await Promise.all([
+      const [vRes, pRes, rRes, oRes] = await Promise.all([
         authFetch("/v1/vouchers", token),
         authFetch("/v1/packages", token),
         authFetch("/v1/routers", token),
+        authFetch("/v1/orgs/me", token),
       ]);
       if (vRes.ok) {
         const body = await vRes.json();
@@ -167,6 +170,10 @@ export default function AdminVouchersPage() {
         if (!printSlug && list[0]) {
           setPrintSlug(list[0].portal_slug);
         }
+      }
+      if (oRes.ok) {
+        const body = await oRes.json();
+        if (typeof body.name === "string") setOrgName(body.name);
       }
     } catch {
       setError("Network error");
@@ -296,13 +303,14 @@ export default function AdminVouchersPage() {
           duration_label: durationSec
             ? formatDuration(durationSec)
             : undefined,
-          expires_label: row?.expires_at
-            ? new Date(row.expires_at).toLocaleDateString()
+          expires_label: (row?.redeem_by ?? row?.expires_at)
+            ? new Date((row.redeem_by ?? row.expires_at) as string).toLocaleDateString()
             : "90 days",
           shared_users: fromBatch ? undefined : pkg?.shared_users,
         };
       }),
       {
+        brand: orgName,
         layout: printLayout,
         showPrice: printPrice,
         showBarcode: printBarcode,
@@ -513,12 +521,12 @@ export default function AdminVouchersPage() {
                 }),
                 cols.accessor("expires_at", {
                   header: ({ column }) => (
-                    <DataTableColumnHeader column={column} title="Expires" />
+                    <DataTableColumnHeader column={column} title="Redeem-by" />
                   ),
                   cell: ({ row }) => (
                     <span className="text-xs text-muted-foreground">
-                      {row.original.expires_at
-                        ? new Date(row.original.expires_at).toLocaleDateString()
+                      {(row.original.redeem_by ?? row.original.expires_at)
+                        ? new Date((row.original.redeem_by ?? row.original.expires_at) as string).toLocaleDateString()
                         : "—"}
                     </span>
                   ),

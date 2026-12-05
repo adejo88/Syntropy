@@ -45,7 +45,11 @@ void main() {
           vouchers: vouchers,
         );
 
-        final doc = buildVouchersDocument(issue, thermal: false);
+        final doc = buildVouchersDocument(
+          issue,
+          thermal: false,
+          orgName: 'UCL Bauchi Park',
+        );
         expect(doc.document.pdfPageList.pages, isNotEmpty);
         final bytes = await doc.save();
         expect(bytes, isNotEmpty);
@@ -85,7 +89,11 @@ void main() {
           vouchers: vouchers,
         );
 
-        final doc = buildVouchersDocument(issue, thermal: true);
+        final doc = buildVouchersDocument(
+          issue,
+          thermal: true,
+          orgName: 'UCL Bauchi Park',
+        );
         expect(doc.document.pdfPageList.pages, isNotEmpty);
         final bytes = await doc.save();
         expect(bytes, isNotEmpty);

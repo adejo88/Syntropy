@@ -16,8 +16,8 @@ func QuotaExhausted(used int64, limit *int64) bool {
 	return limit != nil && *limit > 0 && used >= *limit
 }
 
-// Sync folds stopped radacct rows into entitlements.bytes_closed once, then sets
-// bytes_used to that high-water total plus octets of sessions that are still open.
+// Sync advances durable stopped-session checkpoints, then sets bytes_used to
+// the closed high-water total plus octets of sessions that are still open.
 // A stopped session that ages out of any window stays in bytes_closed.
 // It also rewrites Session-Timeout to the seconds still left, slows a session
 // that has crossed its fair-use threshold, and disconnects an exhausted cap.
@@ -31,35 +31,76 @@ func Sync(ctx context.Context, pool *pgxpool.Pool) error {
 	return enforceActive(ctx, pool)
 }
 
-// foldStopped adds each stopped radacct row to bytes_closed a single time.
+// foldStopped advances a durable high-water checkpoint for each stopped
+// session. A late final Stop can add usage even when an earlier close was
+// already folded; duplicate packets add nothing and regressions never subtract.
 func foldStopped(ctx context.Context, pool *pgxpool.Pool) error {
 	const q = `
 		WITH picked AS (
-			SELECT ra.radacctid,
-			       COALESCE(ra.acctinputoctets, 0) + COALESCE(ra.acctoutputoctets, 0) AS octets,
-			       e.id AS entitlement_id
+			SELECT ra.radacctid, ra.acctuniqueid, ra.acctsessionid, ra.username,
+			       ra.nasipaddress, COALESCE((SELECT r.nas_identifier FROM routers r WHERE host(r.wg_allowed_ip) = host(ra.nasipaddress) LIMIT 1), '') AS nas_identifier,
+			       ra.acctstarttime, COALESCE(ra.acctupdatetime, ra.acctstoptime, ra.acctstarttime) AS observed_at,
+			       ra.acctterminatecause,
+			       GREATEST(COALESCE(ra.acctinputoctets, 0), 0) AS input_octets,
+			       GREATEST(COALESCE(ra.acctoutputoctets, 0), 0) AS output_octets,
+			       e.id AS entitlement_id, e.org_id,
+			       cp.folded_input_octets AS previous_input,
+			       cp.folded_output_octets AS previous_output
 			FROM radacct ra
 			JOIN entitlements e ON e.radius_username = ra.username
+			LEFT JOIN entitlement_usage_sessions cp ON cp.acct_unique_id = ra.acctuniqueid
 			WHERE ra.acctstoptime IS NOT NULL
-			  AND ra.usage_folded_at IS NULL
+			  AND (cp.acct_unique_id IS NULL
+			       OR COALESCE(ra.acctinputoctets, 0) > cp.folded_input_octets
+			       OR COALESCE(ra.acctoutputoctets, 0) > cp.folded_output_octets
+			       OR ((COALESCE(ra.acctinputoctets, 0) < cp.folded_input_octets
+			            OR COALESCE(ra.acctoutputoctets, 0) < cp.folded_output_octets)
+			           AND NOT cp.counter_regression)
+			       OR COALESCE(ra.acctupdatetime, ra.acctstoptime, ra.acctstarttime) > cp.last_observed_at)
 			ORDER BY ra.radacctid
 			LIMIT 500
 			FOR UPDATE OF ra SKIP LOCKED
-		),
-		folded AS (
+		), checkpointed AS (
+			INSERT INTO entitlement_usage_sessions (
+				org_id, entitlement_id, acct_unique_id, acct_session_id, radius_username,
+				nas_ip_address, nas_identifier,
+				folded_input_octets, folded_output_octets,
+				first_observed_at, last_observed_at, last_folded_at, first_folded_at,
+				close_reason, counter_regression, stop_time_estimated
+			)
+			SELECT org_id, entitlement_id, acctuniqueid, acctsessionid, username,
+			       nasipaddress, nas_identifier,
+			       input_octets, output_octets, acctstarttime, observed_at,
+			       clock_timestamp(), clock_timestamp(), acctterminatecause,
+			       (COALESCE(previous_input, 0) > input_octets OR COALESCE(previous_output, 0) > output_octets),
+			       acctterminatecause IN ('Stale-Session', 'NAS-Reboot-Reconciled', 'NAS-Shutdown-Reconciled')
+			FROM picked
+			ON CONFLICT (acct_unique_id) DO UPDATE SET
+				acct_session_id = EXCLUDED.acct_session_id,
+				nas_ip_address = EXCLUDED.nas_ip_address,
+				nas_identifier = EXCLUDED.nas_identifier,
+				folded_input_octets = GREATEST(entitlement_usage_sessions.folded_input_octets, EXCLUDED.folded_input_octets),
+				folded_output_octets = GREATEST(entitlement_usage_sessions.folded_output_octets, EXCLUDED.folded_output_octets),
+				last_observed_at = GREATEST(entitlement_usage_sessions.last_observed_at, EXCLUDED.last_observed_at),
+				last_folded_at = EXCLUDED.last_folded_at,
+				first_folded_at = COALESCE(entitlement_usage_sessions.first_folded_at, EXCLUDED.first_folded_at),
+				close_reason = EXCLUDED.close_reason,
+				counter_regression = entitlement_usage_sessions.counter_regression OR EXCLUDED.counter_regression,
+				stop_time_estimated = EXCLUDED.stop_time_estimated
+		), deltas AS (
+			SELECT entitlement_id,
+			       SUM(GREATEST(input_octets - COALESCE(previous_input, 0), 0) +
+			           GREATEST(output_octets - COALESCE(previous_output, 0), 0))::bigint AS octets
+			FROM picked GROUP BY entitlement_id
+		), projected AS (
 			UPDATE entitlements e
-			SET bytes_closed = e.bytes_closed + p.octets,
-			    updated_at = NOW()
-			FROM (
-				SELECT entitlement_id, SUM(octets)::bigint AS octets
-				FROM picked
-				GROUP BY entitlement_id
-			) p
-			WHERE e.id = p.entitlement_id
+			SET bytes_closed = e.bytes_closed + deltas.octets, updated_at = NOW()
+			FROM deltas
+			WHERE e.id = deltas.entitlement_id AND deltas.octets > 0
 			RETURNING e.id
 		)
 		UPDATE radacct ra
-		SET usage_folded_at = NOW()
+		SET usage_folded_at = clock_timestamp()
 		FROM picked
 		WHERE ra.radacctid = picked.radacctid
 	`
@@ -150,14 +191,24 @@ func enforceActive(ctx context.Context, pool *pgxpool.Pool) error {
 			`, entID)
 		}
 		if QuotaExhausted(bytes, limit) {
-			payload, _ := json.Marshal(map[string]string{
-				"entitlement_id": entID.String(),
-				"reason":         "data_exhausted",
-			})
-			_, _ = pool.Exec(ctx, `
-				INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
-				VALUES ($1, 'entitlement', $2, 'coa_disconnect', $3)
-			`, orgID, entID, payload)
+			sessionIDs, err := openSessionIDs(ctx, pool, user)
+			if err != nil {
+				return err
+			}
+			if len(sessionIDs) == 0 {
+				sessionIDs = []string{""}
+			}
+			for _, sessionID := range sessionIDs {
+				payload, _ := json.Marshal(map[string]string{
+					"entitlement_id": entID.String(),
+					"reason":         "data_exhausted",
+					"acct_unique_id": sessionID,
+				})
+				_, _ = pool.Exec(ctx, `
+					INSERT INTO outbox (org_id, aggregate_type, aggregate_id, event_type, payload)
+					VALUES ($1, 'entitlement', $2, 'coa_disconnect', $3)
+				`, orgID, entID, payload)
+			}
 			_, _ = pool.Exec(ctx, `UPDATE entitlements SET status = 'expired', updated_at = NOW() WHERE id = $1`, entID)
 			if user != "" {
 				_, _ = pool.Exec(ctx, `DELETE FROM radcheck WHERE username = $1`, user)
@@ -189,6 +240,26 @@ func enforceActive(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}
 	return rows.Err()
+}
+
+func openSessionIDs(ctx context.Context, pool *pgxpool.Pool, username string) ([]string, error) {
+	if username == "" {
+		return nil, nil
+	}
+	rows, err := pool.Query(ctx, `SELECT acctuniqueid FROM radacct WHERE username=$1 AND acctstoptime IS NULL ORDER BY acctuniqueid`, username)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // refreshReplyLimits writes the seconds still left and the fair-use rate into radreply.
@@ -241,8 +312,8 @@ func CloseStale(ctx context.Context, pool *pgxpool.Pool, staleAfter time.Duratio
 	}
 	tag, err := pool.Exec(ctx, `
 		UPDATE radacct
-		SET acctstoptime = NOW(),
-		    acctsessiontime = COALESCE(acctsessiontime, EXTRACT(EPOCH FROM (NOW() - acctstarttime))::bigint),
+		SET acctstoptime = COALESCE(acctupdatetime, acctstarttime),
+		    acctsessiontime = COALESCE(acctsessiontime, EXTRACT(EPOCH FROM (COALESCE(acctupdatetime, acctstarttime) - acctstarttime))::bigint),
 		    acctterminatecause = 'Stale-Session'
 		WHERE acctstoptime IS NULL
 		  AND COALESCE(acctupdatetime, acctstarttime) < NOW() - make_interval(secs => $1)

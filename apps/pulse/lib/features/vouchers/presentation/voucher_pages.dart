@@ -750,15 +750,19 @@ class _VoucherIssueSheetState extends ConsumerState<_VoucherIssueSheet> {
 
       // Thermal and A4 hand over a PDF through the share sheet, which can
       // also save the file. Digital waits until the issued card is on screen.
+      final orgName = switch (ref.read(sessionProvider)) {
+        AuthReady(:final orgName) => orgName,
+        _ => '',
+      };
       if (_printMode == VoucherPrintMode.thermal) {
         try {
-          await shareVoucherPdf(ticket, thermal: true);
+          await shareVoucherPdf(ticket, thermal: true, orgName: orgName);
         } on Object catch (_) {
           // Continue when the share sheet is dismissed or unavailable in tests.
         }
       } else if (_printMode == VoucherPrintMode.a4) {
         try {
-          await shareVoucherPdf(ticket, thermal: false);
+          await shareVoucherPdf(ticket, thermal: false, orgName: orgName);
         } on Object catch (_) {
           // Continue when the share sheet is dismissed or unavailable in tests.
         }
@@ -1389,6 +1393,11 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
   final GlobalKey _cardKey = GlobalKey();
   String? _notice;
 
+  String get _orgName {
+    final auth = ref.watch(sessionProvider);
+    return auth is AuthReady ? auth.orgName : '';
+  }
+
   Future<void> _run(Future<void> Function() action, {String? done}) async {
     try {
       await action();
@@ -1420,6 +1429,7 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
             voucher: single,
             durationSec: issue.durationSec,
             sharedUsers: issue.sharedUsers,
+            orgName: _orgName,
           );
       await _shareCardImage(single, message);
       return;
@@ -1427,6 +1437,7 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
     await _run(
       () => shareVoucherSheetImages(
         issue,
+        orgName: _orgName,
         text:
             caption ??
             voucherText(planName: issue.planName, vouchers: issue.vouchers),
@@ -1446,6 +1457,7 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
       voucher: single,
       durationSec: widget.issue.durationSec,
       sharedUsers: widget.issue.sharedUsers,
+      orgName: _orgName,
     );
 
     await showModalBottomSheet<void>(
@@ -1573,7 +1585,13 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
                 ),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  _run(() => shareVoucherPdf(widget.issue, thermal: true));
+                  _run(
+                    () => shareVoucherPdf(
+                      widget.issue,
+                      thermal: true,
+                      orgName: _orgName,
+                    ),
+                  );
                 },
               ),
               const Divider(),
@@ -1593,7 +1611,13 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
                 ),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  _run(() => shareVoucherPdf(widget.issue, thermal: false));
+                  _run(
+                    () => shareVoucherPdf(
+                      widget.issue,
+                      thermal: false,
+                      orgName: _orgName,
+                    ),
+                  );
                 },
               ),
             ],
@@ -1630,6 +1654,7 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
                   planName: issue.planName,
                   durationSec: issue.durationSec,
                   sharedUsers: issue.sharedUsers,
+                  orgName: _orgName,
                   portalBaseUrl: 'https://connect.syntropy.com.ng',
                   onCopy: () {
                     if (mounted) setState(() => _notice = l10n.copied);

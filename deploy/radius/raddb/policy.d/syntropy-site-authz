@@ -12,6 +12,18 @@ syntropy_site_authz {
 		update control {
 			&Tmp-String-0 := "%{sql:SELECT CASE WHEN syntropy_site_authorize('%{User-Name}', '%{NAS-Identifier}', '%{Packet-Src-IP-Address}'::inet) THEN 't' ELSE 'f' END}"
 		}
+		if (&control:Tmp-String-0 == "t") {
+			if (&Calling-Station-Id !~ /^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/) {
+				update control {
+					&Tmp-String-0 := "f"
+				}
+			}
+			else {
+				update control {
+					&Tmp-String-0 := "%{sql:SELECT CASE WHEN syntropy_reserve_session('%{User-Name}', '%{NAS-Identifier}', '%{Calling-Station-Id}', 90) THEN 't' ELSE 'f' END}"
+				}
+			}
+		}
 	}
 	if (&control:Tmp-String-0 != "t") {
 		-site_authz_would_reject
@@ -32,15 +44,20 @@ syntropy_note_client_seen {
 
 # Chooses a definer. Does not paste NAS-Identifier into an UPDATE.
 syntropy_accounting_on {
+	if (&Acct-Status-Type == Start || &Acct-Status-Type == Stop) {
+		update control {
+			&Tmp-String-3 := "%{sql:SELECT syntropy_reconcile_reservation('%{User-Name}', '%{NAS-Identifier}', '%{Acct-Status-Type}', '%{Acct-Unique-Session-Id}', '%{Calling-Station-Id}')}"
+		}
+	}
 	if (&Acct-Status-Type == Accounting-On || &Acct-Status-Type == Accounting-Off) {
 		if (&Packet-Src-IP-Address =~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) {
 			update control {
-				&Tmp-String-2 := "%{sql:SELECT CASE WHEN syntropy_accounting_on_specific('%{Packet-Src-IP-Address}'::inet) THEN 't' ELSE 'f' END}"
+				&Tmp-String-2 := "%{sql:SELECT CASE WHEN syntropy_accounting_on_specific('%{Packet-Src-IP-Address}'::inet, '%{Acct-Status-Type}') THEN 't' ELSE 'f' END}"
 			}
 		}
 		if (&control:Tmp-String-2 != "t" && &NAS-Identifier =~ /^syn-[0-9a-f]{11}$/) {
 			update control {
-				&Tmp-String-2 := "%{sql:SELECT syntropy_accounting_on_legacy('%{NAS-Identifier}')}"
+				&Tmp-String-2 := "%{sql:SELECT syntropy_accounting_on_legacy('%{NAS-Identifier}', '%{Acct-Status-Type}')}"
 			}
 		}
 	}

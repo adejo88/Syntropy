@@ -41,6 +41,7 @@ type fakeSessions struct {
 	detailedIP    *DetailedSession
 	detailedToken *DetailedSession
 	detailedCode  *DetailedSession
+	codeGrants    []DetailedSession
 	err           error
 	gotMac        string
 	gotIP         string
@@ -86,6 +87,18 @@ func (f *fakeSessions) DetailedByCode(_ context.Context, _, _ uuid.UUID, code st
 	f.codeCalled++
 	f.gotCode = code
 	return f.detailedCode, f.err
+}
+
+func (f *fakeSessions) DetailedGrantsByCode(_ context.Context, _, _ uuid.UUID, code string) ([]DetailedSession, error) {
+	f.codeCalled++
+	f.gotCode = code
+	if f.codeGrants != nil {
+		return f.codeGrants, f.err
+	}
+	if f.detailedCode != nil {
+		return []DetailedSession{*f.detailedCode}, f.err
+	}
+	return nil, f.err
 }
 
 func testRouter() fleet.Router {
@@ -661,5 +674,38 @@ func TestSessionStatsConnectedByIP(t *testing.T) {
 	}
 	if sess.gotIP != "192.168.88.200" {
 		t.Fatalf("gotIP = %q, want 192.168.88.200", sess.gotIP)
+	}
+}
+
+func TestSessionStatsReturnsAllSharedVoucherGrants(t *testing.T) {
+	now := time.Now().UTC()
+	sess := &fakeSessions{codeGrants: []DetailedSession{
+		{
+			EntitlementID: uuid.New(), Status: "active", Source: "voucher",
+			PlanName: "Current grant", ExpiresAt: now.Add(time.Hour),
+			BytesUsed: 25, NetworkState: "plan_active", UsageFreshness: "final",
+		},
+		{
+			EntitlementID: uuid.New(), Status: "expired", Source: "voucher",
+			PlanName: "Earlier grant", ExpiresAt: now.Add(-time.Hour),
+			BytesUsed: 50, NetworkState: "plan_active", UsageFreshness: "final",
+		},
+	}}
+	h := NewCaptiveHandler(fakeRouters{rt: testRouter()}, fakePkgs{}, sess, "https://gate.example")
+	rec := doCaptive(newCaptiveTestMux(h), "/v1/portal/lab-gate/session/stats?code=SHARED-TEST")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	body := decodeBody(t, rec)
+	if body["connected"] != true || body["usage_freshness"] != "final" {
+		t.Fatalf("current grant was not selected: %v", body)
+	}
+	grants, ok := body["grants"].([]any)
+	if !ok || len(grants) != 2 {
+		t.Fatalf("shared voucher grants = %v", body["grants"])
+	}
+	earlier := grants[1].(map[string]any)
+	if earlier["plan_name"] != "Earlier grant" || earlier["status"] != "expired" {
+		t.Fatalf("earlier grant was hidden: %v", earlier)
 	}
 }

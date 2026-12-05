@@ -117,6 +117,11 @@ type Config struct {
 	// VoucherTakeover (SYNTROPY_VOUCHER_TAKEOVER=1) lets a voucher move to a
 	// new phone and kicks the old session. Off unless set.
 	VoucherTakeover bool
+
+	// AccountingFreshAfter is the live-session window (default 150s).
+	// AccountingStaleAfter is when open rows may be closed (default 240s).
+	AccountingFreshAfter time.Duration
+	AccountingStaleAfter time.Duration
 }
 
 // Load reads SYNTROPY_* environment variables.
@@ -273,6 +278,15 @@ func Load() (Config, error) {
 	cfg.PlatformPlanAmountKobo = getenvKobo("SYNTROPY_PLATFORM_PLAN_AMOUNT_KOBO")
 	cfg.PlatformPastDueDays = getenvInt("SYNTROPY_PLATFORM_PAST_DUE_DAYS", 7)
 	cfg.PlatformTrialDays = getenvInt("SYNTROPY_PLATFORM_TRIAL_DAYS", 14)
+	fresh, stale, err := ParseAccountingWindows(
+		os.Getenv("SYNTROPY_ACCOUNTING_FRESH_AFTER"),
+		os.Getenv("SYNTROPY_ACCOUNTING_STALE_AFTER"),
+	)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AccountingFreshAfter = fresh
+	cfg.AccountingStaleAfter = stale
 
 	cfg.SeedAdminEmail = strings.TrimSpace(os.Getenv("SYNTROPY_SEED_ADMIN_EMAIL"))
 	cfg.SeedAdminPassword = os.Getenv("SYNTROPY_SEED_ADMIN_PASSWORD")
@@ -357,6 +371,45 @@ func getenvKobo(k string) int64 {
 		return 0
 	}
 	return n
+}
+
+const (
+	defaultAccountingFreshAfter = 150 * time.Second
+	defaultAccountingStaleAfter = 240 * time.Second
+	minAccountingWindow         = 30 * time.Second
+	maxAccountingWindow         = time.Hour
+)
+
+// ParseAccountingWindows reads operator-configured live and stale accounting
+// windows. Empty values keep the 150s/240s starting policy.
+func ParseAccountingWindows(freshRaw, staleRaw string) (time.Duration, time.Duration, error) {
+	fresh, err := parseAccountingDuration("SYNTROPY_ACCOUNTING_FRESH_AFTER", freshRaw, defaultAccountingFreshAfter)
+	if err != nil {
+		return 0, 0, err
+	}
+	stale, err := parseAccountingDuration("SYNTROPY_ACCOUNTING_STALE_AFTER", staleRaw, defaultAccountingStaleAfter)
+	if err != nil {
+		return 0, 0, err
+	}
+	if stale < fresh {
+		return 0, 0, fmt.Errorf("SYNTROPY_ACCOUNTING_STALE_AFTER (%s) must be >= SYNTROPY_ACCOUNTING_FRESH_AFTER (%s)", stale, fresh)
+	}
+	return fresh, stale, nil
+}
+
+func parseAccountingDuration(name, raw string, def time.Duration) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", name, err)
+	}
+	if d < minAccountingWindow || d > maxAccountingWindow {
+		return 0, fmt.Errorf("%s must be between %s and %s", name, minAccountingWindow, maxAccountingWindow)
+	}
+	return d, nil
 }
 
 func getenvInt(k string, def int) int {

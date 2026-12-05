@@ -62,6 +62,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/seed"
 	"github.com/salanium/syntropy/services/api/internal/sessions"
 	"github.com/salanium/syntropy/services/api/internal/socket"
+	"github.com/salanium/syntropy/services/api/internal/support"
 	"github.com/salanium/syntropy/services/api/internal/voucherhash"
 	"github.com/salanium/syntropy/services/api/internal/webhooks"
 	"github.com/salanium/syntropy/services/api/migrations"
@@ -238,7 +239,7 @@ func main() {
 	// Voucher takeover kicks the old phone through the worker's CoA path
 	// (router-API fallback), synchronously with a short timeout.
 	takeoverKicker := outbox.NewRunner(pool, nil, hubClient, nil, nil).WithFleet(fleetSvc).WithRadiusSecret(cfg.RadiusSecret).TakeoverKicker()
-	agentSvc = agentSvc.WithTakeover(cfg.VoucherTakeover, takeoverKicker)
+	agentSvc = agentSvc.WithTakeover(cfg.VoucherTakeover, takeoverKicker).WithFreshAfter(cfg.AccountingFreshAfter)
 	if cfg.PlatformBilling {
 		agentSvc = agentSvc.WithPlatformBilling(true)
 	}
@@ -255,15 +256,16 @@ func main() {
 	fleetH := fleet.NewHandler(fleetSvc)
 	pkgH := packages.NewHandler(pkgSvc)
 	portalH := portal.NewHandler(fleetSvc, pkgSvc, paySvc, graceSvc, restoreSvc).WithCredentials(credSvc).WithPool(pool).WithDeviceRestorer(agentSvc)
-	captiveH := portal.NewCaptiveHandler(fleetSvc, pkgSvc, portal.NewPGSessions(pool, codeHasher), cfg.PublicPortalBase)
+	captiveH := portal.NewCaptiveHandler(fleetSvc, pkgSvc, portal.NewPGSessions(pool, codeHasher).WithFreshAfter(cfg.AccountingFreshAfter), cfg.PublicPortalBase)
 	whH := webhooks.NewHandler(pool, paySvc, credSvc).WithGateways(gwReg)
 	payAdminH := payments.NewAdminHandler(paySvc)
 	auditH := audit.NewHandler(pool)
 	agentH := agents.NewHandler(agentSvc)
 	reportH := reports.NewHandler(reportSvc)
 	financeH := accounting.NewHandler(accounting.NewService(pool))
-	sessionSvc := sessions.NewService(pool)
+	sessionSvc := sessions.NewService(pool).WithFreshAfter(cfg.AccountingFreshAfter)
 	sessionH := sessions.NewHandler(sessionSvc)
+	supportH := support.NewHandler(support.NewService(pool).WithAccountingWindows(cfg.AccountingFreshAfter, cfg.AccountingStaleAfter).WithPortalBase(cfg.PublicPortalBase).WithVouchers(agentSvc))
 	entH := entitlements.NewHandler(entSvc)
 	custH := customers.NewHandler(custSvc)
 	accountH, err := customeraccounts.NewHandler(customeraccounts.NewService(pool), cfg.PublicPortalBase).WithTrustedProxies(cfg.CustomerTrustedProxyCIDRs)
@@ -652,6 +654,19 @@ func main() {
 
 			r.Get("/sessions", sessionH.List)
 			r.Post("/sessions/{entitlementId}/kick", sessionH.Kick)
+			r.Get("/support/cases", supportH.List)
+			r.Post("/support/cases", supportH.Create)
+			r.Get("/support/cases/{caseId}", supportH.Timeline)
+			r.Post("/support/cases/{caseId}/events", supportH.Event)
+			r.Post("/support/cases/{caseId}/credits", supportH.Credit)
+			r.Post("/support/cases/{caseId}/retry-provision", supportH.RetryProvision)
+			r.Post("/support/cases/{caseId}/disconnect", supportH.Disconnect)
+			r.Post("/support/cases/{caseId}/release-reservation", supportH.ReleaseReservation)
+			r.Post("/support/cases/{caseId}/transfer-device", supportH.TransferDevice)
+			r.Post("/support/cases/{caseId}/retry-delivery", supportH.RetryDelivery)
+			r.Post("/support/cases/{caseId}/replace-voucher", supportH.ReplaceVoucher)
+			r.Post("/support/cases/{caseId}/refund-request", supportH.RequestRefund)
+			r.Post("/support/cases/{caseId}/approvals", supportH.Approve)
 
 			r.Get("/orgs/me/customer-accounts", accountH.AdminLookup)
 			r.Put("/orgs/me/customer-account-settings", accountH.AdminChange)

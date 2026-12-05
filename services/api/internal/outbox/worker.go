@@ -27,6 +27,7 @@ import (
 	"github.com/salanium/syntropy/services/api/internal/push"
 	"github.com/salanium/syntropy/services/api/internal/radiuswriter"
 	"github.com/salanium/syntropy/services/api/internal/retention"
+	"github.com/salanium/syntropy/services/api/internal/support"
 )
 
 // Runner claims outbox events and runs periodic sweepers.
@@ -48,6 +49,8 @@ type Runner struct {
 	lastSweep           time.Time
 	lastHandshake       time.Time
 	lastReconcile       time.Time
+	lastAcctHealth      time.Time
+	acctHealthStreak    int
 	lastPrivacy         time.Time
 	privacyEvery        time.Duration
 	zeroSince           time.Time
@@ -72,9 +75,11 @@ type Runner struct {
 	// drainPerTick bounds how many outbox events are drained back-to-back
 	// within one ticker interval so bursts (e.g. a 200-event CoA sweep) do not
 	// sit at 30 events/min behind head-of-line blocking.
-	drainPerTick int
-	pushes       *push.Service
-	fcm          push.Sender
+	drainPerTick   int
+	pushes         *push.Service
+	fcm            push.Sender
+	acctFreshAfter time.Duration
+	acctStaleAfter time.Duration
 }
 
 // NewRunner constructs outbox Runner.
@@ -92,7 +97,20 @@ func NewRunner(pool *pgxpool.Pool, prov *radiuswriter.Provisioner, hub *fleet.Hu
 		auditEvery:     6 * time.Hour,
 		archiveEvery:   24 * time.Hour,
 		drainPerTick:   50,
+		acctFreshAfter: 150 * time.Second,
+		acctStaleAfter: 4 * time.Minute,
 	}
+}
+
+// WithAccountingWindows sets the live-session and stale-close thresholds.
+func (r *Runner) WithAccountingWindows(fresh, stale time.Duration) *Runner {
+	if fresh > 0 {
+		r.acctFreshAfter = fresh
+	}
+	if stale > 0 {
+		r.acctStaleAfter = stale
+	}
+	return r
 }
 
 // WithRetention enables the expiry-reminder and wallet auto-renewal sweeps
@@ -163,10 +181,47 @@ func (r *Runner) Run(ctx context.Context) {
 				}
 			}
 			if time.Since(r.lastAcct) >= r.acctEvery {
-				if err := acctsync.Sync(ctx, r.pool); err != nil {
+				started := time.Now()
+				err := acctsync.Sync(ctx, r.pool)
+				metrics.NoteAccountingSync(err)
+				metrics.NoteAccountingSyncDuration(time.Since(started))
+				if err != nil {
 					slog.Error("acct sync", "error", err, "component", "worker")
 				}
 				r.lastAcct = time.Now()
+			}
+			if time.Since(r.lastAcctHealth) >= r.reconcileEvery {
+				health, err := acctsync.ReadHealth(ctx, r.pool, r.acctFreshAfter)
+				if err != nil {
+					slog.Error("accounting health", "error", err, "component", "worker")
+				} else {
+					metrics.SetAccountingHealth(health.MissingStarts, health.StaleOpenSessions, health.UsageMismatches, health.CounterRegressions, health.FreshClosedSessions)
+					if health.MissingStarts+health.StaleOpenSessions+health.UsageMismatches+health.CounterRegressions+health.FreshClosedSessions > 0 {
+						r.acctHealthStreak++
+					} else {
+						r.acctHealthStreak = 0
+					}
+					metrics.AccountingMismatchStreak.Store(int64(r.acctHealthStreak))
+					snap := acctsync.Snapshot{Health: health, ConsecutiveMismatches: r.acctHealthStreak}
+					if n := metrics.AccountingSyncSuccessNanos.Load(); n > 0 {
+						snap.SyncLagSeconds = int(time.Since(time.Unix(0, n)).Seconds())
+					}
+					alerts := acctsync.Evaluate(snap)
+					ids := make([]string, 0, len(alerts))
+					critical := false
+					for _, a := range alerts {
+						ids = append(ids, a.ID)
+						if a.Severity == "critical" {
+							critical = true
+						}
+					}
+					if r.acctHealthStreak >= 2 || critical {
+						slog.Warn("accounting health mismatch", "alerts", ids, "missing_starts", health.MissingStarts,
+							"stale_open", health.StaleOpenSessions, "usage_mismatches", health.UsageMismatches,
+							"counter_regressions", health.CounterRegressions, "fresh_closed_sessions", health.FreshClosedSessions, "consecutive_checks", r.acctHealthStreak, "component", "worker")
+					}
+				}
+				r.lastAcctHealth = time.Now()
 			}
 			if time.Since(r.lastSweep) >= r.sweepEvery {
 				if r.grace != nil {
@@ -182,10 +237,24 @@ func (r *Runner) Run(ctx context.Context) {
 				} else if n > 0 {
 					slog.Info("entitlement expiry sweep", "expired", n, "component", "worker")
 				}
-				if n, err := acctsync.CloseStale(ctx, r.pool, 4*time.Minute); err != nil {
+				if n, processed, err := acctsync.ReconcileNASGenerations(ctx, r.pool, r.acctStaleAfter); err != nil {
+					slog.Error("NAS generation reconciliation", "error", err, "component", "worker")
+				} else {
+					metrics.AddAccountingStaleClosed(int(n))
+					if processed > 0 {
+						slog.Info("NAS generation reconciliation", "closed", n, "events", processed, "component", "worker")
+					}
+				}
+				if n, err := acctsync.CloseStale(ctx, r.pool, r.acctStaleAfter); err != nil {
 					slog.Error("stale acct sweep", "error", err, "component", "worker")
 				} else if n > 0 {
+					metrics.AddAccountingStaleClosed(n)
 					slog.Info("stale acct sweep", "closed", n, "component", "worker")
+				}
+				if n, err := acctsync.ReconcileReservations(ctx, r.pool, r.acctStaleAfter); err != nil {
+					slog.Error("authorization reservation sweep", "error", err, "component", "worker")
+				} else if n > 0 {
+					slog.Info("authorization reservation sweep", "released", n, "component", "worker")
 				}
 				if n, err := platformadmin.SweepExpiredExports(ctx, r.pool); err != nil {
 					slog.Error("platform export sweep", "error", err, "component", "worker")
@@ -475,6 +544,12 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 	if err := tx.Commit(ctx); err != nil {
 		return true, err
 	}
+	defer func() {
+		switch eventType {
+		case "coa_disconnect", "provision", "send_sms":
+			support.ObserveOutboxOutcome(ctx, r.pool, id)
+		}
+	}()
 
 	var processErr error
 	switch eventType {
@@ -653,10 +728,12 @@ func (r *Runner) claimOnce(ctx context.Context) (bool, error) {
 
 func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, payload json.RawMessage, action string) error {
 	var p struct {
-		EntitlementID  string `json:"entitlement_id"`
-		Reason         string `json:"reason"`
-		SessionTimeout string `json:"session_timeout"`
-		RateLimit      string `json:"rate_limit"`
+		EntitlementID       string `json:"entitlement_id"`
+		Reason              string `json:"reason"`
+		SessionTimeout      string `json:"session_timeout"`
+		RateLimit           string `json:"rate_limit"`
+		AcctUniqueID        string `json:"acct_unique_id"`
+		PreserveEntitlement bool   `json:"preserve_entitlement"`
 	}
 	_ = json.Unmarshal(payload, &p)
 	entID, err := uuid.Parse(p.EntitlementID)
@@ -684,7 +761,16 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 	// every re-auth (80000015 → 80000016 on the bench) and RouterOS CoA with a
 	// stale id is silently dropped. Prefer the LIVE open-session id from
 	// radacct; fall back to the binding snapshot.
-	liveSess, liveTarget := r.liveSession(ctx, orgID, username)
+	liveSess, liveTarget, err := r.liveSessionUniqueChecked(ctx, orgID, username, p.AcctUniqueID)
+	if err != nil {
+		return err
+	}
+	if p.AcctUniqueID != "" && liveSess == "" {
+		_, _ = r.pool.Exec(ctx,
+			`UPDATE outbox SET status = 'done', processed_at = NOW(), last_error = 'target session already closed' WHERE id = $1`,
+			outboxID)
+		return nil
+	}
 	if liveSess != "" {
 		acct = &liveSess
 	}
@@ -704,32 +790,34 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 	secret := r.secretForNAS(ctx, target)
 	sessionOpen := false
 	if action != "upgrade" {
-		// Keep radcheck on time expiry so Expiration/Session-Timeout still
-		// reject reconnects without a "user vanished" race. Wipe only on
-		// revoke, admin kick, or data exhaust — before CoA so re-login
-		// cannot succeed while DM is in flight.
-		wipe := p.Reason != "time_expired" && p.Reason != "expired"
-		if wipe && username != "" {
-			_, _ = r.pool.Exec(ctx, `DELETE FROM radcheck WHERE username = $1`, username)
-			_, _ = r.pool.Exec(ctx, `DELETE FROM radreply WHERE username = $1`, username)
+		if !p.PreserveEntitlement {
+			// Keep radcheck on time expiry so Expiration/Session-Timeout still
+			// reject reconnects without a "user vanished" race. Wipe only on
+			// revoke or data exhaust — before CoA so re-login cannot succeed
+			// while DM is in flight. Explicit admin session kicks preserve access.
+			wipe := p.Reason != "time_expired" && p.Reason != "expired"
+			if wipe && username != "" {
+				_, _ = r.pool.Exec(ctx, `DELETE FROM radcheck WHERE username = $1`, username)
+				_, _ = r.pool.Exec(ctx, `DELETE FROM radreply WHERE username = $1`, username)
+			}
+			newStatus := "revoked"
+			if p.Reason == "time_expired" || p.Reason == "data_exhausted" || p.Reason == "expired" {
+				newStatus = "expired"
+			}
+			_, _ = r.pool.Exec(ctx, `
+				UPDATE entitlements SET status = $2, updated_at = NOW()
+				WHERE id = $1 AND status IN ('active','grace','pending_fulfillment')
+			`, entID, newStatus)
 		}
-		newStatus := "revoked"
-		if p.Reason == "time_expired" || p.Reason == "data_exhausted" || p.Reason == "expired" {
-			newStatus = "expired"
-		}
-		_, _ = r.pool.Exec(ctx, `
-			UPDATE entitlements SET status = $2, updated_at = NOW()
-			WHERE id = $1 AND status IN ('active','grace','pending_fulfillment')
-		`, entID, newStatus)
-		// Device-verified (2026-10-05): RouterOS silently ignores CoA for a
-		// session that no longer exists, so a double kick retried until the
-		// poison limit. If nothing is open for this user, the disconnect is
-		// already complete — mark done with the honest note.
+		// A missing target is already complete. For a session-scoped kick, other
+		// open devices do not make this operation incomplete.
 		var openSessions int
 		if username != "" {
 			_ = r.pool.QueryRow(ctx,
-				`SELECT count(*) FROM radacct WHERE username = $1 AND acctstoptime IS NULL`,
-				username).Scan(&openSessions)
+				`SELECT count(*) FROM radacct
+				 WHERE username = $1 AND acctstoptime IS NULL
+				   AND ($2 = '' OR acctuniqueid = $2)`,
+				username, p.AcctUniqueID).Scan(&openSessions)
 		}
 		if openSessions == 0 {
 			_, _ = r.pool.Exec(ctx,
@@ -759,14 +847,21 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 			Username: username, Action: action, Secret: secret, Port: 3799,
 			Attributes: attrs,
 		})
+		metrics.NoteCoAResponse(resp.Code, resp.Accepted, err)
 		// RB bench fallback (2026-10-05): RouterOS 7.24 silently drops CoA for
 		// sessions whose acct-session-id it does not recognize. When a
 		// DISCONNECT gets no ACK and the fleet push plane is available, remove
 		// the hotspot session via the guarded ROS op instead — same outcome,
 		// proven channel.
 		if err != nil && (action == "disconnect" || action == "upgrade") && r.fleet != nil && target != "" && username != "" {
-			fbOut, _ := r.fleet.HotspotDisconnectByBinding(ctx, entID)
+			var fbOut fleet.PushOutcome
+			if p.AcctUniqueID != "" {
+				fbOut, _ = r.fleet.HotspotDisconnectSessionByBinding(ctx, entID, p.AcctUniqueID)
+			} else {
+				fbOut, _ = r.fleet.HotspotDisconnectByBinding(ctx, entID)
+			}
 			if fbOut.Applied {
+				metrics.NoteCoARouterFallback()
 				slog.Info("session reset via ros fallback", "target", target, "user", username, "action", action, "component", "worker")
 				return nil
 			}
@@ -804,11 +899,20 @@ func (r *Runner) handleCoA(ctx context.Context, outboxID, orgID uuid.UUID, paylo
 // its NAS address belongs to one of orgID's routers, that router's tunnel IP.
 // A NAS no router of this org owns yields no target (never a foreign CoA).
 func (r *Runner) liveSession(ctx context.Context, orgID uuid.UUID, username string) (sess, target string) {
+	return r.liveSessionUnique(ctx, orgID, username, "")
+}
+
+func (r *Runner) liveSessionUnique(ctx context.Context, orgID uuid.UUID, username, acctUniqueID string) (sess, target string) {
+	sess, target, _ = r.liveSessionUniqueChecked(ctx, orgID, username, acctUniqueID)
+	return sess, target
+}
+
+func (r *Runner) liveSessionUniqueChecked(ctx context.Context, orgID uuid.UUID, username, acctUniqueID string) (sess, target string, err error) {
 	if username == "" {
-		return "", ""
+		return "", "", nil
 	}
 	var s, t *string
-	if err := r.pool.QueryRow(ctx, `
+	err = r.pool.QueryRow(ctx, `
 		SELECT ra.acctsessionid, host(rt.wg_allowed_ip)
 		FROM radacct ra
 		LEFT JOIN LATERAL (
@@ -817,9 +921,14 @@ func (r *Runner) liveSession(ctx context.Context, orgID uuid.UUID, username stri
 			LIMIT 1
 		) rt ON true
 		WHERE ra.username = $1 AND ra.acctstoptime IS NULL
+		  AND ($3 = '' OR ra.acctuniqueid = $3)
 		ORDER BY ra.acctstarttime DESC LIMIT 1
-	`, username, orgID).Scan(&s, &t); err != nil {
-		return "", ""
+	`, username, orgID, acctUniqueID).Scan(&s, &t)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
 	}
 	if s != nil {
 		sess = *s
@@ -827,7 +936,7 @@ func (r *Runner) liveSession(ctx context.Context, orgID uuid.UUID, username stri
 	if t != nil {
 		target = *t
 	}
-	return sess, target
+	return sess, target, nil
 }
 
 func upgradeNAKDone(code string) bool {

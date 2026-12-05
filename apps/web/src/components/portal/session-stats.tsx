@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
-  AlertCircle,
   ArrowDownCircle,
   ArrowUpCircle,
   CheckCircle2,
@@ -19,18 +18,17 @@ import {
   Smartphone,
   Sparkles,
   Ticket,
-  Wifi,
   Zap,
 } from "lucide-react";
 import {
   formatBytes,
-  formatDurationDetailed,
   formatTimeComponents,
   type SessionStats,
 } from "@/lib/api";
 import { isDefaultOrDarkAccent } from "@/components/portal/portal-chrome";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { sessionStateLabel, usageIsKnown } from "@/lib/session-state";
 
 export type SessionStatsCardProps = {
   stats: SessionStats | null;
@@ -55,6 +53,31 @@ function parseRateLimit(rateLimit: string | null | undefined): { up: string; dow
     };
   }
   return { up: rateLimit, down: rateLimit };
+}
+
+function VoucherGrantHistory({ grants }: { grants?: SessionStats["grants"] }) {
+  if (!grants?.length) return null;
+  return (
+    <div className="rounded-none border border-border/70 bg-card/60 p-4 sm:p-5 space-y-3">
+      <h3 className="text-xs font-medium text-muted-foreground">Voucher grants</h3>
+      <div className="space-y-2">
+        {grants.map((grant) => {
+          const known = usageIsKnown(grant.usage_freshness, grant.bytes_used);
+          return (
+            <div key={grant.entitlement_id} className="flex items-start justify-between gap-3 text-xs border-t border-border/40 pt-2 first:border-0 first:pt-0">
+              <div>
+                <p className="font-medium">{grant.plan_name || "Access grant"}</p>
+                <p className="text-muted-foreground">
+                  {grant.status}{grant.expires_at ? ` · ${new Date(grant.expires_at).toLocaleString()}` : ""}
+                </p>
+              </div>
+              <span className="font-mono whitespace-nowrap">{known ? `${formatBytes(grant.bytes_used ?? 0)} used` : "Usage unknown"}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export function SessionStatsCard({
@@ -119,15 +142,17 @@ export function SessionStatsCard({
   const isConnected = stats.connected;
   const isGrace = stats.status === "grace";
   const isUnlimitedData = stats.bytes_limit == null;
+  const usageKnown = usageIsKnown(stats.usage_freshness, stats.bytes_used);
 
   // Data Calculations
-  const bytesUsed = stats.bytes_used || 0;
-  const bytesLimit = stats.bytes_limit || 0;
-  const bytesRemaining =
-    stats.bytes_remaining ??
-    (isUnlimitedData ? null : Math.max(0, bytesLimit - bytesUsed));
+  const bytesUsed = stats.bytes_used ?? 0;
+  const bytesLimit = stats.bytes_limit ?? 0;
+  const bytesRemaining = !usageKnown
+    ? null
+    : stats.bytes_remaining ??
+      (isUnlimitedData ? null : Math.max(0, bytesLimit - bytesUsed));
   const dataPercent =
-    isUnlimitedData || bytesLimit <= 0
+    !usageKnown || isUnlimitedData || bytesLimit <= 0
       ? 0
       : Math.min(100, Math.max(0, (bytesUsed / bytesLimit) * 100));
 
@@ -238,6 +263,7 @@ export function SessionStatsCard({
             </Link>
           </div>
         </div>
+        <VoucherGrantHistory grants={stats.grants} />
       </div>
     );
   }
@@ -274,9 +300,9 @@ export function SessionStatsCard({
             <span>
               {isGrace
                 ? "Grace Access (5m)"
-                : stats.online
+                : sessionStateLabel(stats.network_state, stats.online) === "Online"
                   ? "Connected & Online"
-                  : "Plan Active"}
+                  : sessionStateLabel(stats.network_state, stats.online)}
             </span>
           </span>
 
@@ -405,7 +431,9 @@ export function SessionStatsCard({
           <span className="text-xs font-semibold text-foreground">
             {isUnlimitedData
               ? "Unlimited Data Plan"
-              : `${formatBytes(bytesUsed)} of ${formatBytes(bytesLimit)}`}
+              : usageKnown
+                ? `${formatBytes(bytesUsed)} of ${formatBytes(bytesLimit)}`
+                : "Usage unknown"}
           </span>
         </div>
 
@@ -423,7 +451,7 @@ export function SessionStatsCard({
                     : "bg-emerald-500",
             )}
             style={{
-              width: isUnlimitedData ? "100%" : `${Math.max(3, dataPercent)}%`,
+              width: isUnlimitedData ? "100%" : usageKnown ? `${Math.max(3, dataPercent)}%` : "0%",
               backgroundColor: isUnlimitedData && isCustomAccent ? accent : undefined,
             }}
           />
@@ -431,14 +459,16 @@ export function SessionStatsCard({
 
         {/* Data Meta Stats */}
         <div className="flex items-center justify-between text-xs text-muted-foreground pt-0.5">
-          <span>Used: {formatBytes(bytesUsed)}</span>
+          <span>Used: {usageKnown ? formatBytes(bytesUsed) : "Unknown"}</span>
           <span>
             {isUnlimitedData
               ? "No quota limit"
-              : `Remaining: ${formatBytes(bytesRemaining)}`}
+              : `Remaining: ${usageKnown && bytesRemaining != null ? formatBytes(bytesRemaining) : "Unknown"}`}
           </span>
         </div>
       </div>
+
+      <VoucherGrantHistory grants={stats.grants} />
 
       {/* 4. Live Bandwidth & Throughput Card */}
       <div className="rounded-none border border-border/70 bg-card/60 p-4 sm:p-5 space-y-3">
@@ -462,7 +492,7 @@ export function SessionStatsCard({
               <span>Download</span>
             </div>
             <p className="mt-1 text-xs font-semibold text-foreground font-mono">
-              {formatBytes(stats.output_octets ?? bytesUsed)}
+              {usageKnown ? formatBytes(stats.output_octets ?? bytesUsed) : "Unknown"}
             </p>
           </div>
 
@@ -472,7 +502,7 @@ export function SessionStatsCard({
               <span>Upload</span>
             </div>
             <p className="mt-1 text-xs font-semibold text-foreground font-mono">
-              {formatBytes(stats.input_octets ?? 0)}
+              {usageKnown ? formatBytes(stats.input_octets ?? 0) : "Unknown"}
             </p>
           </div>
 
@@ -572,6 +602,11 @@ export function SessionStatsCard({
       )}
 
       {/* Last updated timestamp */}
+      {stats.usage_as_of && (
+        <p className="text-center text-[10px] text-muted-foreground">
+          Accounting updated: {new Date(stats.usage_as_of).toLocaleString()}
+        </p>
+      )}
       {lastUpdated && (
         <p className="text-center text-[10px] text-muted-foreground">
           Last updated: {lastUpdated.toLocaleTimeString()}

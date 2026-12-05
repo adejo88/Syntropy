@@ -40,6 +40,12 @@ export type PrintLayout =
   | "roll-80"
   | "roll-80-eco";
 
+/** Tenant organisation on the card. Blank names fall back to the platform. */
+export function voucherIssuerName(brand?: string | null): string {
+  const name = typeof brand === "string" ? brand.trim() : "";
+  return name || "Syntropy";
+}
+
 export type PrintOpts = {
   brand?: string;
   layout?: PrintLayout;
@@ -233,7 +239,7 @@ export function buildPremiumVoucherPrintHTML(
   vouchers: PrintVoucher[],
   opts?: PrintOpts,
 ): string {
-  const brand = opts?.brand || "Syntropy";
+  const brand = voucherIssuerName(opts?.brand);
   const layout = opts?.layout || "a4-compact-24";
   const showPrice = opts?.showPrice !== false;
   const showQr = opts?.showQr !== false;

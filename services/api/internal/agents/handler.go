@@ -3,6 +3,7 @@ package agents
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -100,6 +101,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		Action:       "auth.agent_login",
 		Metadata:     map[string]any{"phone": req.Phone},
 	})
+	var orgName string
+	_ = h.svc.pool.QueryRow(r.Context(), `SELECT name FROM organizations WHERE id=$1`, orgID).Scan(&orgName)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"access_token": tok,
 		"token_type":   "Bearer",
@@ -107,6 +110,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		"agent": map[string]any{
 			"id": agent.ID, "org_id": agent.OrgID, "name": agent.Name, "phone": agent.Phone,
 			"wallet_balance_kobo": agent.WalletBalanceKobo,
+			"org_name":            strings.TrimSpace(orgName),
 		},
 	})
 }
@@ -526,6 +530,8 @@ func redeemErrorFor(err error) redeemError {
 		return redeemError{http.StatusConflict, "VOUCHER_ALL_DEVICES_ONLINE", "Every phone allowed on this code is online. Disconnect one and try again.", false}
 	case errors.Is(err, ErrWrongSite):
 		return redeemError{http.StatusForbidden, "VOUCHER_WRONG_SITE", "This code was bought for another location.", false}
+	case errors.Is(err, ErrRedeemByPassed):
+		return redeemError{http.StatusGone, "VOUCHER_REDEEM_BY", "This code expired before first use. Ask the attendant for a new one.", false}
 	case errors.Is(err, ErrForbidden):
 		return redeemError{http.StatusForbidden, "AUTH_FORBIDDEN", "This code is not valid on this hotspot", true}
 	default:

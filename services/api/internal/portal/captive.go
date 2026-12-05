@@ -50,31 +50,35 @@ type CaptiveSession struct {
 
 // DetailedSession has comprehensive stats for an active entitlement.
 type DetailedSession struct {
-	EntitlementID  uuid.UUID  `json:"entitlement_id"`
-	Status         string     `json:"status"`
-	Source         string     `json:"source,omitempty"`
-	ServiceType    string     `json:"service_type"`
-	PlanName       string     `json:"plan_name,omitempty"`
-	RateLimit      string     `json:"rate_limit,omitempty"`
-	StartsAt       time.Time  `json:"starts_at"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	DurationSec    int64      `json:"duration_sec,omitempty"`
-	BytesUsed      int64      `json:"bytes_used"`
-	BytesLimit     *int64     `json:"bytes_limit,omitempty"`
-	FupRateLimit   *string    `json:"fup_rate_limit,omitempty"`
-	FupThreshold   *int64     `json:"fup_threshold_bytes,omitempty"`
-	SharedUsers    int        `json:"shared_users"`
-	MacAddress     string     `json:"mac_address,omitempty"`
-	FramedIP       string     `json:"framed_ip,omitempty"`
-	RadiusUsername string     `json:"radius_username,omitempty"`
-	NasIdentifier  string     `json:"nas_identifier,omitempty"`
-	RouterName     string     `json:"router_name,omitempty"`
-	SiteName       string     `json:"site_name,omitempty"`
-	SessionTimeSec *int64     `json:"session_time_sec,omitempty"`
-	InputOctets    *int64     `json:"input_octets,omitempty"`
-	OutputOctets   *int64     `json:"output_octets,omitempty"`
-	AcctStartTime  *time.Time `json:"acct_start_time,omitempty"`
-	Online         bool       `json:"online"`
+	EntitlementID    uuid.UUID  `json:"entitlement_id"`
+	Status           string     `json:"status"`
+	Source           string     `json:"source,omitempty"`
+	ServiceType      string     `json:"service_type"`
+	PlanName         string     `json:"plan_name,omitempty"`
+	RateLimit        string     `json:"rate_limit,omitempty"`
+	StartsAt         time.Time  `json:"starts_at"`
+	ExpiresAt        time.Time  `json:"expires_at"`
+	DurationSec      int64      `json:"duration_sec,omitempty"`
+	BytesUsed        int64      `json:"bytes_used"`
+	BytesLimit       *int64     `json:"bytes_limit,omitempty"`
+	FupRateLimit     *string    `json:"fup_rate_limit,omitempty"`
+	FupThreshold     *int64     `json:"fup_threshold_bytes,omitempty"`
+	SharedUsers      int        `json:"shared_users"`
+	MacAddress       string     `json:"mac_address,omitempty"`
+	FramedIP         string     `json:"framed_ip,omitempty"`
+	RadiusUsername   string     `json:"radius_username,omitempty"`
+	NasIdentifier    string     `json:"nas_identifier,omitempty"`
+	RouterName       string     `json:"router_name,omitempty"`
+	SiteName         string     `json:"site_name,omitempty"`
+	SessionTimeSec   *int64     `json:"session_time_sec,omitempty"`
+	InputOctets      *int64     `json:"input_octets,omitempty"`
+	OutputOctets     *int64     `json:"output_octets,omitempty"`
+	AcctStartTime    *time.Time `json:"acct_start_time,omitempty"`
+	LastAccountingAt *time.Time `json:"last_accounting_at,omitempty"`
+	UsageAsOf        *time.Time `json:"usage_as_of,omitempty"`
+	UsageFreshness   string     `json:"usage_freshness"`
+	NetworkState     string     `json:"network_state"`
+	Online           bool       `json:"online"`
 }
 
 // SessionLookup finds entitlement candidates for a normalized device MAC.
@@ -87,6 +91,7 @@ type SessionLookup interface {
 	DetailedByIP(ctx context.Context, orgID, routerID uuid.UUID, ip string) (*DetailedSession, error)
 	DetailedByToken(ctx context.Context, orgID, routerID uuid.UUID, token string) (*DetailedSession, error)
 	DetailedByCode(ctx context.Context, orgID, routerID uuid.UUID, code string) (*DetailedSession, error)
+	DetailedGrantsByCode(ctx context.Context, orgID, routerID uuid.UUID, code string) ([]DetailedSession, error)
 }
 
 // CaptiveHandler serves GET /v1/captive/{routerSlug} (RFC 8908 state document)
@@ -112,15 +117,36 @@ func NewCaptiveHandler(routers RouterResolver, pkgs PackageLister, sessions Sess
 
 // PGSessions reads session_bindings/entitlements from Postgres.
 type PGSessions struct {
-	pool  *pgxpool.Pool
-	codes *voucherhash.Hasher
+	pool       *pgxpool.Pool
+	codes      *voucherhash.Hasher
+	freshAfter time.Duration
 }
 
 // NewPGSessions constructs the Postgres-backed session lookup. codes hashes
 // voucher codes for the by-code lookup; nil falls back to matching only the
 // pre-D4 bare digest, which finds no keyed row.
 func NewPGSessions(pool *pgxpool.Pool, codes *voucherhash.Hasher) *PGSessions {
-	return &PGSessions{pool: pool, codes: codes}
+	return &PGSessions{pool: pool, codes: codes, freshAfter: 150 * time.Second}
+}
+
+// WithFreshAfter sets the live-session accounting window.
+func (s *PGSessions) WithFreshAfter(d time.Duration) *PGSessions {
+	if d > 0 {
+		s.freshAfter = d
+	}
+	return s
+}
+
+func (s *PGSessions) freshSQL() string {
+	d := s.freshAfter
+	if d <= 0 {
+		d = 150 * time.Second
+	}
+	return fmt.Sprintf("make_interval(secs => %d)", int(d.Seconds()))
+}
+
+func (s *PGSessions) detailedSelect() string {
+	return strings.Replace(detailedSessionSelect, "__FRESH_INTERVAL__", s.freshSQL(), 1)
 }
 
 // ByMAC returns candidate bindings freshest-first; validity is decided by the caller.
@@ -129,13 +155,19 @@ func (s *PGSessions) ByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac s
 		SELECT e.id, e.status, e.expires_at, e.bytes_used, e.bytes_limit
 		FROM session_bindings sb
 		JOIN entitlements e ON e.id = sb.entitlement_id
-		WHERE sb.mac_address = $1::macaddr AND e.org_id = $2 AND e.router_id = $3
+		WHERE sb.mac_address = $1::macaddr AND e.org_id = $2
+			  AND e.router_id IN (
+			      SELECT r2.id FROM routers r2
+			      JOIN routers current ON current.org_id = r2.org_id AND current.site_id = r2.site_id
+			      WHERE current.id = $3 AND current.org_id = $2
+			  )
 		  AND EXISTS (
 		    -- "not captive" requires an OPEN RADIUS session: a redeem-time
 		    -- binding alone must not authenticate the device (bench-verified
 		    -- 2026-10-05: the UI trusted this and hid the Connect handoff).
 		    SELECT 1 FROM radacct ra
 		    WHERE ra.username = sb.radius_username AND ra.acctstoptime IS NULL
+			      AND COALESCE(ra.acctupdatetime, ra.acctstarttime) > NOW() - `+s.freshSQL()+`
 		  )
 		ORDER BY e.expires_at DESC
 		LIMIT 8
@@ -167,8 +199,14 @@ func (s *PGSessions) ByIP(ctx context.Context, orgID, routerID uuid.UUID, ip str
 		JOIN entitlements e ON e.id = sb.entitlement_id
 		JOIN radacct ra ON ra.username = sb.radius_username
 		     AND ra.acctstoptime IS NULL
-		     AND ra.framedipaddress = $1::inet
-		WHERE e.org_id = $2 AND e.router_id = $3
+		     AND COALESCE(ra.acctupdatetime, ra.acctstarttime) > NOW() - `+s.freshSQL()+`
+			     AND ra.framedipaddress = $1::inet
+		WHERE e.org_id = $2
+			  AND e.router_id IN (
+			      SELECT r2.id FROM routers r2
+			      JOIN routers current ON current.org_id = r2.org_id AND current.site_id = r2.site_id
+			      WHERE current.id = $3 AND current.org_id = $2
+			  )
 		ORDER BY e.expires_at DESC
 		LIMIT 4
 	`, ip, orgID, routerID)
@@ -198,35 +236,51 @@ const detailedSessionSelect = `
 		e.starts_at,
 		e.expires_at,
 		COALESCE((e.package_snapshot->>'duration_sec')::bigint, 0),
-		GREATEST(e.bytes_used, COALESCE(ra.acctinputoctets,0) + COALESCE(ra.acctoutputoctets,0)),
+		e.bytes_closed + COALESCE(open_usage.input_octets, 0) + COALESCE(open_usage.output_octets, 0),
 		e.bytes_limit,
 		e.package_snapshot->>'fup_rate_limit',
 		(e.package_snapshot->>'fup_threshold_bytes')::bigint,
 		COALESCE((e.package_snapshot->>'shared_users')::int, 1),
-		COALESCE(sb.mac_address::text, ra.callingstationid, ''),
-		COALESCE(sb.framed_ip::text, ra.framedipaddress::text, ''),
-		COALESCE(sb.radius_username, COALESCE(e.pppoe_username, '')),
-		COALESCE(sb.nas_identifier, ''),
+		COALESCE(ra.callingstationid, sb.mac_address::text, ''),
+		COALESCE(ra.framedipaddress::text, sb.framed_ip::text, ''),
+		COALESCE(sb.radius_username, COALESCE(e.radius_username, e.pppoe_username, '')),
+		COALESCE(ra_router.nas_identifier, sb.nas_identifier, ''),
 		COALESCE(r.name, ''),
 		COALESCE(si.name, ''),
 		ra.acctsessiontime,
 		ra.acctinputoctets,
 		ra.acctoutputoctets,
 		ra.acctstarttime,
-		(ra.radacctid IS NOT NULL) AS online
+		COALESCE(ra.acctupdatetime, ra.acctstarttime),
+		GREATEST(open_usage.last_observed_at, final_usage.last_observed_at),
+		(ra.radacctid IS NOT NULL AND COALESCE(ra.acctupdatetime, ra.acctstarttime) > NOW() - __FRESH_INTERVAL__) AS online
 	FROM entitlements e
 	LEFT JOIN session_bindings sb ON sb.entitlement_id = e.id
-	LEFT JOIN routers r ON r.id = COALESCE(sb.nas_id, e.router_id)
-	LEFT JOIN sites si ON si.id = COALESCE(e.site_id, r.site_id)
 	LEFT JOIN LATERAL (
 		SELECT radacctid, acctsessionid, acctsessiontime, acctinputoctets, acctoutputoctets,
-		       framedipaddress, callingstationid, acctstarttime
+		       framedipaddress, callingstationid, acctstarttime, acctupdatetime, nasipaddress
 		FROM radacct
-		WHERE username = COALESCE(NULLIF(sb.radius_username,''), NULLIF(e.pppoe_username,''), '')
+		WHERE username = COALESCE(sb.radius_username, COALESCE(e.radius_username, e.pppoe_username, ''))
 		  AND acctstoptime IS NULL
 		ORDER BY acctstarttime DESC NULLS LAST
 		LIMIT 1
 	) ra ON true
+	LEFT JOIN routers ra_router ON ra_router.org_id = e.org_id
+		AND host(ra_router.wg_allowed_ip) = host(ra.nasipaddress)
+	LEFT JOIN routers r ON r.id = COALESCE(ra_router.id, sb.nas_id, e.router_id)
+	LEFT JOIN sites si ON si.id = COALESCE(e.site_id, r.site_id)
+	LEFT JOIN LATERAL (
+		SELECT SUM(COALESCE(acctinputoctets, 0)) AS input_octets,
+		       SUM(COALESCE(acctoutputoctets, 0)) AS output_octets,
+		       MAX(COALESCE(acctupdatetime, acctstarttime)) AS last_observed_at
+		FROM radacct
+		WHERE username = COALESCE(sb.radius_username, COALESCE(e.radius_username, e.pppoe_username, ''))
+		  AND acctstoptime IS NULL
+	) open_usage ON true
+	LEFT JOIN LATERAL (
+		SELECT MAX(last_observed_at) AS last_observed_at
+		FROM entitlement_usage_sessions WHERE entitlement_id = e.id
+	) final_usage ON true
 `
 
 func scanDetailedSession(row pgx.Row) (*DetailedSession, error) {
@@ -263,6 +317,8 @@ func scanDetailedSession(row pgx.Row) (*DetailedSession, error) {
 		&ds.InputOctets,
 		&ds.OutputOctets,
 		&ds.AcctStartTime,
+		&ds.LastAccountingAt,
+		&ds.UsageAsOf,
 		&online,
 	)
 	if err != nil {
@@ -281,19 +337,38 @@ func scanDetailedSession(row pgx.Row) (*DetailedSession, error) {
 	ds.RouterName = routerName
 	ds.SiteName = siteName
 	ds.Online = online
+	switch {
+	case online:
+		ds.NetworkState = "online"
+		ds.UsageFreshness = "live"
+	case ds.LastAccountingAt != nil:
+		ds.NetworkState = "accounting_delayed"
+		ds.UsageFreshness = "delayed"
+	case ds.UsageAsOf != nil:
+		ds.NetworkState = "plan_active"
+		ds.UsageFreshness = "final"
+	default:
+		ds.NetworkState = "plan_active"
+		ds.UsageFreshness = "unavailable"
+	}
 	return &ds, nil
 }
 
 // DetailedByMAC returns detailed session for a device MAC.
 func (s *PGSessions) DetailedByMAC(ctx context.Context, orgID, routerID uuid.UUID, mac string) (*DetailedSession, error) {
-	query := detailedSessionSelect + `
+	query := s.detailedSelect() + `
 		WHERE e.org_id = $1 AND e.customer_account_id IS NULL
 		  AND (sb.mac_address = $2::macaddr OR replace(lower(ra.callingstationid), '-', ':') = $2)
+		  AND e.router_id IN (
+		      SELECT r2.id FROM routers r2
+		      JOIN routers current ON current.org_id = r2.org_id AND current.site_id = r2.site_id
+		      WHERE current.id = $3 AND current.org_id = $1
+		  )
 		  AND e.status IN ('active', 'grace')
 		ORDER BY e.expires_at DESC
 		LIMIT 1
 	`
-	row := s.pool.QueryRow(ctx, query, orgID, mac)
+	row := s.pool.QueryRow(ctx, query, orgID, mac, routerID)
 	ds, err := scanDetailedSession(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -301,15 +376,29 @@ func (s *PGSessions) DetailedByMAC(ctx context.Context, orgID, routerID uuid.UUI
 	return ds, err
 }
 
-// DetailedByCode returns detailed session matched by voucher code.
+// DetailedByCode returns the newest grant for compatibility. New callers use
+// DetailedGrantsByCode so earlier redemptions remain visible.
 func (s *PGSessions) DetailedByCode(ctx context.Context, orgID, routerID uuid.UUID, code string) (*DetailedSession, error) {
+	grants, err := s.DetailedGrantsByCode(ctx, orgID, routerID, code)
+	if err != nil {
+		return nil, err
+	}
+	for i := range grants {
+		if grants[i].Status == "active" || grants[i].Status == "grace" {
+			return &grants[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// DetailedGrantsByCode returns every grant created by a shared voucher in the
+// current site, including stopped commercial history. The caller decides which
+// grant is currently usable; no grant is hidden by latest-redemption ordering.
+func (s *PGSessions) DetailedGrantsByCode(ctx context.Context, orgID, routerID uuid.UUID, code string) ([]DetailedSession, error) {
 	norm := radiuswriter.NormalizeVoucherCode(code)
 	if norm == "" {
 		return nil, nil
 	}
-	// AAA-04 (D4): rows issued before the keyed digest still hold a bare sha256,
-	// so both forms are matched. The redeem path upgrades a row the first time its
-	// code is typed again; until then this lookup has to keep finding it.
 	keyed := voucherhash.LegacyHash(norm)
 	if s.codes != nil {
 		h, err := s.codes.CodeHash(orgID, norm)
@@ -318,20 +407,31 @@ func (s *PGSessions) DetailedByCode(ctx context.Context, orgID, routerID uuid.UU
 		}
 		keyed = h
 	}
-	query := detailedSessionSelect + `
-		JOIN vouchers v ON v.redeemed_entitlement_id = e.id
+	query := s.detailedSelect() + `
+		JOIN vouchers v ON v.org_id = e.org_id AND (v.redeemed_entitlement_id = e.id OR (e.source = 'voucher' AND e.source_id = v.id))
 		WHERE e.org_id = $1 AND e.customer_account_id IS NULL
 		  AND v.code_hash IN ($2, $3)
-		  AND e.status IN ('active', 'grace')
-		ORDER BY e.expires_at DESC
-		LIMIT 1
+		  AND e.router_id IN (
+		      SELECT r2.id FROM routers r2
+		      JOIN routers current ON current.org_id = r2.org_id AND current.site_id = r2.site_id
+		      WHERE current.id = $4 AND current.org_id = $1
+		  )
+		ORDER BY e.expires_at DESC, e.id
 	`
-	row := s.pool.QueryRow(ctx, query, orgID, keyed, voucherhash.LegacyHash(norm))
-	ds, err := scanDetailedSession(row)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	rows, err := s.pool.Query(ctx, query, orgID, keyed, voucherhash.LegacyHash(norm), routerID)
+	if err != nil {
+		return nil, err
 	}
-	return ds, err
+	defer rows.Close()
+	grants := make([]DetailedSession, 0)
+	for rows.Next() {
+		ds, err := scanDetailedSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		grants = append(grants, *ds)
+	}
+	return grants, rows.Err()
 }
 
 // DetailedByIP returns detailed session matched by IP.
@@ -339,14 +439,19 @@ func (s *PGSessions) DetailedByIP(ctx context.Context, orgID, routerID uuid.UUID
 	if ip == "" {
 		return nil, nil
 	}
-	query := detailedSessionSelect + `
+	query := s.detailedSelect() + `
 		WHERE e.org_id = $1 AND e.customer_account_id IS NULL
 		  AND (ra.framedipaddress = $2::inet OR sb.framed_ip = $2::inet)
+		  AND e.router_id IN (
+		      SELECT r2.id FROM routers r2
+		      JOIN routers current ON current.org_id = r2.org_id AND current.site_id = r2.site_id
+		      WHERE current.id = $3 AND current.org_id = $1
+		  )
 		  AND e.status IN ('active', 'grace')
 		ORDER BY e.expires_at DESC
 		LIMIT 1
 	`
-	row := s.pool.QueryRow(ctx, query, orgID, ip)
+	row := s.pool.QueryRow(ctx, query, orgID, ip, routerID)
 	ds, err := scanDetailedSession(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -360,14 +465,19 @@ func (s *PGSessions) DetailedByToken(ctx context.Context, orgID, routerID uuid.U
 		return nil, nil
 	}
 	sum := sha256.Sum256([]byte(token))
-	query := detailedSessionSelect + `
+	query := s.detailedSelect() + `
 		WHERE e.org_id = $1 AND e.customer_account_id IS NULL
 		  AND e.restore_token_hash = $2
+		  AND e.router_id IN (
+		      SELECT r2.id FROM routers r2
+		      JOIN routers current ON current.org_id = r2.org_id AND current.site_id = r2.site_id
+		      WHERE current.id = $3 AND current.org_id = $1
+		  )
 		  AND e.status IN ('active', 'grace')
 		ORDER BY e.expires_at DESC
 		LIMIT 1
 	`
-	row := s.pool.QueryRow(ctx, query, orgID, sum[:])
+	row := s.pool.QueryRow(ctx, query, orgID, sum[:], routerID)
 	ds, err := scanDetailedSession(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -579,33 +689,38 @@ func normalizeMAC(raw string) (string, error) {
 
 // SessionStatsResponse is the rich status document for user session dashboards.
 type SessionStatsResponse struct {
-	Connected        bool       `json:"connected"`
-	Status           string     `json:"status,omitempty"`
-	PlanName         string     `json:"plan_name,omitempty"`
-	ServiceType      string     `json:"service_type,omitempty"`
-	RateLimit        string     `json:"rate_limit,omitempty"`
-	Source           string     `json:"source,omitempty"`
-	StartsAt         *time.Time `json:"starts_at,omitempty"`
-	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
-	SecondsRemaining *int64     `json:"seconds_remaining,omitempty"`
-	SecondsTotal     *int64     `json:"seconds_total,omitempty"`
-	BytesUsed        int64      `json:"bytes_used"`
-	BytesLimit       *int64     `json:"bytes_limit,omitempty"`
-	BytesRemaining   *int64     `json:"bytes_remaining,omitempty"`
-	FupRateLimit     *string    `json:"fup_rate_limit,omitempty"`
-	FupActive        bool       `json:"fup_active"`
-	MacAddress       string     `json:"mac_address,omitempty"`
-	FramedIP         string     `json:"framed_ip,omitempty"`
-	RadiusUsername   string     `json:"radius_username,omitempty"`
-	CanExtendSession bool       `json:"can_extend_session"`
-	SharedUsers      int        `json:"shared_users,omitempty"`
-	SessionTimeSec   *int64     `json:"session_time_sec,omitempty"`
-	InputOctets      *int64     `json:"input_octets,omitempty"`
-	OutputOctets     *int64     `json:"output_octets,omitempty"`
-	TotalOctets      int64      `json:"total_octets"`
-	Online           bool       `json:"online"`
-	RouterName       string     `json:"router_name,omitempty"`
-	SiteName         string     `json:"site_name,omitempty"`
+	Connected        bool              `json:"connected"`
+	Status           string            `json:"status,omitempty"`
+	PlanName         string            `json:"plan_name,omitempty"`
+	ServiceType      string            `json:"service_type,omitempty"`
+	RateLimit        string            `json:"rate_limit,omitempty"`
+	Source           string            `json:"source,omitempty"`
+	StartsAt         *time.Time        `json:"starts_at,omitempty"`
+	ExpiresAt        *time.Time        `json:"expires_at,omitempty"`
+	SecondsRemaining *int64            `json:"seconds_remaining,omitempty"`
+	SecondsTotal     *int64            `json:"seconds_total,omitempty"`
+	BytesUsed        int64             `json:"bytes_used"`
+	BytesLimit       *int64            `json:"bytes_limit,omitempty"`
+	BytesRemaining   *int64            `json:"bytes_remaining,omitempty"`
+	UsageFreshness   string            `json:"usage_freshness"`
+	FupRateLimit     *string           `json:"fup_rate_limit,omitempty"`
+	FupActive        bool              `json:"fup_active"`
+	MacAddress       string            `json:"mac_address,omitempty"`
+	FramedIP         string            `json:"framed_ip,omitempty"`
+	RadiusUsername   string            `json:"radius_username,omitempty"`
+	CanExtendSession bool              `json:"can_extend_session"`
+	SharedUsers      int               `json:"shared_users,omitempty"`
+	SessionTimeSec   *int64            `json:"session_time_sec,omitempty"`
+	InputOctets      *int64            `json:"input_octets,omitempty"`
+	OutputOctets     *int64            `json:"output_octets,omitempty"`
+	TotalOctets      int64             `json:"total_octets"`
+	Online           bool              `json:"online"`
+	NetworkState     string            `json:"network_state"`
+	LastAccountingAt *time.Time        `json:"last_accounting_at,omitempty"`
+	UsageAsOf        *time.Time        `json:"usage_as_of,omitempty"`
+	RouterName       string            `json:"router_name,omitempty"`
+	SiteName         string            `json:"site_name,omitempty"`
+	Grants           []DetailedSession `json:"grants,omitempty"`
 }
 
 // SessionStats handles GET /v1/portal/{routerSlug}/session/stats.
@@ -636,6 +751,7 @@ func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UTC()
 	var ds *DetailedSession
+	var codeGrants []DetailedSession
 
 	// 1. Prioritize ?token= if provided (restore token)
 	rawToken := strings.TrimSpace(r.URL.Query().Get("token"))
@@ -650,10 +766,16 @@ func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
 	// 2. Check ?code= if provided (voucher code)
 	rawCode := strings.TrimSpace(r.URL.Query().Get("code"))
 	if ds == nil && rawCode != "" && h.sessions != nil {
-		ds, err = h.sessions.DetailedByCode(r.Context(), rt.OrgID, rt.ID, rawCode)
+		codeGrants, err = h.sessions.DetailedGrantsByCode(r.Context(), rt.OrgID, rt.ID, rawCode)
 		if err != nil {
 			httpx.WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "code session lookup failed")
 			return
+		}
+		for i := range codeGrants {
+			if detailedSessionValid(&codeGrants[i], now) {
+				ds = &codeGrants[i]
+				break
+			}
 		}
 	}
 
@@ -687,6 +809,9 @@ func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, SessionStatsResponse{
 			Connected:        false,
 			CanExtendSession: canExtend,
+			NetworkState:     "unknown",
+			UsageFreshness:   "unavailable",
+			Grants:           codeGrants,
 		})
 		return
 	}
@@ -718,6 +843,9 @@ func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
 	if ds.OutputOctets != nil {
 		totalOctets += *ds.OutputOctets
 	}
+	if totalOctets == 0 {
+		totalOctets = ds.BytesUsed
+	}
 
 	var secTotal *int64
 	if ds.DurationSec > 0 {
@@ -743,6 +871,7 @@ func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
 		BytesUsed:        ds.BytesUsed,
 		BytesLimit:       ds.BytesLimit,
 		BytesRemaining:   bytesRemaining,
+		UsageFreshness:   ds.UsageFreshness,
 		FupRateLimit:     ds.FupRateLimit,
 		FupActive:        fupActive,
 		MacAddress:       ds.MacAddress,
@@ -755,8 +884,12 @@ func (h *CaptiveHandler) SessionStats(w http.ResponseWriter, r *http.Request) {
 		OutputOctets:     ds.OutputOctets,
 		TotalOctets:      totalOctets,
 		Online:           ds.Online,
+		NetworkState:     ds.NetworkState,
+		LastAccountingAt: ds.LastAccountingAt,
+		UsageAsOf:        ds.UsageAsOf,
 		RouterName:       ds.RouterName,
 		SiteName:         ds.SiteName,
+		Grants:           codeGrants,
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
