@@ -17,6 +17,9 @@
 //
 //	provision-admin accounting reconcile --entitlement <uuid> --dry-run
 //	provision-admin accounting reconcile --entitlement <uuid> --apply --reason "late Stop" --idempotency-key <key>
+//
+// Accounting uses SYNTROPY_WORKER_DATABASE_URL when set (BYPASSRLS) so fleet
+// reports can see entitlements. Do not pass --apply until the new path is proven.
 package main
 
 import (
@@ -103,6 +106,10 @@ func runAccounting(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
+	// Entitlements are RLS-protected. syntropy_app sees zero rows without an
+	// org GUC; the worker role has BYPASSRLS and is the same path that folds
+	// usage. Tenant provisioning below keeps the app DSN.
+	cfg = config.ApplyWorkerDatabaseURL(cfg, os.Getenv("SYNTROPY_WORKER_DATABASE_URL"))
 	ctx := context.Background()
 	pool, err := db.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
