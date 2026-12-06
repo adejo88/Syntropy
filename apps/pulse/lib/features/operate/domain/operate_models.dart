@@ -98,6 +98,7 @@ class VoucherIssue {
     this.phone = '',
     this.durationSec = 0,
     this.sharedUsers = 1,
+    this.maxRedemptions = 1,
   });
 
   final String batchId;
@@ -106,9 +107,11 @@ class VoucherIssue {
   final String phone;
   final int durationSec;
 
-  /// Devices that may be online at once on one code. Comes from the plan's
-  /// shared_users, captured at issue so the card does not fall back to 1.
+  /// Devices that may stay online at once on one grant (packages.shared_users).
   final int sharedUsers;
+
+  /// Devices that may redeem this printed code (vouchers.max_redemptions).
+  final int maxRedemptions;
 }
 
 class CustomerRecord {

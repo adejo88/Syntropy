@@ -561,14 +561,14 @@ class _CreatePackagePageState extends ConsumerState<CreatePackagePage> {
 
         const SizedBox(height: 16),
 
-        // Concurrent Devices (shared_users)
+        // Simultaneous devices (shared_users) — not seats on a voucher code
         PulseCard(
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'MAX CONCURRENT DEVICES (SHARED-USERS)',
+                'SIMULTANEOUS DEVICES',
                 style: TextStyle(
                   fontSize: 10.5,
                   fontWeight: FontWeight.w800,
@@ -578,7 +578,7 @@ class _CreatePackagePageState extends ConsumerState<CreatePackagePage> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Simultaneous devices that can be logged in with a single voucher code',
+                '1 = this login cannot be shared. Raise only if several devices may stay online on the same grant.',
                 style: TextStyle(fontSize: 11.5, color: colors.mutedForeground),
               ),
               const SizedBox(height: 12),

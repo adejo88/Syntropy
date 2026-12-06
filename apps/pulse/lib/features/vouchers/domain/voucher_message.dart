@@ -24,11 +24,32 @@ String clockSpan(int seconds) {
   return '${seconds}s';
 }
 
-/// Concurrent devices one code allows. A missing or zero count is the
-/// single-device default stored on packages.
-String deviceCountLabel(int count) {
+/// Concurrent devices one grant may keep online. A missing or zero count is the
+/// single-device default stored on packages.shared_users.
+String deviceCountLabel(int count) => simultaneousDevicesLabel(count);
+
+/// How many devices may redeem the printed code (max_redemptions).
+String codeSeatsLabel(int count) {
   final n = count < 1 ? 1 : count;
-  return n == 1 ? '1 device' : '$n devices';
+  return n == 1 ? '1 device can use this code' : '$n devices can use this code';
+}
+
+/// How many devices may stay online on one grant (shared_users).
+String simultaneousDevicesLabel(int count) {
+  final n = count < 1 ? 1 : count;
+  return n == 1 ? '1 device online at a time' : '$n online at the same time';
+}
+
+/// Guest print/ticket footer. Seats on the code are not concurrent sessions.
+String voucherGuestFootnote({int? sharedUsers, int? maxRedemptions}) {
+  final parts = <String>[];
+  if (sharedUsers != null) {
+    parts.add(simultaneousDevicesLabel(sharedUsers));
+  }
+  if (maxRedemptions != null) {
+    parts.add(codeSeatsLabel(maxRedemptions));
+  }
+  return parts.isEmpty ? 'Wi-Fi access' : parts.join(' · ');
 }
 
 const kDefaultVoucherIssuer = 'Syntropy';
@@ -62,6 +83,7 @@ String formatTicketMessage({
   required IssuedVoucher voucher,
   int durationSec = 0,
   int sharedUsers = 1,
+  int maxRedemptions = 1,
   String portalUrl = 'https://connect.syntropy.com.ng',
   String? orgName,
 }) {
@@ -74,7 +96,8 @@ String formatTicketMessage({
       'Plan: $plan\n'
       'Price: $price\n'
       'Duration: $dur\n'
-      'Devices: ${deviceCountLabel(sharedUsers)}\n\n'
+      '${simultaneousDevicesLabel(sharedUsers)}\n'
+      '${codeSeatsLabel(maxRedemptions)}\n\n'
       'VOUCHER CODE:\n'
       '$code\n\n'
       'Open the Wi-Fi portal and enter this code under "Voucher", or visit:\n'

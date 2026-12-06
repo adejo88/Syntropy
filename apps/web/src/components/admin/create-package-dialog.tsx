@@ -183,7 +183,7 @@ export function CreatePackageDialog({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="pkg-users">Shared Concurrent Devices</Label>
+              <Label htmlFor="pkg-users">Simultaneous devices</Label>
               <Input
                 id="pkg-users"
                 type="number"
@@ -192,6 +192,10 @@ export function CreatePackageDialog({
                 value={sharedUsers}
                 onChange={(e) => setSharedUsers(e.target.value)}
               />
+              <p className="text-xs text-muted-foreground">
+                1 = this login cannot be shared. Raise only if several devices
+                may stay online on the same grant.
+              </p>
             </div>
           </div>
 

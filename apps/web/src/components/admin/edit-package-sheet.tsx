@@ -301,7 +301,7 @@ export function EditPackageSheet({
             />
             <TextField
               id="edit-pkg-users"
-              label="Max concurrent devices"
+              label="Simultaneous devices"
               type="number"
               min={1}
               max={10}
@@ -309,7 +309,7 @@ export function EditPackageSheet({
               inputMode="numeric"
               value={sharedUsers}
               onChange={setSharedUsers}
-              hint="1 stops one code being shared across devices."
+              hint="1 = this login cannot be shared. Raise only if several devices may stay online on the same grant."
             />
             {pkg.service_type === "pppoe" && (
               <TextField

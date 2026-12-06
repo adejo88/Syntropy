@@ -37,4 +37,19 @@ void main() {
     expect(voucherIssuerMark('UCL Bauchi Park'), 'UCL BAUCHI PARK');
     expect(voucherIssuerMark(''), 'SYNTROPY');
   });
+
+  test('code seats and simultaneous devices are different guest labels', () {
+    expect(codeSeatsLabel(1), '1 device can use this code');
+    expect(codeSeatsLabel(3), '3 devices can use this code');
+    expect(simultaneousDevicesLabel(1), '1 device online at a time');
+    expect(simultaneousDevicesLabel(4), '4 online at the same time');
+    expect(
+      voucherGuestFootnote(sharedUsers: 1, maxRedemptions: 1),
+      '1 device online at a time · 1 device can use this code',
+    );
+    expect(
+      voucherGuestFootnote(sharedUsers: 4, maxRedemptions: 25),
+      '4 online at the same time · 25 devices can use this code',
+    );
+  });
 }

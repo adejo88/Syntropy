@@ -93,3 +93,33 @@ func TestProcessProvisionDoesNotWriteOtherOrgNAS(t *testing.T) {
 		t.Fatalf("session binding nas=%q err=%v", bound, err)
 	}
 }
+
+func TestProcessProvisionWritesSimultaneousUseOne(t *testing.T) {
+	pool := isolationDB(t)
+	ctx := context.Background()
+	org, site, router, ent, outboxID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	nas := testNAS(router)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO organizations(id,name) VALUES($1,'Cannot share')`, org)
+	exec(`INSERT INTO sites(id,org_id,name) VALUES($1,$2,'Site')`, site, org)
+	exec(`INSERT INTO routers(id,org_id,site_id,name,portal_slug,nas_identifier) VALUES($1,$2,$3,'Router',$4,$5)`, router, org, site, router.String(), nas)
+	exec(`INSERT INTO entitlements(id,org_id,router_id,source,package_snapshot,starts_at,expires_at,status) VALUES($1,$2,$3,'voucher','{"duration_sec":3600,"rate_limit":"1M/1M","shared_users":1}',now(),now()+interval '1 hour','pending_fulfillment')`, ent, org, router)
+	exec(`INSERT INTO outbox(id,org_id,aggregate_type,aggregate_id,event_type,payload) VALUES($1,$2,'entitlement',$3,'provision','{}')`, outboxID, org, ent)
+
+	if err := NewProvisioner(pool).ProcessProvision(ctx, outboxID, org, ent); err != nil {
+		t.Fatal(err)
+	}
+	username := LoginUsername("hotspot", "", "", ent)
+	var val string
+	if err := pool.QueryRow(ctx, `SELECT value FROM radcheck WHERE username=$1 AND attribute='Simultaneous-Use'`, username).Scan(&val); err != nil {
+		t.Fatal(err)
+	}
+	if val != "1" {
+		t.Fatalf("Simultaneous-Use=%q, want 1", val)
+	}
+}

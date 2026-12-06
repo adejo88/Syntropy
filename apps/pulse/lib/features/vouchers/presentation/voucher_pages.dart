@@ -687,6 +687,7 @@ class _VoucherIssueSheetState extends ConsumerState<_VoucherIssueSheet> {
   final _quantityController = TextEditingController(text: '1');
   final _phoneController = TextEditingController();
   VoucherPrintMode _printMode = VoucherPrintMode.thermal;
+  int _maxRedemptions = 1;
   bool _busy = false;
   String? _error;
 
@@ -704,6 +705,13 @@ class _VoucherIssueSheetState extends ConsumerState<_VoucherIssueSheet> {
     final clamped = q.clamp(1, 50);
     setState(() {
       _quantityController.text = '$clamped';
+      _error = null;
+    });
+  }
+
+  void _setMaxRedemptions(int n) {
+    setState(() {
+      _maxRedemptions = n.clamp(1, 10000);
       _error = null;
     });
   }
@@ -736,6 +744,7 @@ class _VoucherIssueSheetState extends ConsumerState<_VoucherIssueSheet> {
             planName: widget.plan.name,
             quantity: quantity,
             unitPriceKobo: widget.plan.priceKobo,
+            maxRedemptions: _maxRedemptions,
           );
       final ticket = VoucherIssue(
         batchId: issued.batchId,
@@ -744,6 +753,7 @@ class _VoucherIssueSheetState extends ConsumerState<_VoucherIssueSheet> {
         phone: phone,
         durationSec: widget.plan.durationSec,
         sharedUsers: widget.plan.sharedUsers,
+        maxRedemptions: _maxRedemptions,
       );
 
       if (!mounted) return;
@@ -1041,6 +1051,63 @@ class _VoucherIssueSheetState extends ConsumerState<_VoucherIssueSheet> {
                     tooltip: 'Increase quantity',
                     onPressed: () => _setQuantity(quantity + 1),
                   ),
+                ],
+              ),
+              const SizedBox(height: 12),
+
+              Text(
+                'DEVICES THAT CAN USE THIS CODE',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: colors.silver,
+                  letterSpacing: 1.1,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Each device redeems the code once. Used count is redemptions_used.',
+                style: TextStyle(fontSize: 11.5, color: colors.silver),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  for (final n in [1, 2, 3, 5]) ...[
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                        child: InkWell(
+                          key: Key('voucher-max-redemptions-$n'),
+                          borderRadius: BorderRadius.zero,
+                          onTap: () => _setMaxRedemptions(n),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            decoration: BoxDecoration(
+                              color: _maxRedemptions == n
+                                  ? colors.brandCobalt
+                                  : colors.surfaceCard,
+                              borderRadius: BorderRadius.zero,
+                              border: Border.all(
+                                color: _maxRedemptions == n
+                                    ? colors.brandCobalt
+                                    : colors.borderSubtle,
+                              ),
+                            ),
+                            alignment: Alignment.center,
+                            child: Text(
+                              '$n',
+                              style: TextStyle(
+                                color: _maxRedemptions == n
+                                    ? colors.onBrand
+                                    : colors.foreground,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 12),
@@ -1429,6 +1496,7 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
             voucher: single,
             durationSec: issue.durationSec,
             sharedUsers: issue.sharedUsers,
+            maxRedemptions: issue.maxRedemptions,
             orgName: _orgName,
           );
       await _shareCardImage(single, message);
@@ -1457,6 +1525,7 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
       voucher: single,
       durationSec: widget.issue.durationSec,
       sharedUsers: widget.issue.sharedUsers,
+      maxRedemptions: widget.issue.maxRedemptions,
       orgName: _orgName,
     );
 
@@ -1654,6 +1723,7 @@ class _VoucherIssuedPageState extends ConsumerState<VoucherIssuedPage> {
                   planName: issue.planName,
                   durationSec: issue.durationSec,
                   sharedUsers: issue.sharedUsers,
+                  maxRedemptions: issue.maxRedemptions,
                   orgName: _orgName,
                   portalBaseUrl: 'https://connect.syntropy.com.ng',
                   onCopy: () {

@@ -280,18 +280,24 @@ type VoucherIssued struct {
 }
 
 // IssueBatch creates vouchers and debits agent wallet atomically.
-func (s *Service) IssueBatch(ctx context.Context, orgID, agentID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, format CodeFormat) (batchID uuid.UUID, codes []VoucherIssued, err error) {
-	return s.issueBatch(ctx, orgID, &agentID, packageID, qty, unitPrice, byUser, idem, true, format)
+func (s *Service) IssueBatch(ctx context.Context, orgID, agentID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, format CodeFormat, maxRedemptions int) (batchID uuid.UUID, codes []VoucherIssued, err error) {
+	return s.issueBatch(ctx, orgID, &agentID, packageID, qty, unitPrice, byUser, idem, true, format, maxRedemptions)
 }
 
 // IssueOrgBatch creates vouchers for the org (owner/manager) without agent wallet debit.
-func (s *Service) IssueOrgBatch(ctx context.Context, orgID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, format CodeFormat) (batchID uuid.UUID, codes []VoucherIssued, err error) {
-	return s.issueBatch(ctx, orgID, nil, packageID, qty, unitPrice, byUser, idem, false, format)
+func (s *Service) IssueOrgBatch(ctx context.Context, orgID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, format CodeFormat, maxRedemptions int) (batchID uuid.UUID, codes []VoucherIssued, err error) {
+	return s.issueBatch(ctx, orgID, nil, packageID, qty, unitPrice, byUser, idem, false, format, maxRedemptions)
 }
 
-func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid.UUID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, debitAgent bool, format CodeFormat) (batchID uuid.UUID, codes []VoucherIssued, err error) {
+func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid.UUID, packageID uuid.UUID, qty int, unitPrice int64, byUser *uuid.UUID, idem string, debitAgent bool, format CodeFormat, maxRedemptions int) (batchID uuid.UUID, codes []VoucherIssued, err error) {
 	if qty < 1 || qty > 500 || unitPrice < 0 {
 		return uuid.Nil, nil, ErrInvalidInput
+	}
+	if maxRedemptions < 1 {
+		maxRedemptions = 1
+	}
+	if maxRedemptions > 10000 {
+		return uuid.Nil, nil, fmt.Errorf("%w: max_redemptions too large", ErrInvalidInput)
 	}
 	if debitAgent && (agentID == nil || *agentID == uuid.Nil) {
 		return uuid.Nil, nil, ErrInvalidInput
@@ -427,20 +433,21 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 		err = tx.QueryRow(ctx, `
 			INSERT INTO vouchers (
 				org_id, code_hash, code_hash_keyed, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at, redeem_by,
-				code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version
+				code_ciphertext, code_dek_wrapped, code_kms_key_id, code_key_version, max_redemptions
 			)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8, NOW() + interval '90 days', NOW() + interval '90 days', $9,$10,$11,$12)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8, NOW() + interval '90 days', NOW() + interval '90 days', $9,$10,$11,$12,$13)
 			RETURNING id
 		`, orgID, sum, true, hint, snap, unitPrice, agentID, batchID,
 			nullBytes(env.Ciphertext), nullBytes(env.DEKWrapped), nullStr(env.KeyID), nullInt(env.KeyVersion),
+			maxRedemptions,
 		).Scan(&id)
 		if err != nil {
 			// Pre-migration fallback
 			err = tx.QueryRow(ctx, `
-				INSERT INTO vouchers (org_id, code_hash, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at)
-				VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + interval '90 days')
+				INSERT INTO vouchers (org_id, code_hash, code_hint, package_snapshot, price_kobo, reseller_id, batch_id, expires_at, max_redemptions)
+				VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + interval '90 days', $8)
 				RETURNING id
-			`, orgID, sum, hint, snap, unitPrice, agentID, batchID).Scan(&id)
+			`, orgID, sum, hint, snap, unitPrice, agentID, batchID, maxRedemptions).Scan(&id)
 			if err != nil {
 				return uuid.Nil, nil, err
 			}
@@ -463,6 +470,7 @@ func (s *Service) issueBatch(ctx context.Context, orgID uuid.UUID, agentID *uuid
 			"unit_price_kobo":  unitPrice,
 			"total_debit_kobo": total,
 			"debit_agent":      debitAgent,
+			"max_redemptions":  maxRedemptions,
 		},
 	}
 	if agentID != nil {
@@ -512,20 +520,22 @@ func (s *Service) replayBatch(ctx context.Context, orgID, batchID uuid.UUID) (uu
 
 // VoucherListItem is an org-scoped voucher row for admin inventory.
 type VoucherListItem struct {
-	ID          uuid.UUID       `json:"id"`
-	CodeHint    string          `json:"code_hint"`
-	Status      string          `json:"status"`
-	PriceKobo   int64           `json:"price_kobo"`
-	PackageName string          `json:"package_name"`
-	DurationSec int             `json:"duration_sec,omitempty"`
-	RateLimit   string          `json:"rate_limit,omitempty"`
-	BatchID     *uuid.UUID      `json:"batch_id,omitempty"`
-	ExpiresAt   *time.Time      `json:"expires_at,omitempty"`
-	RedeemBy    *time.Time      `json:"redeem_by,omitempty"`
-	RedeemedAt  *time.Time      `json:"redeemed_at,omitempty"`
-	CreatedAt   time.Time       `json:"created_at"`
-	Reprintable bool            `json:"reprintable"`
-	Snapshot    json.RawMessage `json:"package_snapshot,omitempty"`
+	ID             uuid.UUID       `json:"id"`
+	CodeHint       string          `json:"code_hint"`
+	Status         string          `json:"status"`
+	PriceKobo      int64           `json:"price_kobo"`
+	PackageName    string          `json:"package_name"`
+	DurationSec    int             `json:"duration_sec,omitempty"`
+	RateLimit      string          `json:"rate_limit,omitempty"`
+	SharedUsers    int             `json:"shared_users,omitempty"`
+	MaxRedemptions int             `json:"max_redemptions"`
+	BatchID        *uuid.UUID      `json:"batch_id,omitempty"`
+	ExpiresAt      *time.Time      `json:"expires_at,omitempty"`
+	RedeemBy       *time.Time      `json:"redeem_by,omitempty"`
+	RedeemedAt     *time.Time      `json:"redeemed_at,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	Reprintable    bool            `json:"reprintable"`
+	Snapshot       json.RawMessage `json:"package_snapshot,omitempty"`
 }
 
 // ListVouchers returns org vouchers newest-first.
@@ -536,7 +546,8 @@ func (s *Service) ListVouchers(ctx context.Context, orgID uuid.UUID, status stri
 	q := `
 		SELECT id, COALESCE(code_hint,''), status, price_kobo, package_snapshot,
 		       batch_id, expires_at, redeem_by, redeemed_at, created_at,
-		       (code_ciphertext IS NOT NULL AND octet_length(code_ciphertext) > 0)
+		       (code_ciphertext IS NOT NULL AND octet_length(code_ciphertext) > 0),
+		       COALESCE(max_redemptions,1)
 		FROM vouchers WHERE org_id = $1`
 	args := []any{orgID}
 	if status != "" {
@@ -557,7 +568,7 @@ func (s *Service) ListVouchers(ctx context.Context, orgID uuid.UUID, status stri
 	for rows.Next() {
 		var it VoucherListItem
 		if err := rows.Scan(&it.ID, &it.CodeHint, &it.Status, &it.PriceKobo, &it.Snapshot,
-			&it.BatchID, &it.ExpiresAt, &it.RedeemBy, &it.RedeemedAt, &it.CreatedAt, &it.Reprintable); err != nil {
+			&it.BatchID, &it.ExpiresAt, &it.RedeemBy, &it.RedeemedAt, &it.CreatedAt, &it.Reprintable, &it.MaxRedemptions); err != nil {
 			return nil, err
 		}
 		var m map[string]any
@@ -570,6 +581,11 @@ func (s *Service) ListVouchers(ctx context.Context, orgID uuid.UUID, status stri
 		}
 		if r, ok := m["rate_limit"].(string); ok {
 			it.RateLimit = r
+		}
+		if su, ok := m["shared_users"].(float64); ok && su >= 1 {
+			it.SharedUsers = int(su)
+		} else {
+			it.SharedUsers = 1
 		}
 		out = append(out, it)
 	}

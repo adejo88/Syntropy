@@ -23,9 +23,9 @@ export type PrintVoucher = {
   duration_label?: string;
   expires_label?: string;
   site_name?: string;
-  /** Devices the code allows at once. Unknown = omitted from the card. */
+  /** Devices that may stay online at once on one grant. Unknown = omitted. */
   shared_users?: number | null;
-  /** Redemptions the code allows. Unknown = omitted from the card. */
+  /** Devices that may redeem this code. Unknown = omitted from the card. */
   max_redemptions?: number | null;
 };
 
@@ -60,21 +60,25 @@ export type PrintOpts = {
 };
 
 /**
- * Card footer. Only asserts what the caller actually knows, so a batch whose
- * plan allows several devices or redemptions is not labelled "single use".
+ * Card footer. Seats on the code (max_redemptions) are not concurrent RADIUS
+ * sessions (shared_users). Only asserts what the caller actually knows.
  */
 export function voucherFootnote(
   v: Pick<PrintVoucher, "shared_users" | "max_redemptions">,
 ): string {
   const parts: string[] = [];
   if (v.shared_users != null) {
-    parts.push(v.shared_users > 1 ? `${v.shared_users} devices` : "1 device");
+    parts.push(
+      v.shared_users > 1
+        ? `${v.shared_users} online at the same time`
+        : "1 device online at a time",
+    );
   }
   if (v.max_redemptions != null) {
     parts.push(
       v.max_redemptions > 1
-        ? `${v.max_redemptions} redemptions`
-        : "Single use",
+        ? `${v.max_redemptions} devices can use this code`
+        : "1 device can use this code",
     );
   }
   return parts.join(" · ") || "Wi‑Fi access";

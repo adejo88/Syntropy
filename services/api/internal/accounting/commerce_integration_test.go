@@ -247,7 +247,7 @@ func TestAgentVoucherSpendIsAtomic(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _, e := svc.IssueBatch(ctx, f.org, agent, f.pkg, 1, 10000, &f.actor, uuid.NewString(), agents.CodeFormat{})
+			_, _, e := svc.IssueBatch(ctx, f.org, agent, f.pkg, 1, 10000, &f.actor, uuid.NewString(), agents.CodeFormat{}, 1)
 			errs <- e
 		}()
 	}

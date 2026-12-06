@@ -25,6 +25,7 @@ abstract class OperateRepository {
     required String planName,
     required int quantity,
     required int unitPriceKobo,
+    int maxRedemptions = 1,
   });
   Future<List<CustomerRecord>> customers(String phone);
   Future<List<EntitlementRecord>> entitlements(String phone);

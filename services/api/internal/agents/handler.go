@@ -226,6 +226,7 @@ func (h *Handler) IssueVouchers(w http.ResponseWriter, r *http.Request) {
 		UnitPriceKobo  int64          `json:"unit_price_kobo"`
 		IdempotencyKey string         `json:"idempotency_key"`
 		Format         map[string]any `json:"format"`
+		MaxRedemptions int            `json:"max_redemptions"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid json")
@@ -244,7 +245,7 @@ func (h *Handler) IssueVouchers(w http.ResponseWriter, r *http.Request) {
 		by = &c.UserID
 	}
 	format, _ := ParseCodeFormat(req.Format)
-	batchID, codes, err := h.svc.IssueBatch(r.Context(), c.OrgID, agentID, pkgID, req.Quantity, req.UnitPriceKobo, by, req.IdempotencyKey, format)
+	batchID, codes, err := h.svc.IssueBatch(r.Context(), c.OrgID, agentID, pkgID, req.Quantity, req.UnitPriceKobo, by, req.IdempotencyKey, format, req.MaxRedemptions)
 	if err != nil {
 		if platformbilling.WriteHTTP(w, err) {
 			return
@@ -283,6 +284,7 @@ func (h *Handler) IssueOrgVouchers(w http.ResponseWriter, r *http.Request) {
 		UnitPriceKobo  int64          `json:"unit_price_kobo"`
 		IdempotencyKey string         `json:"idempotency_key"`
 		Format         map[string]any `json:"format"`
+		MaxRedemptions int            `json:"max_redemptions"`
 	}
 	if err := httpx.DecodeJSON(r, &req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "AGENT_INVALID_REQUEST", "invalid json")
@@ -298,7 +300,7 @@ func (h *Handler) IssueOrgVouchers(w http.ResponseWriter, r *http.Request) {
 	}
 	by := c.UserID
 	format, _ := ParseCodeFormat(req.Format)
-	batchID, codes, err := h.svc.IssueOrgBatch(r.Context(), c.OrgID, pkgID, req.Quantity, req.UnitPriceKobo, &by, req.IdempotencyKey, format)
+	batchID, codes, err := h.svc.IssueOrgBatch(r.Context(), c.OrgID, pkgID, req.Quantity, req.UnitPriceKobo, &by, req.IdempotencyKey, format, req.MaxRedemptions)
 	if err != nil {
 		if platformbilling.WriteHTTP(w, err) {
 			return

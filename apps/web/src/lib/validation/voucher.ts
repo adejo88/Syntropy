@@ -23,6 +23,7 @@ export const voucherFormatSchema = z
 export const issueVoucherBatchSchema = z.object({
   package_id: z.string().min(1, "Select a package"),
   quantity: z.coerce.number().int().min(1).max(500, "Max 500 per batch"),
+  max_redemptions: z.coerce.number().int().min(1).max(10000).default(1),
   format: voucherFormatSchema.optional(),
 });
 

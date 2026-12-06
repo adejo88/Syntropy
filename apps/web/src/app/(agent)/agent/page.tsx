@@ -91,6 +91,7 @@ export default function AgentConsole() {
   const [pin, setPin] = useState("");
   const [packageId, setPackageId] = useState("");
   const [qty, setQty] = useState(5);
+  const [maxRedemptions, setMaxRedemptions] = useState(1);
   const [unitPrice, setUnitPrice] = useState(50000);
   const [codes, setCodes] = useState<Voucher[]>([]);
   const [printLines, setPrintLines] = useState<string[]>([]);
@@ -150,6 +151,7 @@ export default function AgentConsole() {
     const parsed = issueVoucherBatchSchema.safeParse({
       package_id: packageId,
       quantity: qty,
+      max_redemptions: maxRedemptions,
     });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Check package and quantity");
@@ -171,6 +173,7 @@ export default function AgentConsole() {
             package_id: packageId,
             quantity: qty,
             unit_price_kobo: unitPrice,
+            max_redemptions: parsed.data.max_redemptions,
           }),
         },
       );
@@ -409,6 +412,22 @@ export default function AgentConsole() {
                     onChange={(e) => setUnitPrice(Number(e.target.value))}
                   />
                 </div>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="batch-max">Devices that can use this code</Label>
+                <Input
+                  id="batch-max"
+                  type="number"
+                  min={1}
+                  max={10000}
+                  required
+                  value={maxRedemptions}
+                  onChange={(e) => setMaxRedemptions(Number(e.target.value))}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Each device redeems the code once. Used count is
+                  redemptions_used.
+                </p>
               </div>
 
               {error && (

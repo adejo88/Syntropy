@@ -136,6 +136,7 @@ class VoucherTallCard extends StatelessWidget {
     super.key,
     this.durationSec = 0,
     this.sharedUsers = 1,
+    this.maxRedemptions = 1,
     this.orgName,
     this.portalBaseUrl,
     this.slug,
@@ -146,6 +147,7 @@ class VoucherTallCard extends StatelessWidget {
   final String planName;
   final int durationSec;
   final int sharedUsers;
+  final int maxRedemptions;
   final String? orgName;
   final String? portalBaseUrl;
   final String? slug;
@@ -265,52 +267,9 @@ class VoucherTallCard extends StatelessWidget {
                   spacing: 6,
                   runSpacing: 4,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.zero,
-                        border: Border.all(color: const Color(0xFFE2E8F0), width: 0.8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.timer_outlined, size: 11.5, color: Color(0xFF64748B)),
-                          const SizedBox(width: 3.5),
-                          Text(
-                            durationLabel,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF334155),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.zero,
-                        border: Border.all(color: const Color(0xFFE2E8F0), width: 0.8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.devices_outlined, size: 11.5, color: Color(0xFF64748B)),
-                          const SizedBox(width: 3.5),
-                          Text(
-                            deviceCountLabel(sharedUsers),
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF334155),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    _passMetaChip(Icons.timer_outlined, durationLabel),
+                    _passMetaChip(Icons.devices_outlined, simultaneousDevicesLabel(sharedUsers)),
+                    _passMetaChip(Icons.confirmation_number_outlined, codeSeatsLabel(maxRedemptions)),
                   ],
                 ),
               ],
@@ -472,4 +431,37 @@ class VoucherTallCard extends StatelessWidget {
       ),
     );
   }
+}
+
+Widget _passMetaChip(IconData icon, String label) {
+  return ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 250),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.zero,
+        border: Border.all(color: const Color(0xFFE2E8F0), width: 0.8),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 11.5, color: const Color(0xFF64748B)),
+            const SizedBox(width: 3.5),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF334155),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

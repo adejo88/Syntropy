@@ -80,6 +80,7 @@ class _RecordingOperateRepository implements OperateRepository {
     required String planName,
     required int quantity,
     required int unitPriceKobo,
+    int maxRedemptions = 1,
   }) async =>
       throw UnimplementedError();
 
@@ -189,6 +190,18 @@ void main() {
     expect(find.text('Bandwidth Speeds & MikroTik Rate'), findsOneWidget);
     expect(find.text('RADIUS ENFORCEMENT SUMMARY'), findsOneWidget);
     expect(find.text('CATALOG CARD PREVIEW'), findsOneWidget);
+    expect(find.text('SIMULTANEOUS DEVICES'), findsOneWidget);
+    expect(
+      find.text(
+        '1 = this login cannot be shared. Raise only if several devices may stay online on the same grant.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('MAX CONCURRENT DEVICES (SHARED-USERS)'), findsNothing);
+    expect(
+      find.text('Simultaneous devices that can be logged in with a single voucher code'),
+      findsNothing,
+    );
 
     // 2. Verify Hero Package Name input and tap '2GB Daily' popular template
     expect(find.text('POPULAR TEMPLATES'), findsOneWidget);
@@ -225,6 +238,7 @@ void main() {
     expect(repo.lastDurationSec, 86400); // 24 hours
     expect(repo.lastRateLimit, '5M/2M');
     expect(repo.lastDataBytes, 2048 * 1024 * 1024); // 2048 MB in bytes
+    expect(repo.lastSharedUsers, 1);
   });
 
   testWidgets('CreatePackagePage validates required fields on submission', (tester) async {

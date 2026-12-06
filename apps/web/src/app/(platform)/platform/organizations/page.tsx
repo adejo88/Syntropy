@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   Building2,
   Check,
@@ -9,6 +10,7 @@ import {
   CreditCard,
   ExternalLink,
   LifeBuoy,
+  Plus,
   Radio,
   RefreshCw,
   Search,
@@ -17,6 +19,7 @@ import {
   User,
 } from "lucide-react";
 import { PlatformShell } from "@/components/platform/platform-shell";
+import { CreateOrgDialog } from "@/components/platform/create-org-dialog";
 import { usePlatformRole, usePlatformSession } from "@/components/platform/use-platform-session";
 import {
   authFailed,
@@ -60,10 +63,12 @@ export default function PlatformOrganizationsPage() {
         subtitle="Platform directory and tenant overview"
         onLogout={logout}
       >
-        <OrganizationsContent
-          token={token ?? ""}
-          onForbidden={() => logout("Session expired or unauthorized")}
-        />
+        <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+          <OrganizationsContent
+            token={token ?? ""}
+            onForbidden={() => logout("Session expired or unauthorized")}
+          />
+        </Suspense>
       </PlatformShell>
   );
 }
@@ -76,6 +81,8 @@ function OrganizationsContent({
   onForbidden: () => void;
 }) {
   const { canWrite } = usePlatformRole();
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const [rows, setRows] = useState<OrgRow[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -83,6 +90,14 @@ function OrganizationsContent({
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState<FilterTab>("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  useEffect(() => {
+    if (searchParams.get("create") === "1" && canWrite) {
+      setCreateOpen(true);
+      router.replace("/platform/organizations", { scroll: false });
+    }
+  }, [searchParams, canWrite, router]);
 
   const fetchDirectory = useCallback(
     (isRefresh = false) => {
@@ -230,12 +245,14 @@ function OrganizationsContent({
         </div>
         <div className="flex items-center gap-2">
           {canWrite ? (
-            <Link
-              href="/platform/organizations/new"
-              className={cn(buttonVariants({ size: "sm" }), "h-9 px-3")}
+            <Button
+              size="sm"
+              onClick={() => setCreateOpen(true)}
+              className="h-9 px-3.5 gap-1.5"
             >
-              Create organization
-            </Link>
+              <Plus className="size-3.5" />
+              <span>Create organization</span>
+            </Button>
           ) : null}
           <Button
             variant="outline"
@@ -251,6 +268,14 @@ function OrganizationsContent({
           </Button>
         </div>
       </div>
+
+      <CreateOrgDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        token={token}
+        onForbidden={onForbidden}
+        onCreated={() => fetchDirectory(true)}
+      />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>

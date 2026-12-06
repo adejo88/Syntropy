@@ -80,6 +80,9 @@ Research ──► PRD ──► HLD / Interface Spec ──► LLD + Data Model
 | Customer accounts research and scope | [`research/2026-10-08-self-service-customer-accounts-data-plans.md`](./research/2026-10-08-self-service-customer-accounts-data-plans.md) |
 | Customer accounts design audit | [`research/2026-10-09-self-service-customer-accounts-audit.md`](./research/2026-10-09-self-service-customer-accounts-audit.md) |
 | Multi-tenant external portal, FreeRADIUS, and WireGuard | [`research/2026-10-24-multitenant-external-portal-aaa.md`](./research/2026-10-24-multitenant-external-portal-aaa.md) |
+| WISP organization / operator-company model | [`research/2026-12-06-wisp-organization-model.md`](./research/2026-12-06-wisp-organization-model.md) |
+| SaaS org provisioning and plan assignment | [`research/2026-12-06-saas-org-provisioning-plans.md`](./research/2026-12-06-saas-org-provisioning-plans.md) |
+| Platform CreateOrg + plans algorithm gap report | [`research/2026-12-06-org-create-algorithm-gap.md`](./research/2026-12-06-org-create-algorithm-gap.md) |
 | Historical naming research (pre-Syntropy) | [`research/2026-08-03-brand-naming-jos-premium.md`](./research/2026-08-03-brand-naming-jos-premium.md) |
 
 ### 2. Requirements

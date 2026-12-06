@@ -862,8 +862,8 @@ export default function VoucherDetailPage() {
                       </span>
                     </Row>
 
-                    <Row label="Redemptions">
-                      {item.redemptions_used} of {item.max_redemptions}
+                    <Row label="Devices that can use this code">
+                      {item.redemptions_used} of {item.max_redemptions} used
                       <span className="ml-1.5 text-xs text-muted-foreground">
                         {seatsLeft > 0 ? `(${seatsLeft} left)` : "(fully redeemed)"}
                       </span>
@@ -921,10 +921,10 @@ export default function VoucherDetailPage() {
                             : "Unlimited (No Quota)"}
                         </Row>
 
-                        <Row label="Device Concurrency">
+                        <Row label="Simultaneous devices">
                           {snap.shared_users === 1
-                            ? "1 device per code"
-                            : `${snap.shared_users ?? 1} simultaneous devices`}
+                            ? "1 device online at a time"
+                            : `${snap.shared_users ?? 1} online at the same time`}
                         </Row>
 
                         <Row label="Fair Usage Policy">

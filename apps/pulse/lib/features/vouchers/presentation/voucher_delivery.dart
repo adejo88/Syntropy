@@ -214,7 +214,10 @@ pw.Document buildVouchersDocument(
                           ),
                           pw.SizedBox(height: 0.8 * PdfPageFormat.mm),
                           pw.Text(
-                            '${deviceCountLabel(issue.sharedUsers)} · Wi-Fi access',
+                            voucherGuestFootnote(
+                              sharedUsers: issue.sharedUsers,
+                              maxRedemptions: issue.maxRedemptions,
+                            ),
                             style: const pw.TextStyle(
                               fontSize: 5.5,
                               color: PdfColors.grey700,
@@ -309,6 +312,7 @@ pw.Document buildVouchersDocument(
                               voucher: voucher,
                               planName: issue.planName,
                               sharedUsers: issue.sharedUsers,
+                              maxRedemptions: issue.maxRedemptions,
                               issuer: issuer,
                               qrPayload:
                                   '$base$path?code=${voucher.code.toUpperCase().replaceAll(RegExp('[^A-Z0-9]'), '')}',
@@ -335,6 +339,7 @@ pw.Widget _buildA4CompactCell({
   required IssuedVoucher voucher,
   required String planName,
   required int sharedUsers,
+  required int maxRedemptions,
   required String qrPayload,
   required String issuer,
 }) {
@@ -429,7 +434,7 @@ pw.Widget _buildA4CompactCell({
                   ),
                   pw.SizedBox(height: 1.2 * PdfPageFormat.mm),
                   pw.Text(
-                    '${planName.isNotEmpty ? planName : "Wi-Fi"} · ${deviceCountLabel(sharedUsers)}',
+                    '${planName.isNotEmpty ? planName : "Wi-Fi"} · ${voucherGuestFootnote(sharedUsers: sharedUsers, maxRedemptions: maxRedemptions)}',
                     maxLines: 1,
                     style: pw.TextStyle(
                       fontSize: 5.5,

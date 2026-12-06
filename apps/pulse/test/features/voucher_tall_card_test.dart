@@ -47,12 +47,13 @@ void main() {
       expect(msg, contains('1-Day Unlimited'));
       expect(msg, contains('₦500'));
       expect(msg, contains('1 day'));
-      expect(msg, contains('Devices: 1 device'));
+      expect(msg, contains('1 device online at a time'));
+      expect(msg, contains('1 device can use this code'));
       expect(msg, contains('B7K49MP2X5'));
       expect(msg, contains('https://connect.syntropy.com.ng?code=B7K49MP2X5'));
     });
 
-    test('states the plan device count instead of always one device', () {
+    test('states seats on the code separately from simultaneous online devices', () {
       const voucher = IssuedVoucher(
         id: 'v1',
         code: 'B7K49MP2X5',
@@ -61,11 +62,14 @@ void main() {
       final msg = formatTicketMessage(
         planName: 'Family Week',
         voucher: voucher,
-        sharedUsers: 4,
+        sharedUsers: 1,
+        maxRedemptions: 4,
       );
-      expect(msg, contains('Devices: 4 devices'));
-      expect(deviceCountLabel(1), '1 device');
-      expect(deviceCountLabel(4), '4 devices');
+      expect(msg, contains('1 device online at a time'));
+      expect(msg, contains('4 devices can use this code'));
+      expect(msg, isNot(contains('4 redemptions')));
+      expect(codeSeatsLabel(1), '1 device can use this code');
+      expect(simultaneousDevicesLabel(1), '1 device online at a time');
     });
 
     test('falls back to Syntropy when organisation name is blank', () {
@@ -116,7 +120,8 @@ void main() {
         expect(find.text('1-DAY UNLIMITED'), findsOneWidget);
         expect(find.text('₦500'), findsOneWidget);
         expect(find.text('B7K49-MP2X5'), findsOneWidget);
-        expect(find.text('1 device'), findsOneWidget);
+        expect(find.text('1 device online at a time'), findsOneWidget);
+        expect(find.text('1 device can use this code'), findsOneWidget);
         expect(find.text('SCAN TO AUTO-CONNECT'), findsOneWidget);
         expect(find.byType(CustomPaint), findsWidgets);
         expect(find.byIcon(Icons.copy), findsNothing);

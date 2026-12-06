@@ -87,6 +87,8 @@ type VoucherRow = {
   created_at: string;
   batch_id?: string | null;
   reprintable?: boolean;
+  max_redemptions?: number;
+  shared_users?: number;
 };
 
 type Issued = {
@@ -108,6 +110,7 @@ export default function AdminVouchersPage() {
   const [open, setOpen] = useState(false);
   const [pkgId, setPkgId] = useState("");
   const [qty, setQty] = useState(10);
+  const [batchMax, setBatchMax] = useState(1);
   const [codeLen, setCodeLen] = useState(10);
   const [charset, setCharset] = useState<Charset>("crockford");
   const [casing, setCasing] = useState<"upper" | "lower">("upper");
@@ -191,6 +194,7 @@ export default function AdminVouchersPage() {
     const parsed = issueVoucherBatchSchema.safeParse({
       package_id: pkgId,
       quantity: qty,
+      max_redemptions: batchMax,
       format: {
         length: codeLen,
         charset,
@@ -212,6 +216,7 @@ export default function AdminVouchersPage() {
           package_id: pkgId,
           quantity: qty,
           unit_price_kobo: 0,
+          max_redemptions: parsed.data.max_redemptions,
           format: parsed.data.format,
         }),
       });
@@ -306,7 +311,12 @@ export default function AdminVouchersPage() {
           expires_label: (row?.redeem_by ?? row?.expires_at)
             ? new Date((row.redeem_by ?? row.expires_at) as string).toLocaleDateString()
             : "90 days",
-          shared_users: fromBatch ? undefined : pkg?.shared_users,
+          shared_users: fromBatch
+            ? row?.shared_users
+            : pkg?.shared_users,
+          max_redemptions: fromBatch
+            ? row?.max_redemptions
+            : batchMax,
         };
       }),
       {
@@ -624,6 +634,20 @@ export default function AdminVouchersPage() {
                 1–500 codes per batch.
               </p>
             </div>
+            <div className="space-y-2">
+              <Label htmlFor="batch-max">Devices that can use this code</Label>
+              <IntField
+                id="batch-max"
+                value={batchMax}
+                min={1}
+                max={10000}
+                onCommit={setBatchMax}
+              />
+              <p className="text-xs text-muted-foreground">
+                Each device redeems the code once. Used count is
+                redemptions_used.
+              </p>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <Label htmlFor="len">Code length</Label>
@@ -736,7 +760,7 @@ export default function AdminVouchersPage() {
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="sp-max">Max redemptions</Label>
+              <Label htmlFor="sp-max">Devices that can use this code</Label>
               <IntField
                 id="sp-max"
                 value={specialMax}
@@ -744,6 +768,10 @@ export default function AdminVouchersPage() {
                 max={10000}
                 onCommit={setSpecialMax}
               />
+              <p className="text-xs text-muted-foreground">
+                Each device redeems the code once. Used count is
+                redemptions_used.
+              </p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="sp-note">Note</Label>

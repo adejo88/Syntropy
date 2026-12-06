@@ -199,8 +199,11 @@ function PlansContent({
     const maxSitesNum = Number(createForm.maxSites.trim());
     const maxRoutersNum = Number(createForm.maxRouters.trim());
 
-    if (!code) {
-      setCreateError("Plan code is required.");
+    // Matches syntropy_platform_create_plan / planCodeRE on the API.
+    if (!/^[a-z0-9][a-z0-9-]{1,47}$/.test(code)) {
+      setCreateError(
+        "Plan code must be 2–48 characters: lowercase letters, digits, and hyphens (e.g. starter-monthly).",
+      );
       return;
     }
     const unbilled = createForm.amountNaira.trim() === "";
@@ -657,7 +660,7 @@ function PlansContent({
               {createError && (
                 <Alert variant="destructive">
                   <ShieldAlert className="size-4" />
-                  <AlertTitle>Validation Error</AlertTitle>
+                  <AlertTitle>Could not create plan</AlertTitle>
                   <AlertDescription>{createError}</AlertDescription>
                 </Alert>
               )}
@@ -672,10 +675,12 @@ function PlansContent({
                     setCreateForm((f) => ({ ...f, code: e.target.value }))
                   }
                   required
+                  pattern="[a-z0-9][a-z0-9-]{1,47}"
+                  title="Lowercase letters, digits, and hyphens only (2–48 characters)"
                   className="font-mono text-xs"
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  Unique lower-case slug identifier (e.g. pro-monthly).
+                  Unique lower-case slug (letters, digits, hyphens). No spaces or underscores.
                 </p>
               </div>
 
@@ -686,19 +691,19 @@ function PlansContent({
                   type="number"
                   min="1"
                   step="any"
-                  placeholder="e.g. 25000"
+                  placeholder="Leave blank for unbilled"
                   value={createForm.amountNaira}
                   onChange={(e) =>
                     setCreateForm((f) => ({ ...f, amountNaira: e.target.value }))
                   }
-                  required
                   className="font-mono text-xs"
                 />
                 <p className="text-[11px] text-muted-foreground font-mono">
-                  Calculated:{" "}
-                  {Number(createForm.amountNaira) > 0
-                    ? `${(Number(createForm.amountNaira) * 100).toLocaleString()} kobo`
-                    : "0 kobo"}
+                  {createForm.amountNaira.trim() === ""
+                    ? "Unbilled plan (operator / complimentary)"
+                    : Number(createForm.amountNaira) > 0
+                      ? `Calculated: ${(Number(createForm.amountNaira) * 100).toLocaleString()} kobo`
+                      : "Enter a positive naira amount, or leave blank"}
                 </p>
               </div>
 
@@ -789,7 +794,7 @@ function PlansContent({
               {editError && (
                 <Alert variant="destructive">
                   <ShieldAlert className="size-4" />
-                  <AlertTitle>Update Error</AlertTitle>
+                  <AlertTitle>Could not save plan</AlertTitle>
                   <AlertDescription>{editError}</AlertDescription>
                 </Alert>
               )}
@@ -801,18 +806,22 @@ function PlansContent({
                   type="number"
                   min="1"
                   step="any"
+                  placeholder="Leave blank for unbilled"
                   value={editForm.amountNaira}
                   onChange={(e) =>
                     setEditForm((f) => ({ ...f, amountNaira: e.target.value }))
                   }
-                  required
                   className="font-mono text-xs"
                 />
                 <p className="text-[11px] text-muted-foreground font-mono">
-                  Calculated:{" "}
-                  {Number(editForm.amountNaira) > 0
-                    ? `${(Number(editForm.amountNaira) * 100).toLocaleString()} kobo`
-                    : "0 kobo"}
+                  {editForm.amountNaira.trim() === ""
+                    ? "Unbilled — leave blank to keep or set no price"
+                    : Number(editForm.amountNaira) > 0
+                      ? `Calculated: ${(Number(editForm.amountNaira) * 100).toLocaleString()} kobo`
+                      : "Enter a positive naira amount, or leave blank"}
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  If this plan already has subscribers, changing the price is refused; create a new plan instead.
                 </p>
               </div>
 

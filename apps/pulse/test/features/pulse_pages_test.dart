@@ -163,6 +163,7 @@ class FakeOperate implements OperateRepository {
     required String planName,
     required int quantity,
     required int unitPriceKobo,
+    int maxRedemptions = 1,
   }) async {
     return VoucherIssue(
       batchId: 'b1',

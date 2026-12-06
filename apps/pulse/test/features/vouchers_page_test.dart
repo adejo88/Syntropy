@@ -68,6 +68,7 @@ class _FakeOperateRepository implements OperateRepository {
 
   int issueVoucherCalls = 0;
   int lastQuantity = 0;
+  int lastMaxRedemptions = 0;
 
   @override
   Future<List<PackageRecord>> packages() async => fakePlans;
@@ -78,9 +79,11 @@ class _FakeOperateRepository implements OperateRepository {
     required String planName,
     required int quantity,
     required int unitPriceKobo,
+    int maxRedemptions = 1,
   }) async {
     issueVoucherCalls++;
     lastQuantity = quantity;
+    lastMaxRedemptions = maxRedemptions;
     return VoucherIssue(
       batchId: 'batch-test-1',
       planName: planName,
@@ -254,6 +257,11 @@ void main() {
         expect(find.text('ISSUE VOUCHER'), findsOneWidget);
         expect(find.text('1 HOUR FAST SURF'), findsOneWidget);
         expect(find.text('BATCH QUANTITY'), findsOneWidget);
+        expect(find.text('DEVICES THAT CAN USE THIS CODE'), findsOneWidget);
+        expect(
+          find.text('Each device redeems the code once. Used count is redemptions_used.'),
+          findsOneWidget,
+        );
         expect(find.text('TOTAL AMOUNT DUE'), findsOneWidget);
 
         expect(find.text('Thermal Roll (58mm / 80mm POS)'), findsOneWidget);
@@ -287,5 +295,34 @@ void main() {
         expect(find.text('Generate Digital Pass (₦500)'), findsOneWidget);
       },
     );
+
+    testWidgets('issue form sends max_redemptions for devices that can use the code', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final repo = _FakeOperateRepository();
+      await tester.pumpWidget(_buildVouchersTestApp(repo));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('1 Hour Fast Surf'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('voucher-max-redemptions-3')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('voucher-max-redemptions-3')), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Issue & Share Thermal (₦100)'));
+      await tester.pump();
+      await tester.tap(find.text('Issue & Share Thermal (₦100)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(repo.issueVoucherCalls, 1);
+      expect(repo.lastQuantity, 1);
+      expect(repo.lastMaxRedemptions, 3);
+    });
   });
 }

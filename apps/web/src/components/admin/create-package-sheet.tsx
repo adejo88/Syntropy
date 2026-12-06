@@ -294,11 +294,11 @@ export function CreatePackageSheet({
               />
             </Field>
 
-            {/* Max Devices */}
+            {/* Simultaneous devices (shared_users) — not seats on a voucher code */}
             <Field
-              label="Max Concurrent Devices"
+              label="Simultaneous devices"
               htmlFor="pkg-devices"
-              hint="Simultaneous devices (shared-users)"
+              hint="1 = this login cannot be shared. Raise only if several devices may stay online on the same grant."
               error={fieldErrors.devices}
             >
               <Input

@@ -232,11 +232,13 @@ class CoreApi implements SessionRepository, OperateRepository {
     required String planName,
     required int quantity,
     required int unitPriceKobo,
+    int maxRedemptions = 1,
   }) async {
     final body = await _post('/v1/vouchers/batches', {
       'package_id': packageId,
       'quantity': quantity,
       'unit_price_kobo': unitPriceKobo,
+      'max_redemptions': maxRedemptions < 1 ? 1 : maxRedemptions,
     });
     final raw = body['vouchers'];
     final vouchers = <IssuedVoucher>[];
@@ -246,7 +248,12 @@ class CoreApi implements SessionRepository, OperateRepository {
         vouchers.add(IssuedVoucher(id: row['id'] as String? ?? '', code: row['code'] as String? ?? '', priceKobo: jsonInt(row['price_kobo'])));
       }
     }
-    return VoucherIssue(batchId: body['batch_id'] as String? ?? '', planName: planName, vouchers: vouchers);
+    return VoucherIssue(
+      batchId: body['batch_id'] as String? ?? '',
+      planName: planName,
+      vouchers: vouchers,
+      maxRedemptions: maxRedemptions < 1 ? 1 : maxRedemptions,
+    );
   }
 
   @override

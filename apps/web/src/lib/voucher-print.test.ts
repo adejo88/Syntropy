@@ -38,14 +38,19 @@ test("groupVoucherCode ignores dashes already in the input", () => {
   assert.equal(groupVoucherCode("ss19-3954-6808"), "SS19-3954-6808");
 });
 
-test("voucherFootnote states only what the caller knows", () => {
-  assert.equal(voucherFootnote({ shared_users: 1, max_redemptions: 1 }), "1 device · Single use");
+test("voucherFootnote states seats on the code separately from simultaneous online devices", () => {
+  assert.equal(
+    voucherFootnote({ shared_users: 1, max_redemptions: 1 }),
+    "1 device online at a time · 1 device can use this code",
+  );
   assert.equal(
     voucherFootnote({ shared_users: 4, max_redemptions: 25 }),
-    "4 devices · 25 redemptions",
+    "4 online at the same time · 25 devices can use this code",
   );
-  assert.equal(voucherFootnote({ shared_users: 3 }), "3 devices");
-  assert.equal(voucherFootnote({ max_redemptions: 1 }), "Single use");
+  assert.equal(voucherFootnote({ shared_users: 3 }), "3 online at the same time");
+  assert.equal(voucherFootnote({ shared_users: 1 }), "1 device online at a time");
+  assert.equal(voucherFootnote({ max_redemptions: 1 }), "1 device can use this code");
+  assert.equal(voucherFootnote({ max_redemptions: 3 }), "3 devices can use this code");
   assert.equal(voucherFootnote({}), "Wi‑Fi access");
 });
 
@@ -94,7 +99,7 @@ test("printed card uses default a4-compact-24 layout with QR code and grouped co
     },
   ]);
   assert.ok(html.includes("SS19-3954-6808"));
-  assert.ok(html.includes("2 devices · 5 redemptions"));
+  assert.ok(html.includes("2 online at the same time · 5 devices can use this code"));
   assert.ok(html.includes("card-compact-24"));
   assert.ok(html.includes("grid-a4-compact-24"));
   assert.ok(html.includes("SCAN TO GO"));
