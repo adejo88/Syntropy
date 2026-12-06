@@ -105,11 +105,7 @@ function SettingsShell() {
   const { token, logout } = useAdminSession();
   const request = useSettingsEdit(false);
   return (
-    <AdminShell
-      title="Settings"
-      subtitle="Organization configuration"
-      onLogout={() => request(logout)}
-    >
+    <AdminShell title="Settings" onLogout={() => request(logout)}>
       <SettingsContent token={token} />
     </AdminShell>
   );

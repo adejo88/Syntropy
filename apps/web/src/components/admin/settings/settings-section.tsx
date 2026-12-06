@@ -9,28 +9,27 @@ import { Skeleton } from "@/components/ui/skeleton";
 export function SettingsSection({
   title,
   description,
-  scope = "Organization-wide",
   children,
 }: {
   title: string;
-  description: string;
-  scope?: string;
+  description?: string;
   children: ReactNode;
 }) {
   return (
     <section className="space-y-6">
-      <header className="space-y-2 border-b pb-6">
-        <p className="text-xs font-medium text-muted-foreground">{scope}</p>
+      <header className="space-y-1.5 border-b pb-6">
         <h2
           id="settings-heading"
           tabIndex={-1}
-          className="font-heading text-2xl font-semibold tracking-wider uppercase outline-none"
+          className="font-heading text-2xl font-semibold tracking-tight outline-none"
         >
           {title}
         </h2>
-        <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
-          {description}
-        </p>
+        {description ? (
+          <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
+            {description}
+          </p>
+        ) : null}
       </header>
       {children}
     </section>

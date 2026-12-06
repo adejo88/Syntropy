@@ -71,8 +71,7 @@ export function PortalBrandingPanel({
   return (
     <SettingsSection
       title="Portal appearance"
-      scope="Site-specific"
-      description="Customize what guests see when they connect. Choose a site before editing or publishing."
+      description="Choose a site before editing or publishing guest portal branding."
     >
       <SettingsLoadState {...sites} retry={() => void sites.reload()} />
       {!sites.loading &&
