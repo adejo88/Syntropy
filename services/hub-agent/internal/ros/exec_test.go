@@ -142,6 +142,139 @@ func (f *fakeROS) recvSentence() ([]string, error) {
 	}
 }
 
+func TestRemoveWhereSkipsDynamicDNS(t *testing.T) {
+	var removed [][]string
+	sentinel := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/ip/dns/static/print":
+			return [][]string{
+				{"!re", "=.id=*D", "=name=login.hotspot", "=address=10.20.0.1", "=dynamic=true"},
+				{"!re", "=.id=*S", "=name=login.hotspot", "=address=10.20.0.1", "=comment=syntropy-hotspot-dns", "=dynamic=false"},
+				{"!done"},
+			}
+		case "/ip/dns/static/remove":
+			removed = append(removed, words)
+			for _, w := range words[1:] {
+				if w == "=.id=*D" {
+					return [][]string{{"!trap", "=message=failure: can't remove dynamic object"}}
+				}
+			}
+			return [][]string{{"!done"}}
+		default:
+			return [][]string{{"!done"}}
+		}
+	})
+	api := &apiConn{conn: sentinel}
+	if err := api.login("syntropy-edge", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	ok, errMsg, note := execOp(api, Op{Menu: "/ip/dns/static", Action: OpRemoveWhere, Match: map[string]string{"name": "login.hotspot"}})
+	if !ok || errMsg != "" {
+		t.Fatalf("dynamic dns must not fail remove_where: ok=%v err=%s note=%s", ok, errMsg, note)
+	}
+	if len(removed) != 1 || len(removed[0]) != 2 || removed[0][1] != "=.id=*S" {
+		t.Fatalf("remove should target only the static id, got %v", removed)
+	}
+	if !strings.Contains(note, "dynamic") {
+		t.Fatalf("note should record the dynamic row left in place, got %q", note)
+	}
+}
+
+func TestRemoveWhereDynamicOnlyDoesNotRemove(t *testing.T) {
+	removed := false
+	sentinel := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/ip/dns/static/print":
+			return [][]string{
+				{"!re", "=.id=*D", "=name=login.hotspot", "=address=10.20.0.1", "=dynamic=true"},
+				{"!done"},
+			}
+		case "/ip/dns/static/remove":
+			removed = true
+			return [][]string{{"!trap", "=message=failure: can't remove dynamic object"}}
+		default:
+			return [][]string{{"!done"}}
+		}
+	})
+	api := &apiConn{conn: sentinel}
+	if err := api.login("syntropy-edge", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	ok, errMsg, note := execOp(api, Op{Menu: "/ip/dns/static", Action: OpRemoveWhere, Match: map[string]string{"name": "login.hotspot"}})
+	if !ok || errMsg != "" {
+		t.Fatalf("dynamic-only match must succeed: ok=%v err=%s note=%s", ok, errMsg, note)
+	}
+	if removed {
+		t.Fatal("must not send /remove when every match is dynamic")
+	}
+	if !strings.Contains(note, "dynamic") {
+		t.Fatalf("note = %q", note)
+	}
+}
+
+func TestDNSStaticAddKeepsMatchingName(t *testing.T) {
+	sentinel := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/ip/dns/static/add":
+			return [][]string{{"!trap", "=message=failure: already have such name"}}
+		case "/ip/dns/static/print":
+			return [][]string{
+				{"!re", "=.id=*D", "=name=login.hotspot", "=address=10.20.0.1", "=dynamic=true"},
+				{"!done"},
+			}
+		default:
+			return [][]string{{"!done"}}
+		}
+	})
+	api := &apiConn{conn: sentinel}
+	if err := api.login("syntropy-edge", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	ok, errMsg, note := execOp(api, Op{Menu: "/ip/dns/static", Action: OpAdd, Params: map[string]string{
+		"name": "login.hotspot", "address": "10.20.0.1", "comment": "syntropy-hotspot-dns",
+	}})
+	if !ok || errMsg != "" {
+		t.Fatalf("same name and address must count as applied: ok=%v err=%s note=%s", ok, errMsg, note)
+	}
+	if note == "" {
+		t.Fatal("expected a note that the existing name was left in place")
+	}
+}
+
+func TestDNSStaticAddRejectsDifferentAddress(t *testing.T) {
+	sentinel := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/ip/dns/static/add":
+			return [][]string{{"!trap", "=message=failure: already have such name"}}
+		case "/ip/dns/static/print":
+			return [][]string{
+				{"!re", "=.id=*D", "=name=login.hotspot", "=address=10.10.0.1", "=dynamic=true"},
+				{"!done"},
+			}
+		default:
+			return [][]string{{"!done"}}
+		}
+	})
+	api := &apiConn{conn: sentinel}
+	if err := api.login("syntropy-edge", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	ok, errMsg, _ := execOp(api, Op{Menu: "/ip/dns/static", Action: OpAdd, Params: map[string]string{
+		"name": "login.hotspot", "address": "10.20.0.1", "comment": "syntropy-hotspot-dns",
+	}})
+	if ok || !strings.Contains(errMsg, "10.10.0.1") {
+		t.Fatalf("wrong address must still fail: ok=%v err=%s", ok, errMsg)
+	}
+}
+
 func TestClientRunOpsFakeConn(t *testing.T) {
 	var got [][]string
 	sentinel := newFakeROS(t, func(words []string) [][]string {

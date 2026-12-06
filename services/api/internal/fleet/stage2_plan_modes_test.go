@@ -294,6 +294,38 @@ func flattenPlan(steps []Stage2Step) (ids, all string) {
 // mac-cookie re-logs the same phone in, keepalive never kicks a dozing
 // phone, and the router takes the RADIUS Acct-Interim-Interval so the 150 s
 // simultaneous-use window and acctsync CloseStale agree with the router.
+// The hotspot profile's dns-name creates a dynamic /ip/dns/static row.
+// RouterOS refuses to remove that row, so the static record has to be
+// written after the profile is removed and before it is created again.
+func TestStage2HotspotDNSInstalledBeforeProfile(t *testing.T) {
+	step := planHotspotServer(Stage2Service{
+		Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"},
+		GatewayCIDR: "10.20.0.1/24", PoolRanges: "10.20.0.10-10.20.0.250", DNSName: "login.hotspot",
+	}, "", "https://portal.example.com", "demo-gate")
+	profileRemove, dnsRemove, dnsAdd, profileAdd := -1, -1, -1, -1
+	for i, op := range step.Ops {
+		switch {
+		case op.Menu == "/ip/hotspot/profile" && op.Action == OpActionRemoveWhere:
+			profileRemove = i
+		case op.Menu == "/ip/dns/static" && op.Action == OpActionRemoveWhere && op.Match["name"] == "login.hotspot":
+			dnsRemove = i
+		case op.Menu == "/ip/dns/static" && op.Action == OpActionAdd && op.Params["name"] == "login.hotspot":
+			dnsAdd = i
+			if op.Params["address"] != "10.20.0.1" || op.Params["comment"] != "syntropy-hotspot-dns" {
+				t.Fatalf("dns static add params = %#v", op.Params)
+			}
+		case op.Menu == "/ip/hotspot/profile" && op.Action == OpActionAdd && op.Params["name"] == "syntropy-profile":
+			profileAdd = i
+		}
+	}
+	if profileRemove < 0 || dnsRemove < 0 || dnsAdd < 0 || profileAdd < 0 {
+		t.Fatalf("missing ops profileRemove=%d dnsRemove=%d dnsAdd=%d profileAdd=%d", profileRemove, dnsRemove, dnsAdd, profileAdd)
+	}
+	if !(profileRemove < dnsRemove && dnsRemove < dnsAdd && dnsAdd < profileAdd) {
+		t.Fatalf("dns static must follow profile removal and precede profile add: profileRemove=%d dnsRemove=%d dnsAdd=%d profileAdd=%d", profileRemove, dnsRemove, dnsAdd, profileAdd)
+	}
+}
+
 func TestStage2PlanHotspotSessionProfiles(t *testing.T) {
 	base := Stage2Service{
 		Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"},

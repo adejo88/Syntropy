@@ -374,21 +374,26 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug string
 		// so a re-apply stopped at the profile remove.
 		rmWhere("/ip/hotspot", map[string]string{"name": "hs-syntropy"}),
 		rmWhere("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}),
-		addOp("/ip/hotspot/profile", profile),
-		// idle-timeout only reaps hosts that never logged in; keepalive none
-		// keeps a locked phone (no ping replies) from being logged out.
-		addOp("/ip/hotspot", map[string]string{"name": "hs-syntropy", "interface": iface, "address-pool": "syntropy-hs-pool", "profile": "syntropy-profile", "idle-timeout": "5m", "keepalive-timeout": "none", "disabled": "no"}),
-		setOp("/ip/hotspot", map[string]string{"name": "hs-syntropy"}, map[string]string{"disabled": "no"}),
 	}
-	hsOps = append(hsOps, deviceTierProfileOps()...)
-	if macAuth != "" {
-		hsOps = append(hsOps, setOp("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}, map[string]string{"mac-auth-password": macAuth}))
-	}
+	// dns-name on the profile creates a dynamic /ip/dns/static row, and
+	// RouterOS will not remove a dynamic object. Write our static record
+	// while the profile is gone, matching the Connect script order.
 	if dnsName != "" {
 		hsOps = append(hsOps,
 			rmWhere("/ip/dns/static", map[string]string{"name": dnsName}),
 			addOp("/ip/dns/static", map[string]string{"name": dnsName, "address": hsGWIP, "comment": "syntropy-hotspot-dns"}),
 		)
+	}
+	hsOps = append(hsOps,
+		addOp("/ip/hotspot/profile", profile),
+		// idle-timeout only reaps hosts that never logged in; keepalive none
+		// keeps a locked phone (no ping replies) from being logged out.
+		addOp("/ip/hotspot", map[string]string{"name": "hs-syntropy", "interface": iface, "address-pool": "syntropy-hs-pool", "profile": "syntropy-profile", "idle-timeout": "5m", "keepalive-timeout": "none", "disabled": "no"}),
+		setOp("/ip/hotspot", map[string]string{"name": "hs-syntropy"}, map[string]string{"disabled": "no"}),
+	)
+	hsOps = append(hsOps, deviceTierProfileOps()...)
+	if macAuth != "" {
+		hsOps = append(hsOps, setOp("/ip/hotspot/profile", map[string]string{"name": "syntropy-profile"}, map[string]string{"mac-auth-password": macAuth}))
 	}
 	hsOps = append(hsOps, setOp("/ip/dns", nil, map[string]string{"allow-remote-requests": "yes"}))
 	base := ""

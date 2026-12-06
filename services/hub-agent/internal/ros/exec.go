@@ -1309,18 +1309,35 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 				return false, msg, ""
 			}
 		}
-		ids := allRowIDs(replies)
+		// A hotspot dns-name (and other RouterOS-owned rows) is dynamic.
+		// /remove traps with "can't remove dynamic object" and that used to
+		// abort the whole Configuration apply. Leave those rows alone.
+		ids, dynamic := removableRowIDs(replies)
 		if len(ids) == 0 {
+			if dynamic > 0 {
+				return true, "", fmt.Sprintf("left %d dynamic entry in place", dynamic)
+			}
 			return true, "", "no matching entries; skipped"
 		}
-		words := []string{op.Menu + "/remove"}
-		for _, id := range ids {
-			words = append(words, "=.id="+id)
+		if err := removeRowIDs(api, op.Menu, ids); err != nil {
+			if !dynamicRemoveTrap(err.Error()) {
+				return false, err.Error(), ""
+			}
+			removed := 0
+			left := dynamic
+			for _, id := range ids {
+				if err := removeRowIDs(api, op.Menu, []string{id}); err != nil {
+					if dynamicRemoveTrap(err.Error()) {
+						left++
+						continue
+					}
+					return false, err.Error(), ""
+				}
+				removed++
+			}
+			return true, "", removeWhereNote(removed, left)
 		}
-		if err := expectDone(api, words); err != nil {
-			return false, err.Error(), ""
-		}
-		return true, "", fmt.Sprintf("removed %d", len(ids))
+		return true, "", removeWhereNote(len(ids), dynamic)
 	case OpAdd:
 		words := append([]string{op.Menu + "/add"}, paramWords(op.Params)...)
 		if err := expectDone(api, words); err != nil {
@@ -1329,6 +1346,11 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 			// still fail the op so the batch stops on a real miss.
 			if benignAddTrap(err.Error()) {
 				return true, "", "already present; left in place"
+			}
+			// Hotspot dns-name owns a dynamic static row with this name.
+			// The same address is the result we wanted.
+			if op.Menu == "/ip/dns/static" && dnsNameTaken(err.Error()) {
+				return dnsStaticAlreadyServes(api, op, err.Error())
 			}
 			return false, err.Error(), ""
 		}
@@ -1384,6 +1406,88 @@ func redact(msg, secret string) string {
 		return msg
 	}
 	return strings.ReplaceAll(msg, secret, "[redacted]")
+}
+
+// removableRowIDs drops RouterOS dynamic rows. Those cannot be /remove'd.
+func removableRowIDs(replies [][]string) (ids []string, dynamic int) {
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" {
+			continue
+		}
+		id := sentenceAttr(sent, ".id")
+		if id == "" {
+			continue
+		}
+		if sentenceDynamic(sent) {
+			dynamic++
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids, dynamic
+}
+
+func sentenceDynamic(sent []string) bool {
+	for _, w := range sent {
+		switch w {
+		case "=dynamic", "=dynamic=true", "=dynamic=yes":
+			return true
+		}
+	}
+	return false
+}
+
+func dynamicRemoveTrap(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "dynamic")
+}
+
+func removeRowIDs(api *apiConn, menu string, ids []string) error {
+	words := []string{menu + "/remove"}
+	for _, id := range ids {
+		words = append(words, "=.id="+id)
+	}
+	return expectDone(api, words)
+}
+
+func removeWhereNote(removed, dynamic int) string {
+	note := fmt.Sprintf("removed %d", removed)
+	if dynamic > 0 {
+		note += fmt.Sprintf("; left %d dynamic entry in place", dynamic)
+	}
+	return note
+}
+
+func dnsNameTaken(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "already have such name") ||
+		strings.Contains(m, "already have such entry")
+}
+
+// dnsStaticAlreadyServes accepts an add that lost the name race when the
+// existing row, dynamic or not, already points at the wanted address.
+func dnsStaticAlreadyServes(api *apiConn, op Op, trap string) (bool, string, string) {
+	name := op.Params["name"]
+	want := op.Params["address"]
+	if name == "" || want == "" {
+		return false, trap, ""
+	}
+	replies, err := api.talk([]string{op.Menu + "/print", "?name=" + name})
+	if err != nil || replyTrap(replies) != "" {
+		return false, trap, ""
+	}
+	for _, sent := range replies {
+		if len(sent) == 0 || sent[0] != "!re" || sentenceAttr(sent, "name") != name {
+			continue
+		}
+		got := sentenceAttr(sent, "address")
+		if got == want {
+			return true, "", "name already resolves to " + want + "; left in place"
+		}
+		if got != "" {
+			return false, fmt.Sprintf("%s; existing address is %s", trap, got), ""
+		}
+	}
+	return false, trap, ""
 }
 
 func allRowIDs(replies [][]string) []string {
