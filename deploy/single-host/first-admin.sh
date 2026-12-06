@@ -19,7 +19,10 @@ SC="$ROOT/bin/syntropy-compose"
 case "$EMAIL" in *@*.*) ;; *) echo "invalid email" >&2; exit 1 ;; esac
 EMAIL=$(printf '%s' "$EMAIL" | tr 'A-Z' 'a-z')
 . "$ROOT/.env" 2>/dev/null || true
-ADMIN_URL="https://admin.${SYNTROPY_BASE_DOMAIN:?SYNTROPY_BASE_DOMAIN missing from .env}/platform"
+# Prefer SYNTROPY_ADMIN_HOSTS (Mode A may be platform.syntropy.com.ng, not admin.).
+_admin_host="${SYNTROPY_ADMIN_HOSTS:-admin.${SYNTROPY_BASE_DOMAIN:?SYNTROPY_BASE_DOMAIN missing from .env}}"
+_admin_host="${_admin_host%%,*}" # first host if comma-separated
+ADMIN_URL="https://${_admin_host}/platform"
 
 q() { # psql -c does not expand :'vars'; feed the statement on stdin.
   printf '%s\n' "$1" | "$SC" exec -T postgres psql -U postgres -d syntropy -qAt -v ON_ERROR_STOP=1 -v email="$EMAIL"

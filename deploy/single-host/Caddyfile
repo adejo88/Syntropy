@@ -1,10 +1,11 @@
 # Single-host production edge (deploy/single-host/docker-compose.yml).
 #
-# Two hostnames, one Next.js build. src/proxy.ts routes /platform by Host:
-#   tenant  https://app.{$SYNTROPY_BASE_DOMAIN}
-#   admin   https://admin.{$SYNTROPY_BASE_DOMAIN}
-# Change SYNTROPY_BASE_DOMAIN in /opt/syntropy/.env to move domains; Caddy
-# obtains certificates automatically (Let's Encrypt, ZeroSSL fallback).
+# Host lists come from /opt/syntropy/.env (comma-separated, no schemes):
+#   Mode A  SYNTROPY_TENANT_HOSTS=app.syntropy.com
+#           SYNTROPY_ADMIN_HOSTS=admin.syntropy.com
+#   Mode B  SYNTROPY_TENANT_HOSTS=syntropy.com.ng,www.syntropy.com.ng
+#           SYNTROPY_ADMIN_HOSTS=admin.syntropy.com.ng
+# Switch with cutover-env.sh; Caddy obtains certificates automatically.
 # The app sets its own CSP; Caddy adds transport and hardening headers.
 
 {
@@ -44,12 +45,12 @@
 	}
 }
 
-app.{$SYNTROPY_BASE_DOMAIN} {
+{$SYNTROPY_TENANT_HOSTS} {
 	import security_headers
 	import syntropy_proxy
 }
 
-admin.{$SYNTROPY_BASE_DOMAIN} {
+{$SYNTROPY_ADMIN_HOSTS} {
 	import security_headers
 	import syntropy_proxy
 }

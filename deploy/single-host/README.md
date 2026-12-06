@@ -1,16 +1,24 @@
 # Single-host deploy (one VPS, Docker Compose, Caddy)
 
 Self-contained production layout for a plain Ubuntu VPS (no OpenShip). First
-used for `173.212.201.114` with sslip.io hostnames:
+used for `173.212.201.114` with sslip.io hostnames.
 
-| | URL |
-|---|---|
-| Tenant app | `https://app.<SYNTROPY_BASE_DOMAIN>` |
-| Platform admin | `https://admin.<SYNTROPY_BASE_DOMAIN>` (same Next.js build; `/platform` is 404 on the tenant host) |
+### Hostname modes
 
-Switching to real domains is one change: set `SYNTROPY_BASE_DOMAIN` in
-`/opt/syntropy/.env` (DNS `app.` and `admin.` A records → the VPS), then
-`syntropy-compose up -d` — Caddy issues new certificates automatically.
+Host lists live in `/opt/syntropy/.env` (`SYNTROPY_TENANT_HOSTS`,
+`SYNTROPY_ADMIN_HOSTS`, public bases, CORS). Switch without rotating secrets:
+
+| Mode | Command | Tenant | Admin |
+|---|---|---|---|
+| A (launch) | `cutover-env.sh mode-a` | `app.syntropy.com.ng` | `platform.syntropy.com.ng` |
+| B (apex) | `cutover-env.sh mode-b` | `syntropy.com.ng`, `www.syntropy.com.ng` | `admin.syntropy.com.ng` |
+
+Mode A keeps live OpenShip on apex/`admin.syntropy.com.ng`. Create explicit A
+records for `app` and `platform` → this VPS (override any `*.syntropy.com.ng`
+wildcard). Then `syntropy-compose up -d`. Greenfield seed:
+`first-admin adejo88@gmail.com "Syntropy Platform"` only.
+
+Helpers: `wipe-host.sh` (destructive empty), `cutover-env.sh` (Mode A/B).
 
 ## Files
 
