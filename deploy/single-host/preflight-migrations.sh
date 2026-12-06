@@ -13,6 +13,11 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! docker inspect -f '{{.State.Running}}' syntropy-postgres-1 2>/dev/null | grep -qx true; then
+  echo "migration preflight: no running postgres (fresh host or wiped volumes)"
+  exit 0
+fi
+
 TABLE=$(docker exec syntropy-postgres-1 psql -U postgres -d syntropy -tAc "SELECT to_regclass('public.schema_migrations')")
 if [ -z "$TABLE" ] || [ "$TABLE" = "NULL" ]; then
   echo "migration preflight: fresh database (no schema_migrations yet)"
