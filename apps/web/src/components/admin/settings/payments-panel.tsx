@@ -232,7 +232,7 @@ export function PaymentsPanel({
   return (
     <SettingsSection
       title="Payment providers"
-      description="Connect your merchant account to accept online payments. Payments settle through your provider; Syntropy stores the credentials used for checkout."
+      description="Payments settle through your provider. Syntropy stores the credentials used for checkout."
     >
       <SettingsLoadState {...resource} retry={() => void resource.reload()} />
       {error && (
@@ -249,7 +249,7 @@ export function PaymentsPanel({
         </p>
       )}
       {!resource.loading && !resource.error && (
-        <div className="divide-y overflow-hidden rounded-none border">
+        <div className="divide-y overflow-hidden rounded-md border">
           {PROVIDERS.map((meta) => {
             const status = items.find((item) => item.provider === meta.id);
             const lastLive =

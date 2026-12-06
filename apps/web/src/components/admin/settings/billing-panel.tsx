@@ -141,7 +141,7 @@ export function BillingPanel({ token }: { token: string }) {
   return (
     <SettingsSection
       title="Billing"
-      description="The Syntropy plan for this company. Guest voucher payments stay on your own merchant account."
+      description="Guest voucher payments stay on your own merchant account."
     >
       <SettingsLoadState
         loading={loading}

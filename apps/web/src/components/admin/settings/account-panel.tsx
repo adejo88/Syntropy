@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   SettingsSection,
   SettingsLoadState,
@@ -87,10 +88,7 @@ export function AccountPanel({ token }: { token: string }) {
 function ProfileSection({ token }: { token: string }) {
   const resource = useSettingsResource(token, loadProfile);
   return (
-    <SettingsSection
-      title="Your account"
-      description="The name and email you use to sign in to this organization."
-    >
+    <SettingsSection title="Your account">
       <SettingsLoadState {...resource} retry={() => void resource.reload()} />
       {resource.data && !resource.loading && !resource.error && (
         <ProfileForm
@@ -154,37 +152,49 @@ function ProfileForm({
           setError(err instanceof Error ? err.message : "Could not update your account.");
         }
       })}
-      className="max-w-lg space-y-5"
+      className="max-w-lg space-y-6"
     >
-      <div className="space-y-2">
-        <Label htmlFor="display-name">Display name</Label>
-        <Input id="display-name" autoComplete="name" {...form.register("display_name")} />
-        <p className="text-sm text-destructive">{form.formState.errors.display_name?.message}</p>
-      </div>
-      <div className="space-y-2">
-        <Label htmlFor="account-email">Email</Label>
-        <Input
-          id="account-email"
-          type="email"
-          autoComplete="email"
-          {...form.register("email")}
-        />
-        <p className="text-sm text-muted-foreground">
-          Changing your email requires your current password.
-        </p>
-        <p className="text-sm text-destructive">{form.formState.errors.email?.message}</p>
-      </div>
-      {emailChanged && (
-        <div className="space-y-2">
-          <Label htmlFor="email-password">Current password</Label>
-          <Input
-            id="email-password"
-            type="password"
-            autoComplete="current-password"
-            {...form.register("current_password")}
-          />
-        </div>
-      )}
+      <Card className="shadow-none">
+        <CardContent className="space-y-5">
+          <div className="space-y-2">
+            <Label htmlFor="display-name">Display name</Label>
+            <Input
+              id="display-name"
+              autoComplete="name"
+              {...form.register("display_name")}
+            />
+            <p className="text-sm text-destructive">
+              {form.formState.errors.display_name?.message}
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="account-email">Email</Label>
+            <Input
+              id="account-email"
+              type="email"
+              autoComplete="email"
+              {...form.register("email")}
+            />
+            <p className="text-sm text-muted-foreground">
+              Changing your email requires your current password.
+            </p>
+            <p className="text-sm text-destructive">
+              {form.formState.errors.email?.message}
+            </p>
+          </div>
+          {emailChanged && (
+            <div className="space-y-2">
+              <Label htmlFor="email-password">Current password</Label>
+              <Input
+                id="email-password"
+                type="password"
+                autoComplete="current-password"
+                {...form.register("current_password")}
+              />
+            </div>
+          )}
+        </CardContent>
+      </Card>
       <SettingsSaveBar
         label="Save account"
         dirty={form.formState.isDirty}
@@ -230,45 +240,51 @@ function PasswordSection({ token }: { token: string }) {
             setError(err instanceof Error ? err.message : "Could not change your password.");
           }
         })}
-        className="max-w-lg space-y-5"
+        className="max-w-lg space-y-6"
       >
-        <div className="space-y-2">
-          <Label htmlFor="current-password">Current password</Label>
-          <Input
-            id="current-password"
-            type="password"
-            autoComplete="current-password"
-            {...form.register("current_password")}
-          />
-          <p className="text-sm text-destructive">
-            {form.formState.errors.current_password?.message}
-          </p>
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="new-password">New password</Label>
-          <Input
-            id="new-password"
-            type="password"
-            autoComplete="new-password"
-            {...form.register("new_password")}
-          />
-          <p className="text-sm text-muted-foreground">At least 10 characters.</p>
-          <p className="text-sm text-destructive">
-            {form.formState.errors.new_password?.message}
-          </p>
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="confirm-password">Confirm new password</Label>
-          <Input
-            id="confirm-password"
-            type="password"
-            autoComplete="new-password"
-            {...form.register("confirm")}
-          />
-          <p className="text-sm text-destructive">
-            {form.formState.errors.confirm?.message}
-          </p>
-        </div>
+        <Card className="shadow-none">
+          <CardContent className="space-y-5">
+            <div className="space-y-2">
+              <Label htmlFor="current-password">Current password</Label>
+              <Input
+                id="current-password"
+                type="password"
+                autoComplete="current-password"
+                {...form.register("current_password")}
+              />
+              <p className="text-sm text-destructive">
+                {form.formState.errors.current_password?.message}
+              </p>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="new-password">New password</Label>
+              <Input
+                id="new-password"
+                type="password"
+                autoComplete="new-password"
+                {...form.register("new_password")}
+              />
+              <p className="text-sm text-muted-foreground">
+                At least 10 characters.
+              </p>
+              <p className="text-sm text-destructive">
+                {form.formState.errors.new_password?.message}
+              </p>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="confirm-password">Confirm new password</Label>
+              <Input
+                id="confirm-password"
+                type="password"
+                autoComplete="new-password"
+                {...form.register("confirm")}
+              />
+              <p className="text-sm text-destructive">
+                {form.formState.errors.confirm?.message}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
         <SettingsSaveBar
           label="Change password"
           dirty={form.formState.isDirty}
@@ -342,7 +358,7 @@ function MfaSection({ token }: { token: string }) {
   return (
     <SettingsSection
       title="Two-step sign-in"
-      description="Optional. When this is on, signing in also needs a code from your authenticator app."
+      description="When this is on, signing in also needs a code from your authenticator app."
     >
       <SettingsLoadState {...resource} retry={() => void resource.reload()} />
       {status && !resource.loading && !resource.error && (

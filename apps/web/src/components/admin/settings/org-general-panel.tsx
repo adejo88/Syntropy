@@ -2,11 +2,12 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Copy, ArrowUpRight } from "lucide-react";
+import { Copy } from "lucide-react";
 import { authFetch, type OrgProfile } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   SettingsSection,
   SettingsSaveBar,
@@ -29,10 +30,7 @@ export function OrgGeneralPanel({
 }) {
   const resource = useSettingsResource(token, loadOrganization);
   return (
-    <SettingsSection
-      title="General"
-      description="Manage your organization name and view its details."
-    >
+    <SettingsSection title="General">
       <SettingsLoadState {...resource} retry={() => void resource.reload()} />
       {resource.data && !resource.loading && !resource.error && (
         <OrganizationForm
@@ -96,66 +94,72 @@ function OrganizationForm({
   };
   return (
     <div className="max-w-3xl space-y-8">
-      <form onSubmit={submit} className="space-y-8">
-        <fieldset disabled={!canWrite || saving} className="space-y-2">
-          <Label htmlFor="organization-name">Organization name</Label>
-          <Input
-            id="organization-name"
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value);
-              setSaved(false);
-            }}
-            aria-invalid={!!error && !name.trim()}
-            aria-describedby="organization-name-help organization-name-error"
-          />
-          <p
-            id="organization-name-help"
-            className="text-sm text-muted-foreground"
-          >
-            The name used to identify your organization in Syntropy.
-          </p>
-          {error && !name.trim() && (
-            <p
-              id="organization-name-error"
-              className="text-sm text-destructive"
-            >
-              {error}
-            </p>
-          )}
-        </fieldset>
-        <div className="space-y-4">
-          <h3 className="text-base font-semibold">Organization details</h3>
-          <dl className="divide-y rounded-none border">
-            <div className="flex flex-wrap justify-between gap-3 p-4">
-              <dt className="text-sm text-muted-foreground">Status</dt>
-              <dd className="text-sm capitalize">
-                {org.status || "Unavailable"}
-              </dd>
-            </div>
-            <div className="flex flex-wrap justify-between gap-3 p-4">
-              <dt className="text-sm text-muted-foreground">Organization ID</dt>
-              <dd className="flex min-w-0 items-center gap-2">
-                <code className="break-all text-sm">{org.id}</code>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  aria-label="Copy organization ID"
-                  onClick={() => void copySetting(org.id, "Organization ID")}
+      <form onSubmit={submit} className="space-y-6">
+        <Card className="shadow-none">
+          <CardContent className="space-y-6">
+            <fieldset disabled={!canWrite || saving} className="space-y-2">
+              <Label htmlFor="organization-name">Organization name</Label>
+              <Input
+                id="organization-name"
+                value={name}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setSaved(false);
+                }}
+                aria-invalid={!!error && !name.trim()}
+                aria-describedby={
+                  error && !name.trim() ? "organization-name-error" : undefined
+                }
+              />
+              {error && !name.trim() && (
+                <p
+                  id="organization-name-error"
+                  className="text-sm text-destructive"
                 >
-                  <Copy className="size-4" />
-                </Button>
-              </dd>
+                  {error}
+                </p>
+              )}
+            </fieldset>
+            <div className="space-y-4">
+              <h3 className="text-base font-semibold tracking-tight">
+                Organization details
+              </h3>
+              <dl className="divide-y rounded-md border">
+                <div className="flex flex-wrap justify-between gap-3 p-4">
+                  <dt className="text-sm text-muted-foreground">Status</dt>
+                  <dd className="text-sm capitalize">
+                    {org.status || "Unavailable"}
+                  </dd>
+                </div>
+                <div className="flex flex-wrap justify-between gap-3 p-4">
+                  <dt className="text-sm text-muted-foreground">
+                    Organization ID
+                  </dt>
+                  <dd className="flex min-w-0 items-center gap-2">
+                    <code className="break-all text-sm">{org.id}</code>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      aria-label="Copy organization ID"
+                      onClick={() =>
+                        void copySetting(org.id, "Organization ID")
+                      }
+                    >
+                      <Copy className="size-4" />
+                    </Button>
+                  </dd>
+                </div>
+                {org.owner_email && (
+                  <div className="flex flex-wrap justify-between gap-3 p-4">
+                    <dt className="text-sm text-muted-foreground">Owner</dt>
+                    <dd className="break-all text-sm">{org.owner_email}</dd>
+                  </div>
+                )}
+              </dl>
             </div>
-            {org.owner_email && (
-              <div className="flex flex-wrap justify-between gap-3 p-4">
-                <dt className="text-sm text-muted-foreground">Owner</dt>
-                <dd className="break-all text-sm">{org.owner_email}</dd>
-              </div>
-            )}
-          </dl>
-        </div>
+          </CardContent>
+        </Card>
         {canWrite && (
           <SettingsSaveBar
             dirty={dirty}
@@ -170,9 +174,7 @@ function OrganizationForm({
         )}
       </form>
       <div className="space-y-3 border-t pt-6">
-        <h3 className="text-sm font-medium text-muted-foreground">
-          Related configuration
-        </h3>
+        <h3 className="text-sm font-medium">Related</h3>
         <div className="flex flex-wrap gap-3">
           {[
             ["/admin/sites", "Sites"],
@@ -183,10 +185,9 @@ function OrganizationForm({
             <Link
               key={href}
               href={href}
-              className="inline-flex min-h-11 items-center gap-2 text-sm font-medium underline-offset-4 hover:underline"
+              className="inline-flex min-h-11 items-center text-sm font-medium underline-offset-4 hover:underline"
             >
               {label}
-              <ArrowUpRight className="size-4" />
             </Link>
           ))}
         </div>

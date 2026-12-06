@@ -153,7 +153,7 @@ export function TeamPanel({
   return (
     <SettingsSection
       title="Team & access"
-      description="See who can sign in to this company, invite colleagues, and manage their roles. Invitees set their own password through a one-time link."
+      description="Invitees set their own password through a one-time link."
     >
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="grid w-full max-w-2xl gap-3 sm:grid-cols-3">

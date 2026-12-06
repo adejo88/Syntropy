@@ -85,7 +85,7 @@ export function CommsPanel({
   return (
     <SettingsSection
       title="Notifications"
-      description="Configure your organization's messaging channels. Stored credentials indicate configuration; they do not confirm that a message has been delivered."
+      description="Stored credentials mean a channel is configured. They do not confirm delivery."
     >
       <SettingsLoadState {...resource} retry={() => void resource.reload()} />
       {message && (
@@ -94,7 +94,7 @@ export function CommsPanel({
         </p>
       )}
       {!resource.loading && !resource.error && (
-        <div className="divide-y overflow-hidden rounded-none border">
+        <div className="divide-y overflow-hidden rounded-md border">
           {CHANNELS.map((channel) => {
             const Icon = channel.icon;
             const configured = !!resource.data?.[channel.configured];

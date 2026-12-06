@@ -57,7 +57,7 @@ function SettingsContent({ token }: { token: string }) {
   }, [active]);
   return (
     <div className="settings-workspace @container/settings w-full pb-6">
-      <div className="settings-layout grid min-w-0 gap-7">
+      <div className="settings-layout grid min-w-0 gap-6">
         <aside className="settings-navigation">
           <SettingsNav
             active={active}

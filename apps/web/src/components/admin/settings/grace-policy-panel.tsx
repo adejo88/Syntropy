@@ -32,7 +32,7 @@ export function GracePolicyPanel({
   return (
     <SettingsSection
       title="Payment grace"
-      description="Give guests temporary internet access to complete a bank transfer, and choose how long payment confirmations are accepted."
+      description="Temporary access while a guest finishes a bank transfer, and how long payment confirmations are accepted."
     >
       <SettingsLoadState {...resource} retry={() => void resource.reload()} />
       {resource.data && !resource.loading && !resource.error && (
