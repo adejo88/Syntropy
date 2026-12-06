@@ -36,10 +36,15 @@ else
   docker compose -p syntropy down 2>/dev/null || true
 fi
 
+# Compose validation can fail mid-wipe (missing release/.env). Always force-stop.
+echo "force-removing any remaining syntropy containers"
+docker ps -aq --filter name=syntropy | xargs -r docker rm -f || true
+
 echo "removing named volumes"
 for v in syntropy-pg syntropy-caddy-data syntropy-caddy-config syntropy-hub-agent-data; do
-  docker volume rm "$v" 2>/dev/null && echo "removed volume $v" || echo "volume $v absent"
+  docker volume rm -f "$v" 2>/dev/null && echo "removed volume $v" || echo "volume $v absent"
 done
+docker volume ls -q | grep -E '^syntropy' | xargs -r docker volume rm -f || true
 
 if [ "${WIPE_SECRETS:-0}" = "1" ]; then
   echo "WIPE_SECRETS=1: removing .env, wireguard, releases, admin-creds"
