@@ -1,3 +1,17 @@
+/** Flat Settings rail order. Keep in sync with SETTINGS_TABS. */
+export const SETTINGS_TAB_IDS = [
+  "general",
+  "billing",
+  "team",
+  "account",
+  "payments",
+  "grace",
+  "portal",
+  "notifications",
+] as const;
+
+export type SettingsTabId = (typeof SETTINGS_TAB_IDS)[number];
+
 export function settingsHref(
   pathname: string,
   query: string,

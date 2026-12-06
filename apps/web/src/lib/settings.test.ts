@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   settingsHref,
+  SETTINGS_TAB_IDS,
   paymentEnvironment,
   durationInput,
   durationSeconds,
@@ -22,6 +23,19 @@ describe("settings navigation", () => {
       ),
       "/admin/settings?tab=portal&site=a&filter=two+words",
     );
+  });
+
+  it("keeps the flat rail order used by Settings", () => {
+    assert.deepEqual([...SETTINGS_TAB_IDS], [
+      "general",
+      "billing",
+      "team",
+      "account",
+      "payments",
+      "grace",
+      "portal",
+      "notifications",
+    ]);
   });
 });
 describe("provider environment", () => {
