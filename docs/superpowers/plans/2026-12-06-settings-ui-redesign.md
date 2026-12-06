@@ -32,7 +32,7 @@
 - Modify: `apps/web/src/lib/settings.test.ts` (add order assertion)
 - Test: `apps/web/src/lib/settings.test.ts`
 
-- [ ] **Step 1: Add failing/extended test for tab order**
+- [x] **Step 1: Add failing/extended test for tab order**
 
 Append to `apps/web/src/lib/settings.test.ts`:
 
@@ -58,13 +58,13 @@ describe("settings tabs", () => {
 });
 ```
 
-- [ ] **Step 2: Run test**
+- [x] **Step 2: Run test**
 
 Run: `cd apps/web && node --import tsx --test src/lib/settings.test.ts`
 
 Expected: PASS on existing tests; new import may fail if path alias needs the project's usual test runner. If `@/` fails under plain node, import via relative path `../components/admin/settings/settings-nav.ts` instead and re-run.
 
-- [ ] **Step 3: Flatten nav implementation**
+- [x] **Step 3: Flatten nav implementation**
 
 In `settings-nav.tsx`:
 
@@ -294,3 +294,57 @@ git commit -m "chore(settings): verify settings redesign and record unslop pass"
 - Unslop + surface → Task 3–4  
 - Browser verify → Task 4  
 - No API/tab-id changes → all tasks  
+
+---
+
+## Unslop report (final pass)
+
+**Verdict: Light.**
+
+| Rule | Found | Fixed | Kept |
+|------|-------|-------|------|
+| U1 eyebrow | 2 | 2 | |
+| U3 subtitle reflex | 8 | 8 | |
+| U7 over-labeling | 1 | 1 | |
+| U19 heavy / uppercase heading | 1 | 1 | |
+| U21 arrow on links | 4 | 4 | |
+| U18 off-scale spacing | 1 | 1 | |
+| length | 6 | 6 | |
+
+**Rewritten**
+
+- "Manage your organization name and view its details." → deleted (U3)
+- "The name used to identify your organization in Syntropy." → deleted (U7)
+- "Related configuration" → "Related" (length)
+- "Organization configuration" shell subtitle → deleted (U3)
+- "Customize what guests see when they connect. Choose a site before editing or publishing." → "Choose a site before editing or publishing guest portal branding." (U3)
+- "The Syntropy plan for this company. Guest voucher payments stay on your own merchant account." → "Guest voucher payments stay on your own merchant account." (U3)
+- "See who can sign in to this company, invite colleagues, and manage their roles. Invitees set their own password through a one-time link." → "Invitees set their own password through a one-time link." (U3)
+- "Connect your merchant account to accept online payments. Payments settle through your provider; Syntropy stores the credentials used for checkout." → "Payments settle through your provider. Syntropy stores the credentials used for checkout." (U3 / unslop 13)
+- "Give guests temporary internet access to complete a bank transfer, and choose how long payment confirmations are accepted." → "Temporary access while a guest finishes a bank transfer, and how long payment confirmations are accepted." (U3)
+- "Configure your organization's messaging channels. Stored credentials indicate configuration; they do not confirm that a message has been delivered." → "Stored credentials mean a channel is configured. They do not confirm delivery." (U3)
+- "Optional. When this is on,…" → "When this is on,…" (length)
+
+**Kept on purpose**
+
+- Password description (sign-out side effect)
+- Email-change password requirement helper
+- "At least 10 characters" constraint
+- MFA / sessions factual descriptions
+- Platform billing banner (real `past_due` / `suspended` state)
+- Role read-only banner
+- Dirty / saving status on save bar
+- Rail Lucide icons (approved; match reference)
+- Table `scope` attributes (accessibility, not U1)
+
+**Tasks**
+
+- [ ] Optional later: nested Account sub-tabs (out of scope)
+- [ ] Optional later: project `.unslop-ui/taste.md`
+
+**Browser verification (2026-12-06, syntropy-local2 web rebuilt)**
+
+- Flat icon rail on wide layout; sentence-case General header; Card form; Related links without arrows
+- Account: profile, password, MFA, sessions stacked
+- Mobile: Settings section select switches tabs
+- Dirty leave guard dialog still opens on tab change
