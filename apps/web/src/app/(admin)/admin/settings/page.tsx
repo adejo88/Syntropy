@@ -57,45 +57,41 @@ function SettingsContent({ token }: { token: string }) {
   }, [active]);
   return (
     <div className="settings-workspace @container/settings w-full pb-6">
-      <div className="settings-layout grid min-w-0 gap-6">
-        <aside className="settings-navigation">
-          <SettingsNav
-            active={active}
-            href={href}
-            onChange={(id) =>
-              request(() => router.push(href(id), { scroll: false }))
-            }
-          />
-        </aside>
-        <div className="settings-content min-w-0 max-w-5xl">
-          {role === "owner" && (
-            <PlatformBillingBanner token={token} role={role} />
-          )}
-          {!canWrite && active !== "billing" && active !== "account" && (
-            <p className="mb-6 rounded-md border bg-muted/30 p-4 text-sm text-muted-foreground">
-              Settings are read-only for your role. An owner or admin can make
-              changes.
-            </p>
-          )}
-          {active === "general" && (
-            <OrgGeneralPanel token={token} canWrite={canWrite} />
-          )}
-          {active === "billing" && <BillingPanel token={token} />}
-          {active === "team" && <TeamPanel token={token} canWrite={canWrite} />}
-          {active === "account" && <AccountPanel token={token} />}
-          {active === "payments" && (
-            <PaymentsPanel token={token} canWrite={canWrite} />
-          )}
-          {active === "grace" && (
-            <GracePolicyPanel token={token} canWrite={canWrite} />
-          )}
-          {active === "portal" && (
-            <PortalBrandingPanel token={token} canWrite={canWrite} />
-          )}
-          {active === "notifications" && (
-            <CommsPanel token={token} canWrite={canWrite} />
-          )}
-        </div>
+      <SettingsNav
+        active={active}
+        href={href}
+        onChange={(id) =>
+          request(() => router.push(href(id), { scroll: false }))
+        }
+      />
+      <div className="settings-content min-w-0 pt-6">
+        {role === "owner" && (
+          <PlatformBillingBanner token={token} role={role} />
+        )}
+        {!canWrite && active !== "billing" && active !== "account" && (
+          <p className="mb-6 rounded-md border bg-muted/30 p-4 text-sm text-muted-foreground">
+            Settings are read-only for your role. An owner or admin can make
+            changes.
+          </p>
+        )}
+        {active === "general" && (
+          <OrgGeneralPanel token={token} canWrite={canWrite} />
+        )}
+        {active === "billing" && <BillingPanel token={token} />}
+        {active === "team" && <TeamPanel token={token} canWrite={canWrite} />}
+        {active === "account" && <AccountPanel token={token} />}
+        {active === "payments" && (
+          <PaymentsPanel token={token} canWrite={canWrite} />
+        )}
+        {active === "grace" && (
+          <GracePolicyPanel token={token} canWrite={canWrite} />
+        )}
+        {active === "portal" && (
+          <PortalBrandingPanel token={token} canWrite={canWrite} />
+        )}
+        {active === "notifications" && (
+          <CommsPanel token={token} canWrite={canWrite} />
+        )}
       </div>
     </div>
   );

@@ -337,7 +337,7 @@ html.dark .portal-theme,
 [data-slot="sidebar-inset"]:has(.settings-workspace) { min-width: 0; }
 .settings-workspace { container-type: inline-size; container-name: settings; }
 .settings-content { container-type: inline-size; container-name: settings-content; }
-.settings-rail { display: none; }
+.settings-tabbar { display: none; }
 .portal-hidden { display: none; }
 .settings-workspace :is(button, input:not([type="checkbox"]), select),
 .settings-editor :is(button, input:not([type="checkbox"]), select) { min-height: 44px; }
@@ -345,10 +345,8 @@ html.dark .portal-theme,
 .settings-workspace summary, .settings-editor summary { min-height: 44px; }
 /* The sample phone uses its own height, rather than the browser viewport. */
 .settings-portal-sample .min-h-dvh { min-height: 560px; }
-@container settings (min-width: 56rem) {
-  .settings-layout { grid-template-columns: 208px minmax(0, 1fr); }
-  .settings-navigation { position: sticky; top: 24px; align-self: start; }
-  .settings-rail { display: block; }
+@container settings (min-width: 40rem) {
+  .settings-tabbar { display: block; }
   .settings-compact-nav { display: none; }
 }
 @container settings-content (min-width: 52rem) {

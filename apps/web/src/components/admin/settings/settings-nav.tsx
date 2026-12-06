@@ -1,17 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import {
-  Bell,
-  Building2,
-  CircleDollarSign,
-  CreditCard,
-  Palette,
-  Timer,
-  UserRound,
-  Users,
-  type LucideIcon,
-} from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   SETTINGS_TAB_IDS,
@@ -20,30 +9,26 @@ import {
 
 export type SettingsTabId = SettingsTabIdFromLib;
 export type SettingsBadgeStatus = "ok" | "warn" | "off";
+
 export interface SettingsTabItem {
   id: SettingsTabId;
   label: string;
-  icon: LucideIcon;
 }
 
-const TAB_META: Record<
-  SettingsTabId,
-  { label: string; icon: LucideIcon }
-> = {
-  general: { label: "General", icon: Building2 },
-  billing: { label: "Billing", icon: CircleDollarSign },
-  team: { label: "Team & access", icon: Users },
-  account: { label: "Your account", icon: UserRound },
-  payments: { label: "Payment providers", icon: CreditCard },
-  grace: { label: "Payment grace", icon: Timer },
-  portal: { label: "Portal appearance", icon: Palette },
-  notifications: { label: "Notifications", icon: Bell },
+const TAB_LABEL: Record<SettingsTabId, string> = {
+  general: "General",
+  billing: "Billing",
+  team: "Team & access",
+  account: "Your account",
+  payments: "Payment providers",
+  grace: "Payment grace",
+  portal: "Portal appearance",
+  notifications: "Notifications",
 };
 
 export const SETTINGS_TABS: SettingsTabItem[] = SETTINGS_TAB_IDS.map((id) => ({
   id,
-  label: TAB_META[id].label,
-  icon: TAB_META[id].icon,
+  label: TAB_LABEL[id],
 }));
 
 export function isSettingsTab(value: string | null): value is SettingsTabId {
@@ -63,7 +48,7 @@ export function SettingsNav({
 }) {
   return (
     <div className={cn("w-full", className)}>
-      <div className="settings-compact-nav space-y-2">
+      <div className="settings-compact-nav space-y-2 pb-4">
         <label htmlFor="settings-section" className="text-sm font-medium">
           Settings section
         </label>
@@ -82,27 +67,31 @@ export function SettingsNav({
           ))}
         </select>
       </div>
-      <nav aria-label="Settings" className="settings-rail space-y-1">
-        {SETTINGS_TABS.map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <Link
-              key={tab.id}
-              href={href(tab.id)}
-              scroll={false}
-              aria-current={active === tab.id ? "page" : undefined}
-              className={cn(
-                "flex min-h-11 items-center gap-3 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                active === tab.id
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-              )}
-            >
-              <Icon aria-hidden="true" className="size-4 shrink-0" />
-              {tab.label}
-            </Link>
-          );
-        })}
+      <nav
+        aria-label="Settings"
+        className="settings-tabbar -mx-1 overflow-x-auto border-b"
+      >
+        <div className="flex min-w-max">
+          {SETTINGS_TABS.map((tab) => {
+            const selected = active === tab.id;
+            return (
+              <Link
+                key={tab.id}
+                href={href(tab.id)}
+                scroll={false}
+                aria-current={selected ? "page" : undefined}
+                className={cn(
+                  "-mb-px inline-flex min-h-11 items-center whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                  selected
+                    ? "border-primary text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {tab.label}
+              </Link>
+            );
+          })}
+        </div>
       </nav>
     </div>
   );
