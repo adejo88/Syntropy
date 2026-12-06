@@ -41,12 +41,12 @@
 
 | Item | Value |
 | :--- | :--- |
-| Wipe completed (WAT) | |
-| Mode A go-live (WAT) | |
-| Release SHA | |
-| WG hub public key (new) | |
+| Wipe completed (WAT) | 2026-12-06 ~12:20 |
+| Mode A go-live (WAT) | 2026-12-06 ~12:24 |
+| Release SHA | `06351e09ca29` |
+| WG hub public key (new) | `G9vfTagyxAhq+vQ8P62CnHAgQktzAxIVSkmzJ+GgaFY=` |
 | Seeded admin | `adejo88@gmail.com` |
-| Mode B used? | yes / no / not yet |
+| Mode B used? | not yet |
 
 ## Rollback
 
