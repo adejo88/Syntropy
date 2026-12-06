@@ -1227,3 +1227,41 @@ func (h *Handler) RevealRouterAdmin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Pragma", "no-cache")
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"username": u, "password": p})
 }
+
+var installAdminRL = ratelimit.New(5, 10*time.Minute)
+
+// InstallRouterAdmin handles POST /v1/routers/{routerId}/admin-credentials/install.
+// Owner-only. Pushes the stored named admin over the tunnel and then disables
+// the factory admin. The password is not returned.
+func (h *Handler) InstallRouterAdmin(w http.ResponseWriter, r *http.Request) {
+	c, ok := middleware.Principal(r.Context())
+	if !ok {
+		httpx.WriteError(w, http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "routerId"))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "FLEET_INVALID_REQUEST", "invalid router id")
+		return
+	}
+	if !installAdminRL.Allow("router-admin-install:" + c.UserID.String()) {
+		httpx.WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests")
+		return
+	}
+	user, installed, disabled, reason, err := h.svc.InstallRouterAdmin(r.Context(), c.OrgID, id, c.UserID, c.Role)
+	if errors.Is(err, ErrRouterAdminUnavailable) {
+		httpx.WriteError(w, http.StatusConflict, "ROUTER_ADMIN_UNAVAILABLE", "No router admin credential is stored yet; bootstrap the router first")
+		return
+	}
+	if err != nil {
+		writeFleetErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"username":               user,
+		"installed":              installed,
+		"factory_admin_disabled": disabled,
+		"reason":                 reason,
+	})
+}

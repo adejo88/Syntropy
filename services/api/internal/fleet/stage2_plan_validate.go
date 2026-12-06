@@ -34,7 +34,7 @@ func ValidateStage2Plan(steps []Stage2Step) error {
 					return fmt.Errorf("hotspot HTML portal slug is required")
 				}
 			}
-			if op.Menu == "/ip/hotspot/walled-garden" && op.Action == OpActionAdd && op.Params["comment"] == "syntropy-portal" {
+			if op.Menu == "/ip/hotspot/walled-garden" && op.Action == OpActionAdd && op.Params["comment"] == "syntropy-gate" {
 				hasWalledGarden = true
 				if strings.TrimSpace(op.Params["dst-host"]) == "" {
 					return fmt.Errorf("portal walled-garden dst-host is required")

@@ -53,6 +53,9 @@ const (
 	OpVerifyHotspotReady = "verify_hotspot_ready"
 	// OpInspectHotspot is read-only operational evidence for support.
 	OpInspectHotspot = "inspect_hotspot"
+	// OpEnsureNamedAdmin creates or updates the synops-<id> full admin.
+	// It is the only /user write besides disabling the factory admin.
+	OpEnsureNamedAdmin = "ensure_named_admin"
 )
 
 // Exec limits (plan §Wire): max 200 ops / 256 KiB body / 8s per-op timeout.
@@ -194,6 +197,15 @@ func ValidateOps(ops []Op) error {
 			// RB-08: the ONLY way to touch /user through the push plane.
 			if op.Menu != "/user" || len(op.Match) != 0 || len(op.Params) != 0 {
 				return fmt.Errorf("op %d: disable_factory_admin takes no match/params", i)
+			}
+			continue
+		}
+		if op.Action == OpEnsureNamedAdmin {
+			if op.Menu != "/user" || len(op.Match) != 0 || len(op.Params) != 2 || !namedAdminUser(op.Params["name"]) || op.Params["password"] == "" {
+				return fmt.Errorf("op %d: ensure_named_admin requires a synops- name and password", i)
+			}
+			if strings.ContainsAny(op.Params["password"], "\"\n") {
+				return fmt.Errorf("op %d: ensure_named_admin password is not usable", i)
 			}
 			continue
 		}
@@ -1283,6 +1295,8 @@ func execOp(api *apiConn, op Op) (ok bool, errMsg string, note string) {
 			return false, err.Error(), ""
 		}
 		return true, "", ""
+	case OpEnsureNamedAdmin:
+		return ensureNamedAdmin(api, op)
 	case OpReboot:
 		if err := expectDone(api, []string{"/system/reboot"}); err != nil {
 			return false, err.Error(), ""
@@ -1488,6 +1502,59 @@ func dnsStaticAlreadyServes(api *apiConn, op Op, trap string) (bool, string, str
 		}
 	}
 	return false, trap, ""
+}
+
+func namedAdminUser(name string) bool {
+	const prefix = "synops-"
+	if len(name) != len(prefix)+8 || !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	for _, r := range name[len(prefix):] {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func ensureNamedAdmin(api *apiConn, op Op) (bool, string, string) {
+	name := op.Params["name"]
+	pass := op.Params["password"]
+	fail := func(msg string) (bool, string, string) {
+		return false, redact(msg, pass), ""
+	}
+	replies, err := api.talk([]string{"/user/print", "?name=" + name})
+	if err != nil {
+		return fail(err.Error())
+	}
+	if msg := replyTrap(replies); msg != "" {
+		return fail(msg)
+	}
+	id := findRowID(replies)
+	if id == "" {
+		err = expectDone(api, []string{"/user/add", "=name=" + name, "=password=" + pass, "=group=full", "=comment=syntropy-admin"})
+		if err == nil {
+			return true, "", "named admin created"
+		}
+		if !strings.Contains(strings.ToLower(err.Error()), "already") {
+			return fail(err.Error())
+		}
+		replies, err = api.talk([]string{"/user/print", "?name=" + name})
+		if err != nil {
+			return fail(err.Error())
+		}
+		if msg := replyTrap(replies); msg != "" {
+			return fail(msg)
+		}
+		id = findRowID(replies)
+		if id == "" {
+			return fail("named admin was not created")
+		}
+	}
+	if err = expectDone(api, []string{"/user/set", "=.id=" + id, "=password=" + pass, "=group=full", "=comment=syntropy-admin", "=disabled=no"}); err != nil {
+		return fail(err.Error())
+	}
+	return true, "", "named admin installed"
 }
 
 func allRowIDs(replies [][]string) []string {

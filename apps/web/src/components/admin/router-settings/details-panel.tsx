@@ -87,7 +87,8 @@ export function RouterDetailsPanel({
   }
 
   return (
-    <Card size="sm" className="max-w-2xl">
+    <div className="max-w-2xl space-y-4">
+    <Card size="sm">
       <CardHeader>
         <CardTitle className="normal-case tracking-tight text-base">
           Router details
@@ -190,6 +191,95 @@ export function RouterDetailsPanel({
             <Save className="size-4" />
           )}
           Save details
+        </Button>
+      </CardContent>
+    </Card>
+    <RouterAdminInstallCard token={token} routerId={router.id} />
+    </div>
+  );
+}
+
+function RouterAdminInstallCard({
+  token,
+  routerId,
+}: {
+  token: string;
+  routerId: string;
+}) {
+  const username = `synops-${routerId.slice(0, 8)}`;
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function install() {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await authFetch(
+        `/v1/routers/${routerId}/admin-credentials/install`,
+        token,
+        { method: "POST" },
+      );
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: { message?: string };
+        installed?: boolean;
+        factory_admin_disabled?: boolean;
+        reason?: string;
+      };
+      if (!res.ok) {
+        const msg =
+          res.status === 403
+            ? "Only the organisation owner can install the router admin."
+            : res.status === 409
+              ? "No admin credential yet. Bootstrap the router first."
+              : res.status === 429
+                ? "Too many installs. Try again in a few minutes."
+                : body.error?.message || "Could not install the router admin.";
+        setError(msg);
+        return;
+      }
+      if (body.installed && body.factory_admin_disabled) {
+        setMessage(`${username} is on the router and the factory admin is disabled.`);
+        toast.success("Router admin installed");
+        return;
+      }
+      if (body.installed) {
+        setMessage(
+          body.reason ||
+            `${username} is on the router. The factory admin is still enabled.`,
+        );
+        return;
+      }
+      setError(body.reason || "The router admin was not installed.");
+    } catch {
+      setError("Could not install the router admin.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card size="sm">
+      <CardHeader>
+        <CardTitle className="normal-case tracking-tight text-base">
+          Router admin
+        </CardTitle>
+        <CardDescription>
+          Installs {username} over the tunnel, then disables the factory admin
+          once that login works.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {error ? (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        ) : null}
+        {message ? <p className="text-sm">{message}</p> : null}
+        <Button type="button" variant="outline" onClick={() => void install()} disabled={busy}>
+          {busy ? <Loader2 className="mr-2 size-4 animate-spin" /> : null}
+          Install on router
         </Button>
       </CardContent>
     </Card>

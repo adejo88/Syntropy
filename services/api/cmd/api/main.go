@@ -617,6 +617,7 @@ func main() {
 			r.Patch("/routers/{routerId}", fleetH.PatchRouter)
 			r.Delete("/routers/{routerId}", fleetH.DeleteRouter)
 			r.Post("/routers/{routerId}/admin-credentials/reveal", fleetH.RevealRouterAdmin)
+			r.Post("/routers/{routerId}/admin-credentials/install", fleetH.InstallRouterAdmin)
 			r.Post("/routers/{routerId}/bootstrap", fleetH.Bootstrap)
 			r.Get("/routers/{routerId}/hardening-rsc", fleetH.HardeningPackScript)
 			// EN-18: onboarding artifact metadata (kind/generation/superseded).

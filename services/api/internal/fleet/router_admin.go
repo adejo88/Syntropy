@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -181,4 +182,79 @@ func (s *Service) RevealRouterAdminCredential(ctx context.Context, orgID, router
 		return "", "", err
 	}
 	return u, p, nil
+}
+
+// installNamedAdmin pushes the stored synops account over the tunnel as the
+// edge API user. The password is not written into a script or a log line.
+func (s *Service) installNamedAdmin(ctx context.Context, orgID, routerID uuid.UUID, user, pass string) (PushOutcome, error) {
+	out, err := s.PushRouterOps(ctx, orgID, routerID, auth.RoleOwner, []ConfigOp{{
+		Menu:   "/user",
+		Action: OpActionEnsureNamedAdmin,
+		Params: map[string]string{"name": user, "password": pass},
+	}})
+	out.Reason = redactCoAReason(out.Reason, pass, "")
+	for i := range out.Results {
+		out.Results[i].Error = redactCoAReason(out.Results[i].Error, pass, "")
+		out.Results[i].Note = redactCoAReason(out.Results[i].Note, pass, "")
+	}
+	if err != nil {
+		return out, fmt.Errorf("%s", redactCoAReason(err.Error(), pass, ""))
+	}
+	return out, nil
+}
+
+// InstallRouterAdmin creates the named admin on the router and, once that
+// login works, disables the factory admin account.
+func (s *Service) InstallRouterAdmin(ctx context.Context, orgID, routerID, byUser uuid.UUID, role auth.Role) (user string, installed, disabled bool, reason string, err error) {
+	if !CanRevealRouterAdmin(role) {
+		return "", false, false, "", ErrForbidden
+	}
+	user, pass, err := s.existingRouterAdmin(ctx, orgID, routerID)
+	outcome := "success"
+	defer func() {
+		auditlog.RecordStandalone(ctx, s.pool, auditlog.Event{
+			OrgID:       &orgID,
+			ActorUserID: &byUser,
+			Action:      "router.admin_credentials.install",
+			EntityType:  "router",
+			EntityID:    &routerID,
+			Metadata:    map[string]any{"outcome": outcome, "admin_user": user, "installed": installed, "factory_admin_disabled": disabled},
+		})
+	}()
+	if err != nil {
+		outcome = "unavailable"
+		if errors.Is(err, errRouterAdminMissing) {
+			return "", false, false, "", ErrRouterAdminUnavailable
+		}
+		outcome = "error"
+		return "", false, false, "", err
+	}
+	out, pushErr := s.installNamedAdmin(ctx, orgID, routerID, user, pass)
+	if pushErr != nil {
+		outcome = "error"
+		return user, false, false, pushErr.Error(), nil
+	}
+	if !out.Applied {
+		outcome = "not_installed"
+		reason = out.Reason
+		if reason == "" {
+			reason = "named admin was not installed"
+		}
+		return user, false, false, reason, nil
+	}
+	installed = true
+	disable, derr := s.PushGuardedAdminDisable(ctx, orgID, routerID)
+	if derr != nil {
+		outcome = "installed"
+		return user, true, false, redactCoAReason(derr.Error(), pass, ""), nil
+	}
+	if !disable.Applied {
+		outcome = "installed"
+		reason = redactCoAReason(disable.Reason, pass, "")
+		if reason == "" {
+			reason = "factory admin was not disabled"
+		}
+		return user, true, false, reason, nil
+	}
+	return user, true, true, "", nil
 }

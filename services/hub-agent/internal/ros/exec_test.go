@@ -275,6 +275,69 @@ func TestDNSStaticAddRejectsDifferentAddress(t *testing.T) {
 	}
 }
 
+func TestEnsureNamedAdminCreatesAndUpdates(t *testing.T) {
+	var added, updated bool
+	prints := 0
+	sentinel := newFakeROS(t, func(words []string) [][]string {
+		switch words[0] {
+		case "/login":
+			return [][]string{{"!done"}}
+		case "/user/print":
+			prints++
+			if prints == 1 {
+				return [][]string{{"!done"}}
+			}
+			return [][]string{{"!re", "=.id=*U", "=name=synops-fa5e0c6f", "=group=full"}, {"!done"}}
+		case "/user/add":
+			added = true
+			blob := strings.Join(words, " ")
+			if !strings.Contains(blob, "=name=synops-fa5e0c6f") || !strings.Contains(blob, "=password=secret-value") || !strings.Contains(blob, "=group=full") || !strings.Contains(blob, "=comment=syntropy-admin") {
+				return [][]string{{"!trap", "=message=bad add"}}
+			}
+			return [][]string{{"!done"}}
+		case "/user/set":
+			updated = true
+			blob := strings.Join(words, " ")
+			if !strings.Contains(blob, "=.id=*U") || !strings.Contains(blob, "=password=secret-value") || !strings.Contains(blob, "=disabled=no") {
+				return [][]string{{"!trap", "=message=bad set"}}
+			}
+			return [][]string{{"!done"}}
+		default:
+			return [][]string{{"!done"}}
+		}
+	})
+	api := &apiConn{conn: sentinel}
+	if err := api.login("syntropy-edge", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	op := Op{Menu: "/user", Action: OpEnsureNamedAdmin, Params: map[string]string{"name": "synops-fa5e0c6f", "password": "secret-value"}}
+	ok, errMsg, note := execOp(api, op)
+	if !ok || errMsg != "" || !added || strings.Contains(note, "secret-value") {
+		t.Fatalf("create: ok=%v err=%s note=%q added=%v", ok, errMsg, note, added)
+	}
+	ok, errMsg, note = execOp(api, op)
+	if !ok || errMsg != "" || !updated || strings.Contains(note, "secret-value") {
+		t.Fatalf("update: ok=%v err=%s note=%q", ok, errMsg, note)
+	}
+}
+
+func TestValidateEnsureNamedAdmin(t *testing.T) {
+	ok := Op{Menu: "/user", Action: OpEnsureNamedAdmin, Params: map[string]string{"name": "synops-fa5e0c6f", "password": "secret-value"}}
+	if err := ValidateOps([]Op{ok}); err != nil {
+		t.Fatal(err)
+	}
+	bad := []Op{
+		{Menu: "/user", Action: OpAdd, Params: map[string]string{"name": "synops-fa5e0c6f"}},
+		{Menu: "/user", Action: OpEnsureNamedAdmin, Params: map[string]string{"name": "admin", "password": "x"}},
+		{Menu: "/user", Action: OpEnsureNamedAdmin, Params: map[string]string{"name": "synops-fa5e0c6f"}},
+	}
+	for _, op := range bad {
+		if err := ValidateOps([]Op{op}); err == nil {
+			t.Fatalf("accepted %#v", op)
+		}
+	}
+}
+
 func TestClientRunOpsFakeConn(t *testing.T) {
 	var got [][]string
 	sentinel := newFakeROS(t, func(words []string) [][]string {

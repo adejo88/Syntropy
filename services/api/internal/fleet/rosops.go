@@ -45,6 +45,9 @@ const (
 	OpActionEnsureHotspotHTML  = "ensure_hotspot_html"
 	OpActionVerifyHotspotReady = "verify_hotspot_ready"
 	OpActionInspectHotspot     = "inspect_hotspot"
+	// OpActionEnsureNamedAdmin creates or updates synops-<id> in group full.
+	// It is the only /user write besides disabling the factory admin.
+	OpActionEnsureNamedAdmin = "ensure_named_admin"
 )
 
 func rmWhere(menu string, match map[string]string) ConfigOp {
@@ -137,6 +140,9 @@ func renderOpLine(op ConfigOp) string {
 		return "/system reboot"
 	case OpActionDisableFactoryAdmin:
 		return "/user set [find name=admin] disabled=yes"
+	case OpActionEnsureNamedAdmin:
+		// The password stays on the tunnel push. A pasted script must not carry it.
+		return "# named router admin is installed over the management tunnel"
 	}
 	return ""
 }

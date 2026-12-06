@@ -496,6 +496,7 @@ func (s *Service) previewStage2Spec(ctx context.Context, orgID, routerID uuid.UU
 	tunnelIP := deref(row.tun)
 	// Secrets are not required for a preview of step names. Use placeholders
 	// so RADIUS ops still appear in the plan (values are not returned).
+	spec.APIHost = hostFromURL(s.apiBase)
 	steps := Stage2Plan(spec, tunnelIP, s.hubWGAddress(), "0.0.0.0", 1812, 1813, "preview", "", "", "")
 	out := Stage2Preview{
 		Spec:   spec.RedactSecrets(),

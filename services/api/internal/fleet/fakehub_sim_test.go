@@ -204,7 +204,8 @@ func (h *fakeHub) handleExec(w http.ResponseWriter, r *http.Request) {
 func (h *fakeHub) validate(op ConfigOp) error {
 	switch op.Action {
 	case OpActionDisableFactoryAdmin, OpActionDisconnectSession, OpActionEnsureCoASource,
-		OpActionProbeCapabilities, OpActionRepairEdgePolicy, OpActionEnsureHotspotHTML, OpActionVerifyHotspotReady:
+		OpActionProbeCapabilities, OpActionRepairEdgePolicy, OpActionEnsureHotspotHTML, OpActionVerifyHotspotReady,
+		OpActionEnsureNamedAdmin:
 		return nil
 	}
 	if op.Menu == "/radius" {
@@ -260,7 +261,7 @@ func (h *fakeHub) exec(rt *fakeRouter, op ConfigOp) (bool, string) {
 		}
 		rt.groupPolicy = "read,write,api,test,reboot,password,sensitive,policy,ftp,!local,!telnet,!ssh,!web"
 		return true, "group=" + fakePolicyFlags(rt.groupPolicy) + " repaired"
-	case OpActionDisableFactoryAdmin, OpActionDisconnectSession:
+	case OpActionDisableFactoryAdmin, OpActionDisconnectSession, OpActionEnsureNamedAdmin:
 		return true, ""
 	case OpActionEnsureCoASource:
 		rt.rows["/radius"] = append(h.filter(rt, "/radius", map[string]string{"comment": "syntropy-coa-source"}, true),

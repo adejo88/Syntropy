@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"fmt"
+	"net"
 	"strings"
 )
 
@@ -116,7 +117,7 @@ func Stage2Plan(spec Stage2Spec, tunnelIP, hubAddr, radiusHost string, radiusAut
 
 	if hasHS {
 		if hs := spec.FirstService(ServiceModeHotspot); hs != nil {
-			steps = append(steps, planHotspotServer(*hs, macAuth, spec.PortalHost, spec.PortalSlug))
+			steps = append(steps, planHotspotServer(*hs, macAuth, spec.PortalHost, spec.PortalSlug, spec.APIHost))
 		}
 	}
 
@@ -147,6 +148,17 @@ func Stage2Plan(spec Stage2Spec, tunnelIP, hubAddr, radiusHost string, radiusAut
 	}})
 
 	_ = edgeUser
+	if user, pass := strings.TrimSpace(spec.AdminUser), spec.AdminPass; user != "" && pass != "" {
+		steps = append(steps, Stage2Step{
+			ID:   "router_admin",
+			Name: "Install named router admin",
+			Ops: []ConfigOp{{
+				Menu:   "/user",
+				Action: OpActionEnsureNamedAdmin,
+				Params: map[string]string{"name": user, "password": pass},
+			}},
+		})
+	}
 	_ = adminUser
 	return steps
 }
@@ -336,7 +348,52 @@ func planRADIUS(spec Stage2Spec, hasHS, hasPPP, hasIPOE bool, tunnelIP, hubAddr,
 	return Stage2Step{ID: "radius", Name: "RADIUS client and incoming CoA on UDP " + CoAIncomingPort, Ops: radiusOps}
 }
 
-func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug string) Stage2Step {
+// canonicalWalledGardenOps is the pre-auth allowlist from the single Connect
+// script: portal, API, and payment hosts. Exact names also get a tcp/443
+// bypass, because the HTTP walled garden does not cover TLS. Wildcards stay
+// on the HTTP list. Captive-probe names are not included.
+func canonicalWalledGardenOps(portalHost, apiHost string) []ConfigOp {
+	removed := map[string]bool{}
+	ops := []ConfigOp{
+		rmWhere("/ip/hotspot/walled-garden", map[string]string{"comment": "syntropy-portal"}),
+		rmWhere("/ip/hotspot/walled-garden/ip", map[string]string{"comment": "syntropy-portal"}),
+	}
+	for _, entry := range CanonicalWalledGarden(portalHost, apiHost) {
+		ops = append(ops, walledHostOps(entry.Host, entry.Comment, removed)...)
+	}
+	return ops
+}
+
+func walledHostOps(host, comment string, removed map[string]bool) []ConfigOp {
+	host = strings.TrimSpace(host)
+	if host == "" || host == "localhost" {
+		return nil
+	}
+	var ops []ConfigOp
+	if comment != "" && !removed[comment] {
+		removed[comment] = true
+		ops = append(ops,
+			rmWhere("/ip/hotspot/walled-garden", map[string]string{"comment": comment}),
+			rmWhere("/ip/hotspot/walled-garden/ip", map[string]string{"comment": comment}),
+		)
+	}
+	if net.ParseIP(host) != nil {
+		return append(ops, addOp("/ip/hotspot/walled-garden/ip", map[string]string{
+			"dst-address": host, "comment": comment,
+		}))
+	}
+	ops = append(ops, addOp("/ip/hotspot/walled-garden", map[string]string{
+		"dst-host": host, "comment": comment, "action": "allow",
+	}))
+	if strings.Contains(host, "*") {
+		return ops
+	}
+	return append(ops, addOp("/ip/hotspot/walled-garden/ip", map[string]string{
+		"dst-host": host, "protocol": "tcp", "dst-port": "443", "action": "accept", "comment": comment,
+	}))
+}
+
+func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug, apiHost string) Stage2Step {
 	hsGW := svc.GatewayCIDR
 	if hsGW == "" {
 		hsGW = "10.20.0.1/24"
@@ -407,13 +464,16 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug string
 			Params: map[string]string{"base_url": base, "slug": strings.TrimSpace(portalSlug)},
 		})
 	}
-	if host := hostOnlyNoPort(portalHost); host != "" {
-		hsOps = append(hsOps,
-			rmWhere("/ip/hotspot/walled-garden", map[string]string{"comment": "syntropy-portal"}),
-			addOp("/ip/hotspot/walled-garden", map[string]string{"dst-host": host, "comment": "syntropy-portal", "action": "allow"}),
-		)
-	}
-	for i, extra := range svc.WalledGarden {
+	hsOps = append(hsOps, hotspotWalledGardenOps(portalHost, apiHost, svc.WalledGarden)...)
+	return Stage2Step{ID: "hotspot", Name: "Hotspot profile and server", Ops: hsOps}
+}
+
+// hotspotWalledGardenOps is the pre-auth allowlist: the Connect script's
+// portal, API, and payment hosts, plus any operator extras. A ready router
+// can receive this batch alone, without rebuilding the hotspot server.
+func hotspotWalledGardenOps(portalHost, apiHost string, extras []string) []ConfigOp {
+	ops := canonicalWalledGardenOps(portalHost, apiHost)
+	for i, extra := range extras {
 		extra = strings.TrimSpace(extra)
 		if extra == "" {
 			continue
@@ -421,13 +481,10 @@ func planHotspotServer(svc Stage2Service, macAuth, portalHost, portalSlug string
 		// syntropy-walled-<n>; syntropy-wg-<n> rows from earlier applies are
 		// removed too (that prefix reads like the WireGuard interface).
 		tag := fmt.Sprintf("syntropy-walled-%d", i+1)
-		hsOps = append(hsOps,
-			rmWhere("/ip/hotspot/walled-garden", map[string]string{"comment": fmt.Sprintf("syntropy-wg-%d", i+1)}),
-			rmWhere("/ip/hotspot/walled-garden", map[string]string{"comment": tag}),
-			addOp("/ip/hotspot/walled-garden", map[string]string{"dst-host": extra, "comment": tag, "action": "allow"}),
-		)
+		ops = append(ops, rmWhere("/ip/hotspot/walled-garden", map[string]string{"comment": fmt.Sprintf("syntropy-wg-%d", i+1)}))
+		ops = append(ops, walledHostOps(extra, tag, map[string]bool{})...)
 	}
-	return Stage2Step{ID: "hotspot", Name: "Hotspot profile and server", Ops: hsOps}
+	return ops
 }
 
 func planPPPoEServer(svc Stage2Service) Stage2Step {

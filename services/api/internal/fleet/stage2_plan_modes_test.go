@@ -301,7 +301,7 @@ func TestStage2HotspotDNSInstalledBeforeProfile(t *testing.T) {
 	step := planHotspotServer(Stage2Service{
 		Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"},
 		GatewayCIDR: "10.20.0.1/24", PoolRanges: "10.20.0.10-10.20.0.250", DNSName: "login.hotspot",
-	}, "", "https://portal.example.com", "demo-gate")
+	}, "", "https://portal.example.com", "demo-gate", "")
 	profileRemove, dnsRemove, dnsAdd, profileAdd := -1, -1, -1, -1
 	for i, op := range step.Ops {
 		switch {
@@ -326,6 +326,105 @@ func TestStage2HotspotDNSInstalledBeforeProfile(t *testing.T) {
 	}
 }
 
+func TestStage2HotspotUsesScriptWalledGarden(t *testing.T) {
+	spec := Stage2Spec{
+		WANInterface: "ether1",
+		PortalHost:   "https://app.syntropy.com.ng",
+		PortalSlug:   "demo-gate",
+		APIHost:      "api.syntropy.com.ng",
+		Services: []Stage2Service{{
+			Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"},
+			GatewayCIDR: "10.20.0.1/24", PoolRanges: "10.20.0.10-10.20.0.250", DNSName: "login.hotspot",
+		}},
+	}
+	var hotspot Stage2Step
+	for _, step := range Stage2Plan(spec, "10.0.0.7", "10.0.0.1", "10.0.0.1", 1812, 1813, "s", "", "", "") {
+		if step.ID == "hotspot" {
+			hotspot = step
+		}
+	}
+	if len(hotspot.Ops) == 0 || len(hotspot.Ops) > 200 {
+		t.Fatalf("hotspot step has %d ops", len(hotspot.Ops))
+	}
+	httpHost := map[string]string{}
+	httpsHost := map[string]bool{}
+	for _, op := range hotspot.Ops {
+		if op.Action != OpActionAdd {
+			continue
+		}
+		switch op.Menu {
+		case "/ip/hotspot/walled-garden":
+			httpHost[op.Params["dst-host"]] = op.Params["comment"]
+		case "/ip/hotspot/walled-garden/ip":
+			if op.Params["dst-port"] == "443" && op.Params["protocol"] == "tcp" {
+				httpsHost[op.Params["dst-host"]] = true
+			}
+		}
+	}
+	want := []struct{ host, comment string }{
+		{"app.syntropy.com.ng", "syntropy-gate"},
+		{"api.syntropy.com.ng", "syntropy-api"},
+		{"paystack.com", "paystack"},
+		{"*.paystack.com", "paystack"},
+		{"*.paystack.co", "paystack"},
+		{"checkout.paystack.com", "paystack"},
+		{"api.paystack.co", "paystack"},
+		{"js.paystack.co", "paystack"},
+		{"*.monnify.com", "monnify"},
+		{"sandbox.monnify.com", "monnify"},
+		{"api.monnify.com", "monnify"},
+		{"*.opaycheckout.com", "opay"},
+		{"cashier.opaycheckout.com", "opay"},
+		{"*.interswitchng.com", "interswitch"},
+		{"*.flutterwave.com", "flutterwave"},
+		{"*.remita.net", "remita"},
+	}
+	for _, w := range want {
+		if httpHost[w.host] != w.comment {
+			t.Errorf("http walled garden %s comment %q, want %q", w.host, httpHost[w.host], w.comment)
+		}
+	}
+	for _, host := range []string{"app.syntropy.com.ng", "api.syntropy.com.ng", "paystack.com", "checkout.paystack.com", "api.paystack.co", "js.paystack.co", "sandbox.monnify.com", "api.monnify.com", "cashier.opaycheckout.com"} {
+		if !httpsHost[host] {
+			t.Errorf("exact host %s needs a tcp/443 ip walled-garden entry", host)
+		}
+	}
+	if httpsHost["*.paystack.com"] || httpsHost["*.monnify.com"] {
+		t.Fatal("wildcard hosts must stay on the HTTP list only")
+	}
+	for host := range httpHost {
+		if strings.Contains(host, "apple.com") || strings.Contains(host, "gstatic.com") || strings.Contains(host, "msftconnecttest") {
+			t.Fatalf("captive probe %s must not be allowlisted", host)
+		}
+	}
+}
+
+func TestStage2PlanInstallsNamedAdmin(t *testing.T) {
+	spec := Stage2Spec{AdminUser: "synops-fa5e0c6f", AdminPass: "secret-value"}
+	found := false
+	for _, step := range Stage2Plan(spec, "10.0.0.7", "10.0.0.1", "10.0.0.1", 1812, 1813, "s", "", "", "") {
+		if step.ID != "router_admin" {
+			continue
+		}
+		found = true
+		if len(step.Ops) != 1 || step.Ops[0].Action != OpActionEnsureNamedAdmin || step.Ops[0].Menu != "/user" {
+			t.Fatalf("router_admin op = %#v", step.Ops)
+		}
+		if step.Ops[0].Params["name"] != "synops-fa5e0c6f" || step.Ops[0].Params["password"] != "secret-value" {
+			t.Fatalf("params = %#v", step.Ops[0].Params)
+		}
+	}
+	if !found {
+		t.Fatal("plan with a stored named admin must install it")
+	}
+	spec.AdminPass = ""
+	for _, step := range Stage2Plan(spec, "10.0.0.7", "10.0.0.1", "10.0.0.1", 1812, 1813, "s", "", "", "") {
+		if step.ID == "router_admin" {
+			t.Fatal("a plan without the stored password must not install the named admin")
+		}
+	}
+}
+
 func TestStage2PlanHotspotSessionProfiles(t *testing.T) {
 	base := Stage2Service{
 		Mode: ServiceModeHotspot, Enabled: true, Interfaces: []string{"ether3"},
@@ -342,7 +441,7 @@ func TestStage2PlanHotspotSessionProfiles(t *testing.T) {
 		{"https", func(s Stage2Service) Stage2Service { s.HTTPS, s.Certificate = true, "portal-cert"; return s }, "", "https,http-pap,cookie,mac-cookie"},
 	}
 	for _, c := range cases {
-		step := planHotspotServer(c.svc(base), c.macAuth, "https://portal.example.com", "demo-gate")
+		step := planHotspotServer(c.svc(base), c.macAuth, "https://portal.example.com", "demo-gate", "")
 		profile := lastProfileParams(step.Ops, "syntropy-profile")
 		if profile["login-by"] != c.loginBy {
 			t.Errorf("%s: login-by %q, want %q", c.name, profile["login-by"], c.loginBy)

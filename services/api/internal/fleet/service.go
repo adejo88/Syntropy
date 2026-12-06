@@ -678,6 +678,24 @@ func (s *Service) ensureCoASource(ctx context.Context) {
 			slog.Warn("coa source push", "router", id, "reason", "router admin credentials unavailable", "component", "fleet")
 			continue
 		}
+		if inst, ierr := s.installNamedAdmin(ctx, org, id, user, pass); ierr != nil || !inst.Applied {
+			reason := inst.Reason
+			if ierr != nil {
+				reason = ierr.Error()
+			}
+			slog.Warn("named admin install", "router", id, "reason", reason, "component", "fleet")
+		} else if disable, derr := s.PushGuardedAdminDisable(ctx, org, id); derr != nil || !disable.Applied {
+			reason := disable.Reason
+			if derr != nil {
+				reason = derr.Error()
+			}
+			slog.Warn("factory admin disable deferred", "router", id, "reason", redactCoAReason(reason, pass, ""), "component", "fleet")
+		}
+		// A router that is already Ready does not replay Stage 2, so the
+		// payment allowlist from the Connect script has to be pushed here.
+		if gerr := s.syncCanonicalWalledGarden(ctx, org, id); gerr != nil {
+			slog.Warn("walled garden sync", "router", id, "reason", gerr.Error(), "component", "fleet")
+		}
 		secret, ok := s.coaSecretForRouter(ctx, id, org)
 		if !ok {
 			failed++

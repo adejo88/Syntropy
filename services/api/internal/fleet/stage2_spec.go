@@ -86,6 +86,13 @@ type Stage2Spec struct {
 	NasIdentifier   string   `json:"nas_identifier,omitempty"`
 	PortalSlug      string   `json:"portal_slug,omitempty"`
 	PortalHost      string   `json:"portal_host,omitempty"`
+	// APIHost is the public API hostname for the pre-auth allowlist. The
+	// server sets it when building a plan; it is not an operator field.
+	APIHost string `json:"api_host,omitempty"`
+	// AdminUser and AdminPass are the stored named admin. The server fills
+	// them at apply time and never returns the password to the browser.
+	AdminUser string `json:"-"`
+	AdminPass string `json:"-"`
 
 	// AllowUnlistedInterfaces lets the operator confirm a typed name that
 	// is not in the last enroll inventory (rare; day-2 after a hardware add).
@@ -324,6 +331,7 @@ func (s Stage2Spec) RedactSecrets() Stage2Spec {
 		out.WANPPPoESet = true
 	}
 	out.WANPPPoEPass = ""
+	out.AdminPass = ""
 	return out
 }
 

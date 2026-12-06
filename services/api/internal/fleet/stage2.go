@@ -79,6 +79,7 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID, ap
 	if strings.TrimSpace(spec.PortalHost) == "" {
 		spec.PortalHost = s.portalHost
 	}
+	spec.APIHost = hostFromURL(s.apiBase)
 	if spec.HotspotDNSName == "" && r.HotspotDNSName != nil {
 		spec.HotspotDNSName = *r.HotspotDNSName
 	}
@@ -94,7 +95,9 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID, ap
 	radiusHost, authPort, acctPort := enrollRadiusTarget(s.hubWGAddress(), nc.radiusHost, nc.radiusAuthPort, nc.radiusAcctPort)
 	edgeUser, _, _ := s.EnsureROSAPICredentials(ctx, routerID)
 	macAuth, _ := s.EnsureMACAuthPassword(ctx, orgID, routerID)
-	adminUser, _, _ := s.existingRouterAdmin(ctx, orgID, routerID)
+	adminUser, adminPass, _ := s.existingRouterAdmin(ctx, orgID, routerID)
+	spec.AdminUser = adminUser
+	spec.AdminPass = adminPass
 
 	steps := Stage2Plan(spec, tunnelIP, s.hubWGAddress(), radiusHost, authPort, acctPort, nc.orgSecret, edgeUser, macAuth, adminUser)
 	if err := ValidateStage2Plan(steps); err != nil {
@@ -129,10 +132,10 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID, ap
 		}
 		out, perr := s.PushRouterOps(ctx, orgID, routerID, auth.RoleOwner, step.Ops)
 		if perr != nil {
-			return s.failStage2WithApply(ctx, routerID, applyID, i, step, perr.Error())
+			return s.failStage2WithApply(ctx, routerID, applyID, i, step, redactCoAReason(perr.Error(), spec.AdminPass, ""))
 		}
 		if !out.Applied {
-			reason := out.Reason
+			reason := redactCoAReason(out.Reason, spec.AdminPass, "")
 			if reason == "" {
 				reason = "not applied"
 			}
@@ -159,7 +162,7 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID, ap
 
 	// Factory admin disable only after the named admin can log in (C4).
 	if disable, derr := s.PushGuardedAdminDisable(ctx, orgID, routerID); derr == nil && !disable.Applied {
-		slog.Warn("stage2 admin disable deferred", "reason", disable.Reason, "component", "fleet")
+		slog.Warn("stage2 admin disable deferred", "reason", redactCoAReason(disable.Reason, spec.AdminPass, ""), "component", "fleet")
 	}
 
 	spec.Normalize()
@@ -183,6 +186,52 @@ func (s *Service) ApplyStage2(ctx context.Context, orgID, routerID uuid.UUID, ap
 		portal: boolPtr(false), config: boolPtr(true),
 	})
 	return s.finishStage2Apply(ctx, applyID, "configured_unverified", "", "")
+}
+
+// syncCanonicalWalledGarden pushes the Connect-script allowlist onto an
+// online router. Stage 2 already includes it, but a Ready router does not
+// replay that plan until the operator changes the spec.
+func (s *Service) syncCanonicalWalledGarden(ctx context.Context, orgID, routerID uuid.UUID) error {
+	portal := strings.TrimSpace(s.portalHost)
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `
+		SELECT stage2_spec FROM routers WHERE id = $1 AND org_id = $2
+	`, routerID, orgID).Scan(&raw)
+	if err != nil {
+		return err
+	}
+	var spec Stage2Spec
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &spec)
+	}
+	if strings.TrimSpace(spec.PortalHost) != "" {
+		portal = spec.PortalHost
+	}
+	// PortalHost alone is not a hotspot. Normalize would invent one from it.
+	if len(spec.Services) == 0 && spec.HotspotDNSName == "" && spec.HSGatewayCIDR == "" && len(spec.BridgePorts) == 0 {
+		return nil
+	}
+	spec.Normalize()
+	hs := spec.FirstService(ServiceModeHotspot)
+	if hs == nil || !hs.Enabled {
+		return nil
+	}
+	ops := hotspotWalledGardenOps(portal, hostFromURL(s.apiBase), hs.WalledGarden)
+	if len(ops) == 0 {
+		return nil
+	}
+	out, pushErr := s.PushRouterOps(ctx, orgID, routerID, auth.RoleOwner, ops)
+	if pushErr != nil {
+		return pushErr
+	}
+	if !out.Applied {
+		if out.Reason == "" {
+			return fmt.Errorf("walled garden was not applied")
+		}
+		return fmt.Errorf("%s", out.Reason)
+	}
+	slog.Info("walled garden synced", "router", routerID, "ops", len(ops), "component", "fleet")
+	return nil
 }
 
 func (s *Service) failStage2(ctx context.Context, routerID uuid.UUID, step Stage2Step, reason string) error {

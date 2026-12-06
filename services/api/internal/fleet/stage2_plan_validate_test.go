@@ -30,7 +30,7 @@ func TestValidateStage2PlanRequiresPortalBundle(t *testing.T) {
 				}
 				steps[i].Ops[j].Params["base_url"] = "https://portal.example.com"
 			case OpActionAdd:
-				if op.Menu == "/ip/hotspot/walled-garden" && op.Params["comment"] == "syntropy-portal" {
+				if op.Menu == "/ip/hotspot/walled-garden" && op.Params["comment"] == "syntropy-gate" {
 					steps[i].Ops = append(steps[i].Ops[:j], steps[i].Ops[j+1:]...)
 					if err := ValidateStage2Plan(steps); err == nil {
 						t.Fatal("removing the portal walled-garden must be rejected")

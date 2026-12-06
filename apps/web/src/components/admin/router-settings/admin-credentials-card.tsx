@@ -16,9 +16,9 @@ import {
 
 type Creds = { username: string; password: string };
 
-// Owner-only reveal of the named router admin created at bootstrap. The
-// credential is fetched on click (audited server-side), kept only in this
-// component's state, masked by default, and dropped on Hide.
+// Owner-only reveal of the named router admin. The credential is fetched
+// on click (audited server-side), kept only in this component's state,
+// masked by default, and dropped on Hide.
 export function RouterAdminCredentialsCard({
   token,
   routerId,
@@ -79,8 +79,7 @@ export function RouterAdminCredentialsCard({
           Router admin login
         </CardTitle>
         <CardDescription>
-          Named Winbox/SSH admin created at bootstrap. Owner only; every reveal
-          is recorded in the audit log.
+          Named Winbox/SSH admin. Owner only; every reveal is recorded.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
